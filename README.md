@@ -5,7 +5,7 @@
 # chess-brain
 
 ![Python 3.15.x](https://img.shields.io/badge/Python-3.15.x-3776ab?logo=python&logoColor=white)
-![tests](https://img.shields.io/badge/tests-pytest%2Funittest-brightgreen)
+![tests 75 passing](https://img.shields.io/badge/tests-75%20passing-brightgreen)
 ![engine Stockfish](https://img.shields.io/badge/engine-Stockfish%20(GPLv3)-orange)
 ![release](https://img.shields.io/github/v/release/spidychoipro/chess-brain.svg)
 
@@ -63,7 +63,7 @@ powershell -ExecutionPolicy Bypass -File .\build.ps1
 ## 문서
 
 - `docs/learning-upgrade.md`: 학습 관련 메모
-- `docs/phase0-product-principles.md`: Phase 0 제품 원칙, 오프라인 기준, 메뉴 구조 결정, Maia 결정 게이트 (이 저장소에서 추가)
+- `docs/phase0-product-principles.md`: Phase 0 제품 원칙, 오프라인 기준, 메뉴 구조 결정, Maia 결정 게이트
 
 ## 라이선스/엔진
 
