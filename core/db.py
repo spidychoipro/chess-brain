@@ -34,6 +34,10 @@ CREATE TABLE IF NOT EXISTS games (
     modified_time TEXT,
     processed INTEGER DEFAULT 0,
     analyzed INTEGER DEFAULT 0,
+    analysis_status TEXT DEFAULT 'none',
+    analysis_error TEXT DEFAULT '',
+    analysis_started_at INTEGER,
+    analysis_finished_at INTEGER,
     pgn_text TEXT DEFAULT '',
     headers_json TEXT DEFAULT '',
     white_name TEXT DEFAULT '',
@@ -179,6 +183,10 @@ def _migrate(conn: sqlite3.Connection) -> None:
 
     gcols = {r["name"] for r in conn.execute("PRAGMA table_info(games)").fetchall()}
     for name, definition in {
+        "analysis_status": "TEXT DEFAULT 'none'",
+        "analysis_error": "TEXT DEFAULT ''",
+        "analysis_started_at": "INTEGER",
+        "analysis_finished_at": "INTEGER",
         "pgn_text": "TEXT DEFAULT ''",
         "headers_json": "TEXT DEFAULT ''",
         "white_name": "TEXT DEFAULT ''",
@@ -322,9 +330,9 @@ def upsert_game(
     try:
         conn.execute(
             """
-            INSERT INTO games (game_id, source, file_id, modified_time, processed, pgn_text, headers_json,
-                              white_name, black_name, result, played_at, time_control)
-            VALUES (?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?)
+            INSERT INTO games (game_id, source, file_id, modified_time, processed, analysis_status,
+                              pgn_text, headers_json, white_name, black_name, result, played_at, time_control)
+            VALUES (?, ?, ?, ?, 0, COALESCE(NULLIF(?, ''), 'none'), ?, ?, ?, ?, ?, ?, ?)
             ON CONFLICT(game_id) DO UPDATE SET
                 source=excluded.source,
                 file_id=COALESCE(excluded.file_id, games.file_id),
@@ -342,6 +350,7 @@ def upsert_game(
                 source,
                 file_id,
                 modified_time,
+                "",
                 pgn_text or "",
                 json.dumps(headers, ensure_ascii=False),
                 headers.get("White", "") or "",
@@ -415,8 +424,53 @@ def is_game_analyzed(game_id: str) -> bool:
 def mark_game_analyzed(game_id: str) -> None:
     conn = connect()
     try:
-        conn.execute("UPDATE games SET analyzed=1 WHERE game_id=?", (game_id,))
+        conn.execute(
+            "UPDATE games SET analyzed=1, analysis_status='done', analysis_error='', "
+            "analysis_finished_at=? WHERE game_id=?",
+            (now_ts(), game_id),
+        )
         conn.commit()
+    finally:
+        conn.close()
+
+
+def set_game_analysis_status(
+    game_id: str,
+    status: str,
+    error: str = "",
+    started_at: Optional[int] = None,
+    finished_at: Optional[int] = None,
+) -> None:
+    if status not in {"none", "pending", "running", "done", "failed", "cancelled"}:
+        raise ValueError(f"invalid analysis status: {status}")
+    conn = connect()
+    try:
+        conn.execute(
+            """
+            UPDATE games
+            SET analysis_status=?, analysis_error=?, analysis_started_at=COALESCE(?, analysis_started_at),
+                analysis_finished_at=?
+            WHERE game_id=?
+            """,
+            (status, error or "", started_at, finished_at, game_id),
+        )
+        conn.commit()
+    finally:
+        conn.close()
+
+
+def get_game_analysis_status(game_id: str) -> Dict[str, Any]:
+    conn = connect()
+    try:
+        row = conn.execute(
+            "SELECT analysis_status, analysis_error, analysis_started_at, analysis_finished_at, analyzed "
+            "FROM games WHERE game_id=?",
+            (game_id,),
+        ).fetchone()
+        if not row:
+            return {}
+        d = _row_to_dict(row)
+        return d
     finally:
         conn.close()
 
