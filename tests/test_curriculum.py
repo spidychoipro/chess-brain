@@ -178,6 +178,21 @@ class CurriculumTests(unittest.TestCase):
         self.assertEqual(acc['correct'], 0)
         self.assertEqual(acc['wrong'], 0)
 
+    def test_game_analysis_status_transitions(self):
+        db.upsert_game('g1', 'human', file_id='local:/tmp/a.pgn')
+        st = db.get_game_analysis_status('g1')
+        self.assertEqual(st.get('analysis_status'), 'none')
+        db.set_game_analysis_status('g1', 'running', started_at=1)
+        st = db.get_game_analysis_status('g1')
+        self.assertEqual(st['analysis_status'], 'running')
+        db.set_game_analysis_status('g1', 'done', finished_at=2)
+        st = db.get_game_analysis_status('g1')
+        self.assertEqual(st['analysis_status'], 'done')
+        db.set_game_analysis_status('g1', 'failed', error='boom')
+        st = db.get_game_analysis_status('g1')
+        self.assertEqual(st['analysis_status'], 'failed')
+        self.assertEqual(st['analysis_error'], 'boom')
+
 
 if __name__ == '__main__':
     unittest.main()
