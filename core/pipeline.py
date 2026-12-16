@@ -618,79 +618,94 @@ def analyze_mistakes(
                 if gid not in wanted:
                     continue
                 gsource = next(g["source"] for g in games if g["game_id"] == gid)
-                lines = parser.extract_user_lines(
-                    game, source=gsource, username=username, fallback_color=fallback
-                )
-                stats["games"] += 1
-                _count(
-                    on_progress,
-                    stats["games"],
-                    total_games,
-                    f"분석 중 {stats['games']}/{total_games} · "
-                    f"{game.headers.get('White', '?')} vs {game.headers.get('Black', '?')}",
-                )
-                for ln in lines:
-                    _note(on_progress, f"분석 중 · {ln.ply}번째 반수")
-                    board = chess.Board(ln.fen_before)
-                    try:
-                        move = board.parse_san(ln.san)
-                    except ValueError:
-                        continue
-                    res = engine_mod.find_mistake(
-                        sf_path,
-                        ln.fen_before,
-                        move.uci(),
-                        threshold=threshold,
-                        depth=depth,
-                        engine=sf,
-                        skip_lost=skip_lost,
+                try:
+                    db.set_game_analysis_status(gid, "running", started_at=__import__("time").time_ns() // 1_000_000_000)
+                except Exception:
+                    pass
+                try:
+                    lines = parser.extract_user_lines(
+                        game, source=gsource, username=username, fallback_color=fallback
                     )
-                    if res is None:
-                        continue
-                    item = {
-                        "fen": ln.fen_before, "ply": ln.ply,
-                        "best_san": res.best_san, "my_san": res.my_san,
-                        "reply_san": res.reply_san, "loss": res.loss,
-                        "mate_before": res.mate_before, "mate_after": res.mate_after,
-                        "best_line": res.best_line, "reply_line": res.reply_line,
-                    }
-                    theme = curriculum.classify(item)
-                    mid = db.add_mistake(
-                        fen=ln.fen_before,
-                        context_sans=ln.context_sans,
-                        my_san=res.my_san,
-                        best_san=res.best_san,
-                        eval_before=res.eval_before,
-                        eval_after=res.eval_after,
-                        loss=res.loss,
-                        source_game_id=gid,
-                        source=gsource,
-                        ply=ln.ply,
-                        reply_san=res.reply_san,
-                        accepted_sans=res.accepted_sans,
-                        best_line=res.best_line,
-                        reply_line=res.reply_line,
-                        mate_before=res.mate_before,
-                        mate_after=res.mate_after,
-                        theme=theme,
-                        explanation=curriculum.explain(item, theme),
+                    stats["games"] += 1
+                    _count(
+                        on_progress,
+                        stats["games"],
+                        total_games,
+                        f"분석 중 {stats['games']}/{total_games} · "
+                        f"{game.headers.get('White', '?')} vs {game.headers.get('Black', '?')}",
                     )
-                    stats["mistakes"] += 0 if mid == 0 else 1
-                    if mid and res.best_san:
-                        pid = db.add_problem(
+                    for ln in lines:
+                        _note(on_progress, f"분석 중 · {ln.ply}번째 반수")
+                        board = chess.Board(ln.fen_before)
+                        try:
+                            move = board.parse_san(ln.san)
+                        except ValueError:
+                            continue
+                        res = engine_mod.find_mistake(
+                            sf_path,
+                            ln.fen_before,
+                            move.uci(),
+                            threshold=threshold,
+                            depth=depth,
+                            engine=sf,
+                            skip_lost=skip_lost,
+                        )
+                        if res is None:
+                            continue
+                        item = {
+                            "fen": ln.fen_before, "ply": ln.ply,
+                            "best_san": res.best_san, "my_san": res.my_san,
+                            "reply_san": res.reply_san, "loss": res.loss,
+                            "mate_before": res.mate_before, "mate_after": res.mate_after,
+                            "best_line": res.best_line, "reply_line": res.reply_line,
+                        }
+                        theme = curriculum.classify(item)
+                        mid = db.add_mistake(
                             fen=ln.fen_before,
                             context_sans=ln.context_sans,
-                            target_san=res.best_san,
+                            my_san=res.my_san,
+                            best_san=res.best_san,
+                            eval_before=res.eval_before,
+                            eval_after=res.eval_after,
+                            loss=res.loss,
                             source_game_id=gid,
                             source=gsource,
                             ply=ln.ply,
-                            origin="mistake",
-                            mistake_id=mid,
+                            reply_san=res.reply_san,
+                            accepted_sans=res.accepted_sans,
+                            best_line=res.best_line,
+                            reply_line=res.reply_line,
+                            mate_before=res.mate_before,
+                            mate_after=res.mate_after,
+                            theme=theme,
+                            explanation=curriculum.explain(item, theme),
                         )
-                        if pid:
-                            stats["problems"] += 1
-                db.mark_game_analyzed(gid)
-        stats["filled"] = _fill_missing_replies_with(sf, on_progress)
+                        stats["mistakes"] += 0 if mid == 0 else 1
+                        if mid and res.best_san:
+                            pid = db.add_problem(
+                                fen=ln.fen_before,
+                                context_sans=ln.context_sans,
+                                target_san=res.best_san,
+                                source_game_id=gid,
+                                source=gsource,
+                                ply=ln.ply,
+                                origin="mistake",
+                                mistake_id=mid,
+                            )
+                            if pid:
+                                stats["problems"] += 1
+                    db.mark_game_analyzed(gid)
+                except Exception as exc:
+                    try:
+                        db.set_game_analysis_status(gid, "failed", error=str(exc)[:500], finished_at=__import__("time").time_ns() // 1_000_000_000)
+                    except Exception:
+                        pass
+                    _note(on_progress, f"게임 분석 실패, 건너뜀: {gid} ({exc})")
+                    continue
+        try:
+            stats["filled"] = _fill_missing_replies_with(sf, on_progress)
+        except Exception as exc:
+            _note(on_progress, f"상대 응수 채우기 실패: {exc}")
     _note(on_progress, f"완료: 실수 {stats['mistakes']} / 복습문제 {stats['problems']}")
     return {
         **stats,
