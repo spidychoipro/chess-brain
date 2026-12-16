@@ -904,6 +904,7 @@ def problem_counts(source: Optional[str] = None) -> Dict[str, int]:
 # --------------------------------------------------------------------------
 
 def today_review_counts() -> Dict[str, int]:
+    # 오늘 실제 복습 활동량(기록)이라 제외 여부와 무관하게 집계 의도
     from core.utils import day_start_ts
 
     start = day_start_ts(0)
@@ -921,11 +922,12 @@ def today_review_counts() -> Dict[str, int]:
 
 
 def hardest_mistakes(limit: int = 5, source: Optional[str] = None) -> List[Dict[str, Any]]:
-    where = "WHERE wrong>=1"
+    where_parts = ["wrong>=1", "excluded=0"]
     params: List[Any] = []
     if source in ("bot", "human"):
-        where += " AND source=?"
+        where_parts.append("source=?")
         params.append(source)
+    where = "WHERE " + " AND ".join(where_parts)
     conn = connect()
     try:
         rows = conn.execute(
@@ -941,11 +943,12 @@ def hardest_mistakes(limit: int = 5, source: Optional[str] = None) -> List[Dict[
 
 
 def source_accuracy(source: Optional[str] = None) -> Dict[str, Any]:
-    where = ""
+    where_parts = ["excluded=0"]
     params: List[Any] = []
     if source in ("bot", "human"):
-        where = "WHERE source=?"
+        where_parts.append("source=?")
         params.append(source)
+    where = "WHERE " + " AND ".join(where_parts)
     conn = connect()
     try:
         row = conn.execute(
