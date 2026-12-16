@@ -22,13 +22,36 @@ from core.sr import SRState
 from core.utils import data_dir, ensure_dirs, now_ts
 
 SCHEMA = """
+CREATE TABLE IF NOT EXISTS schema_version (
+    version INTEGER PRIMARY KEY,
+    applied_at INTEGER NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS games (
     game_id TEXT PRIMARY KEY,
     source TEXT NOT NULL CHECK(source IN ('bot','human')),
     file_id TEXT,
     modified_time TEXT,
     processed INTEGER DEFAULT 0,
-    analyzed INTEGER DEFAULT 0
+    analyzed INTEGER DEFAULT 0,
+    pgn_text TEXT DEFAULT '',
+    headers_json TEXT DEFAULT '',
+    white_name TEXT DEFAULT '',
+    black_name TEXT DEFAULT '',
+    result TEXT DEFAULT '',
+    played_at TEXT DEFAULT '',
+    time_control TEXT DEFAULT ''
+);
+
+CREATE TABLE IF NOT EXISTS decisions (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    game_id TEXT NOT NULL,
+    ply INTEGER NOT NULL,
+    side TEXT NOT NULL,
+    move_san TEXT NOT NULL,
+    fen_before TEXT NOT NULL,
+    source TEXT NOT NULL CHECK(source IN ('bot','human')),
+    created_at INTEGER NOT NULL
 );
 
 CREATE TABLE IF NOT EXISTS mistakes (
@@ -104,6 +127,8 @@ CREATE INDEX IF NOT EXISTS idx_review_events_time ON review_events(reviewed_at);
 CREATE INDEX IF NOT EXISTS idx_games_source ON games(source);
 CREATE INDEX IF NOT EXISTS idx_games_processed ON games(processed);
 CREATE INDEX IF NOT EXISTS idx_games_analyzed ON games(analyzed);
+CREATE INDEX IF NOT EXISTS idx_decisions_game_id ON decisions(game_id);
+CREATE UNIQUE INDEX IF NOT EXISTS uq_decisions_game_ply ON decisions(game_id, ply);
 CREATE INDEX IF NOT EXISTS idx_mistakes_source ON mistakes(source);
 CREATE INDEX IF NOT EXISTS idx_mistakes_due_at ON mistakes(due_at);
 CREATE INDEX IF NOT EXISTS idx_mistakes_analyzed ON mistakes(analyzed);
@@ -149,6 +174,22 @@ def init_db() -> None:
 
 def _migrate(conn: sqlite3.Connection) -> None:
     """이미 만들어진 DB 에 새 컬럼을 붙인다(재분석 없이 쓰게)."""
+    ver_row = conn.execute("SELECT MAX(version) v FROM schema_version").fetchone()
+    ver = int(ver_row["v"] or 0) if ver_row else 0
+
+    gcols = {r["name"] for r in conn.execute("PRAGMA table_info(games)").fetchall()}
+    for name, definition in {
+        "pgn_text": "TEXT DEFAULT ''",
+        "headers_json": "TEXT DEFAULT ''",
+        "white_name": "TEXT DEFAULT ''",
+        "black_name": "TEXT DEFAULT ''",
+        "result": "TEXT DEFAULT ''",
+        "played_at": "TEXT DEFAULT ''",
+        "time_control": "TEXT DEFAULT ''",
+    }.items():
+        if name not in gcols:
+            conn.execute(f"ALTER TABLE games ADD COLUMN {name} {definition}")
+
     cols = {r["name"] for r in conn.execute("PRAGMA table_info(mistakes)").fetchall()}
     for name, definition in {
         "reply_san": "TEXT DEFAULT ''", "accepted_sans": "TEXT DEFAULT '[]'",
@@ -159,8 +200,28 @@ def _migrate(conn: sqlite3.Connection) -> None:
     }.items():
         if name not in cols:
             conn.execute(f"ALTER TABLE mistakes ADD COLUMN {name} {definition}")
-    # 인덱스는 컬럼 추가 뒤에 만들어야 옛 DB 에서도 문제가 안 생긴다.
     conn.execute("CREATE INDEX IF NOT EXISTS idx_mistakes_theme ON mistakes(theme)")
+
+    # decisions table (for existing DBs)
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS decisions (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            game_id TEXT NOT NULL,
+            ply INTEGER NOT NULL,
+            side TEXT NOT NULL,
+            move_san TEXT NOT NULL,
+            fen_before TEXT NOT NULL,
+            source TEXT NOT NULL CHECK(source IN ('bot','human')),
+            created_at INTEGER NOT NULL
+        )
+        """
+    )
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_decisions_game_id ON decisions(game_id)")
+    conn.execute("CREATE UNIQUE INDEX IF NOT EXISTS uq_decisions_game_ply ON decisions(game_id, ply)")
+
+    if ver < 1:
+        conn.execute("INSERT OR IGNORE INTO schema_version(version, applied_at) VALUES (1, ?)", (now_ts(),))
 
 
 def _row_to_dict(row: sqlite3.Row) -> Dict[str, Any]:
@@ -253,20 +314,68 @@ def upsert_game(
     source: str,
     file_id: Optional[str] = None,
     modified_time: Optional[str] = None,
+    pgn_text: str = "",
+    headers: Optional[Dict[str, Any]] = None,
 ) -> None:
+    headers = headers or {}
     conn = connect()
     try:
         conn.execute(
             """
-            INSERT INTO games (game_id, source, file_id, modified_time, processed)
-            VALUES (?, ?, ?, ?, 0)
+            INSERT INTO games (game_id, source, file_id, modified_time, processed, pgn_text, headers_json,
+                              white_name, black_name, result, played_at, time_control)
+            VALUES (?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?)
             ON CONFLICT(game_id) DO UPDATE SET
                 source=excluded.source,
                 file_id=COALESCE(excluded.file_id, games.file_id),
-                modified_time=COALESCE(excluded.modified_time, games.modified_time)
+                modified_time=COALESCE(excluded.modified_time, games.modified_time),
+                pgn_text=COALESCE(NULLIF(excluded.pgn_text,''), games.pgn_text),
+                headers_json=COALESCE(NULLIF(excluded.headers_json,''), games.headers_json),
+                white_name=COALESCE(NULLIF(excluded.white_name,''), games.white_name),
+                black_name=COALESCE(NULLIF(excluded.black_name,''), games.black_name),
+                result=COALESCE(NULLIF(excluded.result,''), games.result),
+                played_at=COALESCE(NULLIF(excluded.played_at,''), games.played_at),
+                time_control=COALESCE(NULLIF(excluded.time_control,''), games.time_control)
             """,
-            (game_id, source, file_id, modified_time),
+            (
+                game_id,
+                source,
+                file_id,
+                modified_time,
+                pgn_text or "",
+                json.dumps(headers, ensure_ascii=False),
+                headers.get("White", "") or "",
+                headers.get("Black", "") or "",
+                headers.get("Result", "") or "",
+                headers.get("Date", "") or headers.get("UTCDate", "") or "",
+                headers.get("TimeControl", "") or "",
+            ),
         )
+        conn.commit()
+    finally:
+        conn.close()
+
+
+def replace_decisions(game_id: str, decisions: List[Dict[str, Any]]) -> None:
+    conn = connect()
+    try:
+        conn.execute("DELETE FROM decisions WHERE game_id=?", (game_id,))
+        for d in decisions:
+            conn.execute(
+                """
+                INSERT OR IGNORE INTO decisions(game_id, ply, side, move_san, fen_before, source, created_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    game_id,
+                    int(d.get("ply") or 0),
+                    d.get("side") or "",
+                    d.get("move_san") or "",
+                    d.get("fen_before") or "",
+                    d.get("source") or "human",
+                    int(d.get("created_at") or now_ts()),
+                ),
+            )
         conn.commit()
     finally:
         conn.close()
@@ -501,10 +610,13 @@ def mistakes_due(
     only_wrong: bool = False,
     grade: Optional[str] = None,
     theme: Optional[str] = None,
+    include_excluded: bool = False,
 ) -> List[Dict[str, Any]]:
     now = now_ts()
     where = ["(due_at=0 OR due_at<=?)"]
     params: List[Any] = [now]
+    if not include_excluded:
+        where.append("excluded=0")
     if grade == "blunder":
         where.append("loss>=2.0")
     elif grade == "mistake":
@@ -544,9 +656,12 @@ def list_mistakes(
     limit: int = 500,
     source: Optional[str] = None,
     only_wrong: bool = False,
+    include_excluded: bool = False,
 ) -> List[Dict[str, Any]]:
     where = []
     params: List[Any] = []
+    if not include_excluded:
+        where.append("excluded=0")
     if source in ("bot", "human"):
         where.append("source=?")
         params.append(source)
@@ -596,24 +711,23 @@ def set_mistake_reply(mistake_id: int, reply_san: str) -> None:
 
 def mistake_counts(source: Optional[str] = None) -> Dict[str, int]:
     now = now_ts()
-    where = ""
+    where_parts: List[str] = ["excluded=0"]
     params: List[Any] = []
     if source in ("bot", "human"):
-        where = "WHERE source=?"
+        where_parts.append("source=?")
         params.append(source)
+    where = "WHERE " + " AND ".join(where_parts)
     conn = connect()
     try:
         total = conn.execute(
             f"SELECT COUNT(*) c FROM mistakes {where}", params
         ).fetchone()["c"]
         due = conn.execute(
-            f"SELECT COUNT(*) c FROM mistakes {where} "
-            f"{'AND' if where else 'WHERE'} due_at>0 AND due_at<=?",
+            f"SELECT COUNT(*) c FROM mistakes {where} AND due_at>0 AND due_at<=?",
             (*params, now),
         ).fetchone()["c"]
         unreviewed = conn.execute(
-            f"SELECT COUNT(*) c FROM mistakes {where} "
-            f"{'AND' if where else 'WHERE'} (reviewed_at=0 AND reviewed=0)",
+            f"SELECT COUNT(*) c FROM mistakes {where} AND (reviewed_at=0 AND reviewed=0)",
             params,
         ).fetchone()["c"]
         return {"total": total, "due": due, "unreviewed": unreviewed}
@@ -790,6 +904,7 @@ def problem_counts(source: Optional[str] = None) -> Dict[str, int]:
 # --------------------------------------------------------------------------
 
 def today_review_counts() -> Dict[str, int]:
+    # 오늘 실제 복습 활동량(기록)이라 제외 여부와 무관하게 집계 의도
     from core.utils import day_start_ts
 
     start = day_start_ts(0)
@@ -807,11 +922,12 @@ def today_review_counts() -> Dict[str, int]:
 
 
 def hardest_mistakes(limit: int = 5, source: Optional[str] = None) -> List[Dict[str, Any]]:
-    where = "WHERE wrong>=1"
+    where_parts = ["wrong>=1", "excluded=0"]
     params: List[Any] = []
     if source in ("bot", "human"):
-        where += " AND source=?"
+        where_parts.append("source=?")
         params.append(source)
+    where = "WHERE " + " AND ".join(where_parts)
     conn = connect()
     try:
         rows = conn.execute(
@@ -827,11 +943,12 @@ def hardest_mistakes(limit: int = 5, source: Optional[str] = None) -> List[Dict[
 
 
 def source_accuracy(source: Optional[str] = None) -> Dict[str, Any]:
-    where = ""
+    where_parts = ["excluded=0"]
     params: List[Any] = []
     if source in ("bot", "human"):
-        where = "WHERE source=?"
+        where_parts.append("source=?")
         params.append(source)
+    where = "WHERE " + " AND ".join(where_parts)
     conn = connect()
     try:
         row = conn.execute(
