@@ -476,7 +476,10 @@ def get_game_analysis_status(game_id: str) -> Dict[str, Any]:
 
 
 def games_needing_analysis(source: Optional[str] = None) -> List[Dict[str, Any]]:
-    where = "WHERE analyzed=0 AND file_id IS NOT NULL AND file_id != ''"
+    where = (
+        "WHERE (analyzed=0 OR COALESCE(analysis_status,'none') IN ('none','failed','cancelled')) "
+        "AND file_id IS NOT NULL AND file_id != ''"
+    )
     params: List[Any] = []
     if source in ("bot", "human"):
         where += " AND source=?"
