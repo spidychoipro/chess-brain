@@ -108,6 +108,44 @@ class CurriculumTests(unittest.TestCase):
         self.assertTrue(picks)
         self.assertTrue(all(p['theme'] == 'back_rank' for p in picks))
 
+    def test_excluded_mistakes_hidden_from_user_facing_queries(self):
+        mid_ok = db.add_mistake(
+            fen=chess.STARTING_FEN,
+            context_sans='',
+            my_san='a3',
+            best_san='e4',
+            eval_before=1,
+            eval_after=-1,
+            loss=2,
+            source_game_id='ok',
+            source='human',
+            ply=1,
+        )
+        mid_ex = db.add_mistake(
+            fen='8/8/8/8/8/8/7P/4K2k w - - 0 1',
+            context_sans='',
+            my_san='h4',
+            best_san='Ke2',
+            eval_before=-10,
+            eval_after=-12,
+            loss=2,
+            source_game_id='ex',
+            source='human',
+            ply=2,
+        )
+        self.assertEqual(db.get_mistake(mid_ex)['excluded'], 1)
+        self.assertIn(mid_ok, [r['id'] for r in db.mistakes_due()])
+        self.assertNotIn(mid_ex, [r['id'] for r in db.mistakes_due()])
+        self.assertIn(mid_ok, [r['id'] for r in db.list_mistakes()])
+        self.assertNotIn(mid_ex, [r['id'] for r in db.list_mistakes()])
+        counts = db.mistake_counts()
+        self.assertEqual(counts['total'], 1)
+        hardest = db.hardest_mistakes(limit=10)
+        self.assertNotIn(mid_ex, [r['id'] for r in hardest])
+        acc = db.source_accuracy('human')
+        self.assertEqual(acc['correct'], 0)
+        self.assertEqual(acc['wrong'], 0)
+
 
 if __name__ == '__main__':
     unittest.main()
