@@ -501,10 +501,13 @@ def mistakes_due(
     only_wrong: bool = False,
     grade: Optional[str] = None,
     theme: Optional[str] = None,
+    include_excluded: bool = False,
 ) -> List[Dict[str, Any]]:
     now = now_ts()
     where = ["(due_at=0 OR due_at<=?)"]
     params: List[Any] = [now]
+    if not include_excluded:
+        where.append("excluded=0")
     if grade == "blunder":
         where.append("loss>=2.0")
     elif grade == "mistake":
@@ -544,9 +547,12 @@ def list_mistakes(
     limit: int = 500,
     source: Optional[str] = None,
     only_wrong: bool = False,
+    include_excluded: bool = False,
 ) -> List[Dict[str, Any]]:
     where = []
     params: List[Any] = []
+    if not include_excluded:
+        where.append("excluded=0")
     if source in ("bot", "human"):
         where.append("source=?")
         params.append(source)
@@ -596,24 +602,23 @@ def set_mistake_reply(mistake_id: int, reply_san: str) -> None:
 
 def mistake_counts(source: Optional[str] = None) -> Dict[str, int]:
     now = now_ts()
-    where = ""
+    where_parts: List[str] = ["excluded=0"]
     params: List[Any] = []
     if source in ("bot", "human"):
-        where = "WHERE source=?"
+        where_parts.append("source=?")
         params.append(source)
+    where = "WHERE " + " AND ".join(where_parts)
     conn = connect()
     try:
         total = conn.execute(
             f"SELECT COUNT(*) c FROM mistakes {where}", params
         ).fetchone()["c"]
         due = conn.execute(
-            f"SELECT COUNT(*) c FROM mistakes {where} "
-            f"{'AND' if where else 'WHERE'} due_at>0 AND due_at<=?",
+            f"SELECT COUNT(*) c FROM mistakes {where} AND due_at>0 AND due_at<=?",
             (*params, now),
         ).fetchone()["c"]
         unreviewed = conn.execute(
-            f"SELECT COUNT(*) c FROM mistakes {where} "
-            f"{'AND' if where else 'WHERE'} (reviewed_at=0 AND reviewed=0)",
+            f"SELECT COUNT(*) c FROM mistakes {where} AND (reviewed_at=0 AND reviewed=0)",
             params,
         ).fetchone()["c"]
         return {"total": total, "due": due, "unreviewed": unreviewed}
