@@ -113,17 +113,26 @@ def ingest_pgn_text(
         try:
             gid = parser.game_id(game)
             # Validate ownership before marking a game processed.
-            parser.user_color(game, username, fallback)
+            color = parser.user_color(game, username, fallback)
             if gid != parser.legacy_game_id(game):
                 existing_lines = parser.extract_user_lines(game, source, username, fallback)
                 db.migrate_game_identity(
                     parser.legacy_game_id(game), gid,
                     {(ln.fen_before, ln.san, ln.ply) for ln in existing_lines},
                 )
-            db.upsert_game(gid, source, file_id, modified_time)
-            if db.is_game_processed(gid):
-                continue
-            stats["new_games"] += 1
+            headers = dict(game.headers)
+            try:
+                pgn_one = str(game)
+            except Exception:  # noqa: BLE001
+                pgn_one = ""
+            db.upsert_game(
+                gid,
+                source,
+                file_id,
+                modified_time,
+                pgn_text=pgn_one,
+                headers=headers,
+            )
             lines = parser.extract_user_lines(
                 game,
                 source=source,
@@ -131,6 +140,26 @@ def ingest_pgn_text(
                 fallback_color=fallback,
                 min_ply=2,
             )
+            side_map = {chess.WHITE: "white", chess.BLACK: "black"}
+            decisions = [
+                {
+                    "ply": ln.ply,
+                    "side": side_map.get(color, "white"),
+                    "move_san": ln.san,
+                    "fen_before": ln.fen_before,
+                    "source": ln.source,
+                    "created_at": __import__("time").time_ns() // 1_000_000_000 if False else None,
+                }
+                for ln in lines
+            ]
+            # use now_ts for created_at
+            from core.utils import now_ts as _now_ts
+            for d in decisions:
+                d["created_at"] = _now_ts()
+            db.replace_decisions(gid, decisions)
+            if db.is_game_processed(gid):
+                continue
+            stats["new_games"] += 1
             made = 0
             for ln in lines:
                 stats["lines"] += 1
@@ -147,14 +176,11 @@ def ingest_pgn_text(
                 if pid:
                     stats["problems"] += 1
             if made == 0:
-                # 아이디/색이 안 맞거나 PGN이 잘리면 내 수가 0개가 된다. 여기서
-                # processed를 찍어버리면 설정을 고쳐도 영구히 다시 읽지 않는다.
                 stats["skipped"] += 1
                 _note(on_progress, f"내 수가 없어 보류: {gid} (아이디/색 확인 필요)")
             else:
                 db.mark_game_processed(gid)
         except Exception as exc:
-            # 예: 설정한 아이디가 없는 다른 계정의 게임. 그 게임만 건너뛴다.
             stats["errors"] += 1
             _note(on_progress, f"게임 건너뜀: {exc}")
             continue
