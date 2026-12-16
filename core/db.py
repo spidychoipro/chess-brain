@@ -22,13 +22,36 @@ from core.sr import SRState
 from core.utils import data_dir, ensure_dirs, now_ts
 
 SCHEMA = """
+CREATE TABLE IF NOT EXISTS schema_version (
+    version INTEGER PRIMARY KEY,
+    applied_at INTEGER NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS games (
     game_id TEXT PRIMARY KEY,
     source TEXT NOT NULL CHECK(source IN ('bot','human')),
     file_id TEXT,
     modified_time TEXT,
     processed INTEGER DEFAULT 0,
-    analyzed INTEGER DEFAULT 0
+    analyzed INTEGER DEFAULT 0,
+    pgn_text TEXT DEFAULT '',
+    headers_json TEXT DEFAULT '',
+    white_name TEXT DEFAULT '',
+    black_name TEXT DEFAULT '',
+    result TEXT DEFAULT '',
+    played_at TEXT DEFAULT '',
+    time_control TEXT DEFAULT ''
+);
+
+CREATE TABLE IF NOT EXISTS decisions (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    game_id TEXT NOT NULL,
+    ply INTEGER NOT NULL,
+    side TEXT NOT NULL,
+    move_san TEXT NOT NULL,
+    fen_before TEXT NOT NULL,
+    source TEXT NOT NULL CHECK(source IN ('bot','human')),
+    created_at INTEGER NOT NULL
 );
 
 CREATE TABLE IF NOT EXISTS mistakes (
@@ -104,6 +127,8 @@ CREATE INDEX IF NOT EXISTS idx_review_events_time ON review_events(reviewed_at);
 CREATE INDEX IF NOT EXISTS idx_games_source ON games(source);
 CREATE INDEX IF NOT EXISTS idx_games_processed ON games(processed);
 CREATE INDEX IF NOT EXISTS idx_games_analyzed ON games(analyzed);
+CREATE INDEX IF NOT EXISTS idx_decisions_game_id ON decisions(game_id);
+CREATE UNIQUE INDEX IF NOT EXISTS uq_decisions_game_ply ON decisions(game_id, ply);
 CREATE INDEX IF NOT EXISTS idx_mistakes_source ON mistakes(source);
 CREATE INDEX IF NOT EXISTS idx_mistakes_due_at ON mistakes(due_at);
 CREATE INDEX IF NOT EXISTS idx_mistakes_analyzed ON mistakes(analyzed);
@@ -149,6 +174,22 @@ def init_db() -> None:
 
 def _migrate(conn: sqlite3.Connection) -> None:
     """이미 만들어진 DB 에 새 컬럼을 붙인다(재분석 없이 쓰게)."""
+    ver_row = conn.execute("SELECT MAX(version) v FROM schema_version").fetchone()
+    ver = int(ver_row["v"] or 0) if ver_row else 0
+
+    gcols = {r["name"] for r in conn.execute("PRAGMA table_info(games)").fetchall()}
+    for name, definition in {
+        "pgn_text": "TEXT DEFAULT ''",
+        "headers_json": "TEXT DEFAULT ''",
+        "white_name": "TEXT DEFAULT ''",
+        "black_name": "TEXT DEFAULT ''",
+        "result": "TEXT DEFAULT ''",
+        "played_at": "TEXT DEFAULT ''",
+        "time_control": "TEXT DEFAULT ''",
+    }.items():
+        if name not in gcols:
+            conn.execute(f"ALTER TABLE games ADD COLUMN {name} {definition}")
+
     cols = {r["name"] for r in conn.execute("PRAGMA table_info(mistakes)").fetchall()}
     for name, definition in {
         "reply_san": "TEXT DEFAULT ''", "accepted_sans": "TEXT DEFAULT '[]'",
@@ -159,8 +200,28 @@ def _migrate(conn: sqlite3.Connection) -> None:
     }.items():
         if name not in cols:
             conn.execute(f"ALTER TABLE mistakes ADD COLUMN {name} {definition}")
-    # 인덱스는 컬럼 추가 뒤에 만들어야 옛 DB 에서도 문제가 안 생긴다.
     conn.execute("CREATE INDEX IF NOT EXISTS idx_mistakes_theme ON mistakes(theme)")
+
+    # decisions table (for existing DBs)
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS decisions (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            game_id TEXT NOT NULL,
+            ply INTEGER NOT NULL,
+            side TEXT NOT NULL,
+            move_san TEXT NOT NULL,
+            fen_before TEXT NOT NULL,
+            source TEXT NOT NULL CHECK(source IN ('bot','human')),
+            created_at INTEGER NOT NULL
+        )
+        """
+    )
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_decisions_game_id ON decisions(game_id)")
+    conn.execute("CREATE UNIQUE INDEX IF NOT EXISTS uq_decisions_game_ply ON decisions(game_id, ply)")
+
+    if ver < 1:
+        conn.execute("INSERT OR IGNORE INTO schema_version(version, applied_at) VALUES (1, ?)", (now_ts(),))
 
 
 def _row_to_dict(row: sqlite3.Row) -> Dict[str, Any]:
@@ -253,20 +314,68 @@ def upsert_game(
     source: str,
     file_id: Optional[str] = None,
     modified_time: Optional[str] = None,
+    pgn_text: str = "",
+    headers: Optional[Dict[str, Any]] = None,
 ) -> None:
+    headers = headers or {}
     conn = connect()
     try:
         conn.execute(
             """
-            INSERT INTO games (game_id, source, file_id, modified_time, processed)
-            VALUES (?, ?, ?, ?, 0)
+            INSERT INTO games (game_id, source, file_id, modified_time, processed, pgn_text, headers_json,
+                              white_name, black_name, result, played_at, time_control)
+            VALUES (?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?)
             ON CONFLICT(game_id) DO UPDATE SET
                 source=excluded.source,
                 file_id=COALESCE(excluded.file_id, games.file_id),
-                modified_time=COALESCE(excluded.modified_time, games.modified_time)
+                modified_time=COALESCE(excluded.modified_time, games.modified_time),
+                pgn_text=COALESCE(NULLIF(excluded.pgn_text,''), games.pgn_text),
+                headers_json=COALESCE(NULLIF(excluded.headers_json,''), games.headers_json),
+                white_name=COALESCE(NULLIF(excluded.white_name,''), games.white_name),
+                black_name=COALESCE(NULLIF(excluded.black_name,''), games.black_name),
+                result=COALESCE(NULLIF(excluded.result,''), games.result),
+                played_at=COALESCE(NULLIF(excluded.played_at,''), games.played_at),
+                time_control=COALESCE(NULLIF(excluded.time_control,''), games.time_control)
             """,
-            (game_id, source, file_id, modified_time),
+            (
+                game_id,
+                source,
+                file_id,
+                modified_time,
+                pgn_text or "",
+                json.dumps(headers, ensure_ascii=False),
+                headers.get("White", "") or "",
+                headers.get("Black", "") or "",
+                headers.get("Result", "") or "",
+                headers.get("Date", "") or headers.get("UTCDate", "") or "",
+                headers.get("TimeControl", "") or "",
+            ),
         )
+        conn.commit()
+    finally:
+        conn.close()
+
+
+def replace_decisions(game_id: str, decisions: List[Dict[str, Any]]) -> None:
+    conn = connect()
+    try:
+        conn.execute("DELETE FROM decisions WHERE game_id=?", (game_id,))
+        for d in decisions:
+            conn.execute(
+                """
+                INSERT OR IGNORE INTO decisions(game_id, ply, side, move_san, fen_before, source, created_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    game_id,
+                    int(d.get("ply") or 0),
+                    d.get("side") or "",
+                    d.get("move_san") or "",
+                    d.get("fen_before") or "",
+                    d.get("source") or "human",
+                    int(d.get("created_at") or now_ts()),
+                ),
+            )
         conn.commit()
     finally:
         conn.close()
