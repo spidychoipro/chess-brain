@@ -20,8 +20,6 @@ class PipelineWorker(QThread):
 
     def run(self) -> None:  # noqa: D401 - Qt entry point
         def report(value):
-            if self.isInterruptionRequested():
-                raise InterruptedError("작업이 중단되었습니다.")
             if isinstance(value, dict):
                 done = int(value.get("done", 0) or 0)
                 total = int(value.get("total", 0) or 0)
@@ -35,7 +33,7 @@ class PipelineWorker(QThread):
             if self.isInterruptionRequested():
                 raise InterruptedError("작업이 중단되었습니다.")
             report("작업을 시작합니다…")
-            result = self._fn(on_progress=report, **self._kwargs)
+            result = self._fn(on_progress=report, is_cancelled=self.isInterruptionRequested, **self._kwargs)
             if self.isInterruptionRequested():
                 raise InterruptedError("작업이 중단되었습니다.")
             self.done.emit(result or {})
