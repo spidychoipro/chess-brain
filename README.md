@@ -4,38 +4,54 @@
 
 # chess-brain
 
-![Python 3.15.x](https://img.shields.io/badge/Python-3.15.x-3776ab?logo=python&logoColor=white)
-![tests 75 passing](https://img.shields.io/badge/tests-75%20passing-brightgreen)
-![engine Stockfish](https://img.shields.io/badge/engine-Stockfish%20(GPLv3)-orange)
-![release](https://img.shields.io/github/v/release/spidychoipro/chess-brain.svg)
+![Python](https://img.shields.io/badge/Python-3.15.x-3776ab?logo=python&logoColor=white)
+![Engine](https://img.shields.io/badge/engine-Stockfish%20(GPLv3)-orange)
+![Release](https://img.shields.io/github/v/release/spidychoipro/chess-brain.svg)
 
-chess-brain은 체스 복기를 넘어, 내가 자주 틀리는 패턴을 찾고 오늘 할 훈련을 제안하는 것을 목표로 하는 데스크톱 앱이다. 분석 엔진은 로컬 Stockfish를 사용한다.
+**내 대국에서 반복되는 약점을 찾고, 오늘 할 훈련을 제안하는 개인 체스 코치 앱입니다.**
 
-## 제품 목표
+chess-brain은 단순히 실수를 나열하는 복기 도구가 아닙니다. 실제 대국을 분석해 자주 틀리는 패턴을 찾고, 그 패턴을 훈련 문제로 바꾸며, 이후 대국에서 실제로 개선됐는지 확인하는 것을 목표로 합니다.
 
-- 내가 반복하는 약점을 발견하고, 오늘 훈련을 처방하고, (앞으로) 실제 대국 개선을 확인하는 개인 코치에 가깝게 만드는 것.
-- 핵심 경험은 오프라인/로컬에서 동작해야 한다.
+분석은 로컬 Stockfish로 수행됩니다. 핵심 기능은 오프라인에서 동작하고, 사용량에 따라 비용이 발생하지 않습니다.
 
-## 평생 0원 원칙 (Phase 0)
+## 이런 분께 맞습니다
 
-- **핵심 기능은 전부 로컬 실행**이며, 사용량 기반 과금이 붙는 외부 API에 의존하지 않는다.
-- **외부 API는 선택 기능**이다. 없어도 핵심 기능(로컬 PGN 분석, 학습 흐름 등)은 동작해야 한다.
-- 허용되는 외부 통신은 예: GitHub 릴리스 확인, chess.com 공개 API(키 불필요, 공개 엔드포인트), 사용자가 직접 설정한 로컬/개인 저장소 연동(rclone, Google Drive API 등 “사용자 계정/설정 기반”) 범위로 제한하며, **유료 LLM·종량제 분석 API를 핵심 경로에 넣지 않는다.**
-- CI/테스트에서 `tests/test_no_paid_services.py`로 과금/유료 서비스 흔적을 가드한다.
+- 체스 실수를 반복하는데 무엇부터 고쳐야 할지 모르겠는 분
+- 엔진 평가만 보는 복기가 아니라 훈련까지 이어지고 싶은 분
+- 유료 분석 서비스 없이 내 컴퓨터에서만 분석하고 싶은 분
+- Scholar's Mate, 걸린 기물, 퀸 실수처럼 결정적인 패턴을 줄이고 싶은 분
 
-## 핵심 기능 (현재 기준)
+## 핵심 기능
 
-- PGN 가져오기/분석(로컬 Stockfish)
-- 실수 복습, 커리큘럼/훈련 탭(앱 내 흐름)
-- 설정, 업데이트 확인 등
+- PGN 가져오기 및 로컬 Stockfish 분석
+- 결정적인 실수와 반복 패턴 확인
+- 실수 복습과 커리큘럼/훈련 흐름
+- 오프라인 중심의 개인 학습 기록
+- 업데이트 확인과 설정 관리
 
-자세한 사용 방법은 기존 문서/릴리스 노트를 참고한다.
+## 앞으로의 방향
+
+chess-brain은 개인 체스 코치로 발전 중입니다.
+
+1. 실제 대국의 모든 선택을 기록합니다.
+2. 기회 대비 반복 약점을 추정합니다.
+3. 오늘 할 훈련을 처방합니다.
+4. 다른 수를 뒀다면 어땠는지 탐색할 수 있게 합니다.
+5. 이후 실제 대국에서 개선됐는지 확인합니다.
+
+## 평생 0원 원칙
+
+- 핵심 기능은 전부 로컬에서 실행됩니다.
+- 사용량 기반 과금이 붙는 외부 API에 의존하지 않습니다.
+- 외부 API는 선택 기능이며, 없어도 핵심 기능은 동작해야 합니다.
+- 유료 LLM이나 종량제 분석 API를 핵심 경로에 넣지 않습니다.
+- CI/테스트에서 `tests/test_no_paid_services.py`로 과금 서비스 흔적을 검사합니다.
 
 ## 설치
 
 ### 실행 파일 (Windows)
 
-[Releases](https://github.com/spidychoipro/chess-brain/releases)에서 zip을 받아 원하는 폴더에 풀고 `chess-brain.exe`를 실행한다.
+[Releases](https://github.com/spidychoipro/chess-brain/releases)에서 zip을 받아 원하는 폴더에 풀고 `chess-brain.exe`를 실행하세요.
 
 ### 소스에서 실행
 
@@ -49,7 +65,15 @@ powershell -ExecutionPolicy Bypass -File .\fetch-stockfish.ps1
 python main.py
 ```
 
-`fetch-stockfish.ps1`는 Stockfish를 내려받아 `engines\stockfish\` 아래에 배치한다(저장소 정책에 맞는 버전/라이선스 파일 포함).
+`fetch-stockfish.ps1`는 Stockfish를 내려받아 `engines\stockfish\` 아래에 배치합니다.
+
+## 사용 흐름
+
+1. PGN 파일을 가져옵니다.
+2. 로컬 Stockfish로 대국을 분석합니다.
+3. 결정적인 실수와 반복 패턴을 확인합니다.
+4. 복습과 훈련으로 같은 실수를 줄입니다.
+5. 다음 대국에서 개선됐는지 확인합니다.
 
 ## 개발
 
@@ -58,13 +82,13 @@ python -m unittest discover -s tests -v
 powershell -ExecutionPolicy Bypass -File .\build.ps1
 ```
 
-- UI 테스트(PySide6)는 로컬 환경에 Qt가 없으면 일부 테스트가 스킵/실패할 수 있다.
+UI 테스트(PySide6)는 로컬 환경에 Qt가 없으면 일부 테스트가 스킵되거나 실패할 수 있습니다.
 
 ## 문서
 
 - `docs/learning-upgrade.md`: 학습 관련 메모
-- `docs/phase0-product-principles.md`: Phase 0 제품 원칙, 오프라인 기준, 메뉴 구조 결정, Maia 결정 게이트
+- `docs/phase0-product-principles.md`: 제품 원칙, 오프라인 기준, 메뉴 구조, Maia 결정 게이트
 
 ## 라이선스/엔진
 
-Stockfish는 GPLv3 계열로 배포되며, 관련 고지/소스 안내는 저장소 및 배포물 내 파일을 따른다.
+Stockfish는 GPLv3 계열로 배포되며, 관련 고지와 소스 안내는 저장소 및 배포물 내 파일을 따릅니다.
