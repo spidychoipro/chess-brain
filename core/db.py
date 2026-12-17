@@ -146,6 +146,20 @@ CREATE INDEX IF NOT EXISTS idx_games_processed ON games(processed);
 CREATE INDEX IF NOT EXISTS idx_games_analyzed ON games(analyzed);
 CREATE INDEX IF NOT EXISTS idx_decisions_game_id ON decisions(game_id);
 CREATE UNIQUE INDEX IF NOT EXISTS uq_decisions_game_ply ON decisions(game_id, ply);
+
+CREATE TABLE IF NOT EXISTS decision_labels (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    decision_id INTEGER NOT NULL,
+    label_type TEXT NOT NULL,
+    label_key TEXT NOT NULL,
+    confidence REAL DEFAULT 0.0,
+    source TEXT NOT NULL DEFAULT '',
+    created_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_decision_labels_decision ON decision_labels(decision_id);
+CREATE UNIQUE INDEX IF NOT EXISTS uq_decision_labels_key
+    ON decision_labels(decision_id, label_type, label_key);
+
 CREATE INDEX IF NOT EXISTS idx_mistakes_source ON mistakes(source);
 CREATE INDEX IF NOT EXISTS idx_mistakes_due_at ON mistakes(due_at);
 CREATE INDEX IF NOT EXISTS idx_mistakes_analyzed ON mistakes(analyzed);
@@ -240,6 +254,25 @@ def _migrate(conn: sqlite3.Connection) -> None:
     )
     conn.execute("CREATE INDEX IF NOT EXISTS idx_decisions_game_id ON decisions(game_id)")
     conn.execute("CREATE UNIQUE INDEX IF NOT EXISTS uq_decisions_game_ply ON decisions(game_id, ply)")
+
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS decision_labels (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            decision_id INTEGER NOT NULL,
+            label_type TEXT NOT NULL,
+            label_key TEXT NOT NULL,
+            confidence REAL DEFAULT 0.0,
+            source TEXT NOT NULL DEFAULT '',
+            created_at INTEGER NOT NULL
+        )
+        """
+    )
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_decision_labels_decision ON decision_labels(decision_id)")
+    conn.execute(
+        "CREATE UNIQUE INDEX IF NOT EXISTS uq_decision_labels_key "
+        "ON decision_labels(decision_id, label_type, label_key)"
+    )
 
     conn.execute(
         """
@@ -489,6 +522,69 @@ def replace_decisions(game_id: str, decisions: List[Dict[str, Any]]) -> None:
                 ),
             )
         conn.commit()
+    finally:
+        conn.close()
+
+
+def add_decision_label(
+    decision_id: int,
+    label_type: str,
+    label_key: str,
+    confidence: float = 0.0,
+    source: str = "",
+) -> bool:
+    """한 의사결정에 라벨을 추가한다. 같은 (decision, type, key)는 중복 저장되지 않는다.
+
+    Returns True when a new label was inserted, False when it was a duplicate.
+    """
+    conn = connect()
+    try:
+        cur = conn.execute(
+            """
+            INSERT OR IGNORE INTO decision_labels(decision_id, label_type, label_key, confidence, source, created_at)
+            VALUES (?, ?, ?, ?, ?, ?)
+            """,
+            (int(decision_id), label_type, label_key, float(confidence or 0.0), source or "", now_ts()),
+        )
+        conn.commit()
+        return cur.rowcount > 0
+    finally:
+        conn.close()
+
+
+def replace_decision_labels(decision_id: int, labels: List[Dict[str, Any]]) -> None:
+    """그 의사결정의 라벨을 주어진 목록으로 교체한다(중복 키는 무시)."""
+    conn = connect()
+    try:
+        conn.execute("DELETE FROM decision_labels WHERE decision_id=?", (int(decision_id),))
+        for lab in labels:
+            conn.execute(
+                """
+                INSERT OR IGNORE INTO decision_labels(decision_id, label_type, label_key, confidence, source, created_at)
+                VALUES (?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    int(decision_id),
+                    lab.get("label_type") or "",
+                    lab.get("label_key") or "",
+                    float(lab.get("confidence") or 0.0),
+                    lab.get("source") or "",
+                    int(lab.get("created_at") or now_ts()),
+                ),
+            )
+        conn.commit()
+    finally:
+        conn.close()
+
+
+def list_decision_labels(decision_id: int) -> List[Dict[str, Any]]:
+    conn = connect()
+    try:
+        rows = conn.execute(
+            "SELECT * FROM decision_labels WHERE decision_id=? ORDER BY id",
+            (int(decision_id),),
+        ).fetchall()
+        return [_row_to_dict(r) for r in rows]
     finally:
         conn.close()
 
