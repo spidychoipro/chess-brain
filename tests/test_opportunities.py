@@ -1,9 +1,14 @@
 """Decision-level opportunity detectors: pure board math, no engine."""
+import os
+os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
+import tempfile
 import unittest
+from pathlib import Path
+from unittest.mock import patch
 
 import chess
 
-from core import opportunities
+from core import db, opportunities
 
 
 class OpportunityTests(unittest.TestCase):
@@ -63,6 +68,35 @@ class OpportunityTests(unittest.TestCase):
         threats = opportunities.king_threats(board, chess.WHITE)
         self.assertIn('in_check', threats)
 
+    def test_capture_opportunity_with_material_gain(self):
+        board = chess.Board('4k3/8/4r3/8/3N4/8/8/6K1 w - - 0 1')
+        caps = opportunities.capture_opportunities(board, chess.WHITE)
+        self.assertEqual([c['uci'] for c in caps], ['d4e6'])
+        self.assertEqual(caps[0]['gain'], 2)
+
+    def test_no_profitable_capture_from_starting_position(self):
+        caps = opportunities.capture_opportunities(
+            chess.Board(chess.STARTING_FEN), chess.WHITE
+        )
+        self.assertEqual(caps, [])
+
+    def test_losing_capture_is_not_an_opportunity(self):
+        # 흰 퀸이 폰을 잡을 수 있어도 gain이 음수면 기회로 세지 않는다.
+        board = chess.Board('4k3/8/8/3q4/8/8/8/3QK3 w - - 0 1')
+        caps = opportunities.capture_opportunities(board, chess.WHITE)
+        self.assertNotIn('d1d5', [c['uci'] for c in caps])
+
+    def test_missed_capture_when_played_move_was_not_the_capture(self):
+        result = opportunities.detect('4k3/8/4r3/8/3N4/8/8/6K1 w - - 0 1', 'g1g2')
+        self.assertTrue(result['capture'])
+        self.assertTrue(result['missed_capture'])
+        self.assertFalse(result['took_capture'])
+
+    def test_taken_capture_is_not_missed(self):
+        result = opportunities.detect('4k3/8/4r3/8/3N4/8/8/6K1 w - - 0 1', 'd4e6')
+        self.assertTrue(result['took_capture'])
+        self.assertFalse(result['missed_capture'])
+
     def test_labels_for_decision_table(self):
         labels = opportunities.opportunity_labels(
             '3k3r/8/8/4N3/8/8/8/4K3 w - - 0 1', 'e5f7'
@@ -72,6 +106,50 @@ class OpportunityTests(unittest.TestCase):
         fork_label = next(l for l in labels if l['label_key'] == 'fork')
         self.assertEqual(fork_label['confidence'], 1.0)
         self.assertEqual(fork_label['source'], 'board')
+
+        missed = opportunities.opportunity_labels(
+            '4k3/8/4r3/8/3N4/8/8/6K1 w - - 0 1', 'g1g2'
+        )
+        self.assertIn('missed_capture', [l['label_key'] for l in missed])
+
+
+class CaptureDecisionDBTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory(dir=Path(__file__).resolve().parent)
+        self.patcher = patch('core.utils.project_root', return_value=Path(self.temp.name))
+        self.patcher.start()
+        db.init_db()
+
+    def tearDown(self):
+        self.patcher.stop()
+        self.temp.cleanup()
+
+    def test_analyze_decision_returns_id_and_records_missed_capture(self):
+        fen = '4k3/8/4r3/8/3N4/8/8/6K1 w - - 0 1'
+        db.replace_decisions('g1', [{
+            'ply': 7, 'side': 'w', 'move_san': 'Kg2',
+            'fen_before': fen, 'source': 'human',
+        }])
+        did = opportunities.analyze_capture_decision('g1', 7)
+        self.assertIsInstance(did, int)
+        labels = db.list_decision_labels(did)
+        keys = [l['label_key'] for l in labels]
+        self.assertIn('capture', keys)
+        self.assertIn('missed_capture', keys)
+
+    def test_analyze_decision_taken_capture_has_no_missed_label(self):
+        fen = '4k3/8/4r3/8/3N4/8/8/6K1 w - - 0 1'
+        db.replace_decisions('g1', [{
+            'ply': 7, 'side': 'w', 'move_san': 'Nxe6',
+            'fen_before': fen, 'source': 'human',
+        }])
+        did = opportunities.analyze_capture_decision('g1', 7)
+        keys = [l['label_key'] for l in db.list_decision_labels(did)]
+        self.assertIn('capture', keys)
+        self.assertNotIn('missed_capture', keys)
+
+    def test_analyze_missing_decision_returns_none(self):
+        self.assertIsNone(opportunities.analyze_capture_decision('nope', 1))
 
 
 if __name__ == '__main__':
