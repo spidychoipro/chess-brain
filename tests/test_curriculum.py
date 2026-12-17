@@ -217,6 +217,69 @@ class CurriculumTests(unittest.TestCase):
         ])
         self.assertEqual([l['label_key'] for l in db.list_decision_labels(did)], ['pin'])
 
+    def test_sample_bands(self):
+        self.assertEqual(curriculum.sample_band(9), '관찰 중')
+        self.assertEqual(curriculum.sample_band(10), '패턴 후보')
+        self.assertEqual(curriculum.sample_band(29), '패턴 후보')
+        self.assertEqual(curriculum.sample_band(30), '안정')
+
+    def test_weakness_error_rate_from_40_opportunities(self):
+        now = 2_000_000_000
+        records = [
+            {
+                'pattern': 'fork',
+                'loss': 3.0 if i < 12 else 0.5,
+                'created_at': now - i * 100,
+            }
+            for i in range(40)
+        ]
+        result = curriculum.weakness_vs_opportunity(records, now=now)
+        fork = result['patterns'][0]
+        self.assertEqual(fork['pattern'], 'fork')
+        self.assertEqual(fork['opportunities'], 40)
+        self.assertEqual(fork['big_losses'], 12)
+        self.assertEqual(fork['error_rate'], 0.3)
+        self.assertEqual(fork['sample'], '안정')
+        self.assertEqual(fork['recent'], 40)
+        self.assertEqual(fork['prior'], 0)
+
+    def test_weakness_returns_strong_patterns_too(self):
+        now = 2_000_000_000
+        records = ([
+            {'pattern': 'fork', 'loss': 3.0, 'created_at': now - i * 100}
+            for i in range(30)
+        ] + [
+            {'pattern': 'capture', 'loss': 0.0, 'created_at': now - i * 100}
+            for i in range(30)
+        ])
+        result = curriculum.weakness_vs_opportunity(records, now=now)
+        self.assertEqual(result['weak'][0]['pattern'], 'fork')
+        self.assertEqual(result['strong'][0]['pattern'], 'capture')
+        self.assertEqual(result['strong'][0]['error_rate'], 0.0)
+
+    def test_opportunity_weakness_stats_joins_decisions_and_losses(self):
+        decisions = [{
+            'ply': i, 'side': 'w', 'move_san': 'e4',
+            'fen_before': chess.STARTING_FEN, 'source': 'human',
+        } for i in range(40)]
+        db.replace_decisions('g1', decisions)
+        for i in range(40):
+            did = db.get_decision('g1', i)['id']
+            db.add_decision_label(did, 'opportunity', 'fork', 1.0, 'board')
+            db.add_mistake(
+                fen=chess.STARTING_FEN, context_sans='', my_san='e4', best_san='e5',
+                eval_before=1.0, eval_after=-1.0,
+                loss=3.0 if i < 12 else 0.5,
+                source_game_id='g1', source='human', ply=i,
+            )
+
+        result = curriculum.opportunity_weakness_stats()
+        fork = result['patterns'][0]
+        self.assertEqual(fork['opportunities'], 40)
+        self.assertEqual(fork['big_losses'], 12)
+        self.assertEqual(fork['error_rate'], 0.3)
+        self.assertEqual(fork['sample'], '안정')
+
 
 if __name__ == '__main__':
     unittest.main()

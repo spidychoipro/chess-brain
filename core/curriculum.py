@@ -55,6 +55,20 @@ PIECE_VALUE = {
 # 이미 이만큼 지고 있으면 "어떻게 두나 똑같다"는 수를 실수로 부르지 않는다.
 LOST_POSITION_EVAL = -4.0
 
+# 기회 대비 약점 집계에서 '큰 손실'로 세는 기준.
+BIG_LOSS_THRESHOLD = 2.0
+
+# decision_labels의 opportunity 라벨 키를 화면에 보여줄 말로 바꾼다.
+OPPORTUNITY_LABELS = {
+    "hanging_piece": "기물 걸림 기회",
+    "fork": "포크 기회",
+    "capture": "잡을 수 있던 기물",
+    "missed_capture": "잡을 수 놓침",
+    "back_rank": "백 랭크 위험",
+    "mate_in_one": "한 수 메이트 기회",
+    "in_check": "체크 대응",
+}
+
 
 def _lines(item: Dict[str, Any]) -> Tuple[List[str], List[str]]:
     def parse(raw: Any) -> List[str]:
@@ -438,3 +452,101 @@ def recurrence(weeks: int = 6, source: Optional[str] = None) -> Dict[str, Dict[s
         }
         for r in rows
     }
+
+
+def sample_band(count: int) -> str:
+    """관찰 수에 따른 표본 신뢰도 문구."""
+    if count < 10:
+        return "관찰 중"
+    if count < 30:
+        return "패턴 후보"
+    return "안정"
+
+
+def weakness_vs_opportunity(
+    records: List[Dict[str, Any]], weeks: int = 4, now: Optional[int] = None
+) -> Dict[str, Any]:
+    """패턴별 기회 수·큰 손실·오류율·평균 손실을 최근/직전 구간으로 집계한다.
+
+    ``records``는 ``pattern``(라벨 키), ``loss``(없으면 None), ``created_at``을
+    가진 관찰 목록이다. 기회 한 건당 큰 손실이 있었는지를 오류율로 나누고,
+    표본 수에 따라 신뢰도 문구를 붙인다. 약점과 강점 패턴을 함께 돌려준다.
+    """
+    now = now_ts() if now is None else now
+    span = weeks * 7 * 86400
+    groups: Dict[str, Dict[str, Any]] = {}
+    for rec in records:
+        pattern = rec.get("pattern") or rec.get("label_key") or ""
+        if not pattern:
+            continue
+        g = groups.setdefault(pattern, {
+            "pattern": pattern,
+            "opportunities": 0,
+            "big_losses": 0,
+            "loss_sum": 0.0,
+            "loss_n": 0,
+            "recent": 0,
+            "prior": 0,
+        })
+        g["opportunities"] += 1
+        raw_loss = rec.get("loss")
+        if raw_loss is not None:
+            loss = float(raw_loss)
+            g["loss_sum"] += loss
+            g["loss_n"] += 1
+            if loss >= BIG_LOSS_THRESHOLD:
+                g["big_losses"] += 1
+        ts = int(rec.get("created_at") or 0)
+        if ts >= now - span:
+            g["recent"] += 1
+        elif ts >= now - 2 * span:
+            g["prior"] += 1
+
+    patterns: List[Dict[str, Any]] = []
+    for g in groups.values():
+        n = g["opportunities"]
+        g["label"] = OPPORTUNITY_LABELS.get(g["pattern"], g["pattern"])
+        g["error_rate"] = round(g["big_losses"] / n, 2) if n else 0.0
+        g["avg_loss"] = round(g["loss_sum"] / g["loss_n"], 2) if g["loss_n"] else 0.0
+        g["sample"] = sample_band(n)
+        g.pop("loss_sum")
+        g.pop("loss_n")
+        patterns.append(g)
+
+    patterns.sort(key=lambda x: (-x["error_rate"], -x["opportunities"]))
+    strong = sorted(patterns, key=lambda x: (x["error_rate"], -x["opportunities"]))
+    trusted = lambda p: p["sample"] != "관찰 중"
+    return {
+        "patterns": patterns,
+        "weak": [p for p in patterns if trusted(p)][:3],
+        "strong": [p for p in strong if trusted(p)][:3],
+    }
+
+
+def opportunity_weakness_stats(
+    weeks: int = 4, source: Optional[str] = None
+) -> Dict[str, Any]:
+    """decision_labels의 기회와 같은 의사결정의 손실을 묶어 집계한다."""
+    where = ["dl.label_type='opportunity'"]
+    params: List[Any] = []
+    if source in ("bot", "human"):
+        where.append("d.source=?")
+        params.append(source)
+    conn = db.connect()
+    try:
+        rows = conn.execute(
+            f"""
+            SELECT dl.label_key AS pattern,
+                   m.loss AS loss,
+                   COALESCE(dl.created_at, 0) AS created_at
+            FROM decision_labels dl
+            JOIN decisions d ON d.id = dl.decision_id
+            LEFT JOIN mistakes m
+                   ON m.source_game_id = d.game_id AND m.ply = d.ply AND m.excluded = 0
+            WHERE {' AND '.join(where)}
+            """,
+            (*params,),
+        ).fetchall()
+    finally:
+        conn.close()
+    return weakness_vs_opportunity([dict(r) for r in rows], weeks=weeks)
