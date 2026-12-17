@@ -628,6 +628,8 @@ def analyze_mistakes(
                         db.set_game_analysis_status(gid, "running", started_at=__import__("time").time_ns() // 1_000_000_000)
                     except Exception:
                         pass
+                    cache_hits = 0
+                    cache_misses = 0
                     try:
                         lines = parser.extract_user_lines(
                             game, source=gsource, username=username, fallback_color=fallback
@@ -702,6 +704,16 @@ def analyze_mistakes(
                                 )
                                 if pid:
                                     stats["problems"] += 1
+                        try:
+                            db.set_game_analysis_provenance(
+                                gid,
+                                engine_name=os.path.basename(sf.path) if getattr(sf, "path", None) else "stockfish",
+                                depth=depth,
+                                cache_hits=cache_hits,
+                                cache_misses=cache_misses,
+                            )
+                        except Exception:
+                            pass
                         db.mark_game_analyzed(gid)
                     except InterruptedError:
                         raise
