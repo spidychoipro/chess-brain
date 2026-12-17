@@ -10,7 +10,7 @@ The result can be turned into labels for the ``decision_labels`` table via
 """
 from __future__ import annotations
 
-from typing import Any, Dict, List
+from typing import Any, Dict, List, Optional
 
 import chess
 
@@ -90,6 +90,80 @@ def detect(fen: str, played_uci: str = "") -> Dict[str, Any]:
         "fork_squares": [chess.square_name(s) for s in forks],
         "took_hanging": took_hanging,
         "took_fork": took_fork,
+    }
+
+
+def back_rank_risk(board: chess.Board, side: chess.Color) -> bool:
+    """왕이 끝 랭크에 있고 앞 폰 방어가 없는데 상대 중기물이 있는지."""
+    ksq = board.king(side)
+    if ksq is None or chess.square_rank(ksq) not in (0, 7):
+        return False
+    enemy = not side
+    if not (board.pieces(chess.ROOK, enemy) or board.pieces(chess.QUEEN, enemy)):
+        return False
+    rank = chess.square_rank(ksq)
+    step = 1 if rank == 0 else -1
+    f = chess.square_file(ksq)
+    for ff in (f - 1, f, f + 1):
+        if 0 <= ff < 8:
+            piece = board.piece_at(chess.square(ff, rank + step))
+            if piece and piece.color == side and piece.piece_type == chess.PAWN:
+                return False
+    return True
+
+
+def _mate_in_one(board: chess.Board, side: chess.Color) -> bool:
+    """``side``가 (지금 차례라면) 한 수로 메이트를 줄 수 있는지."""
+    test = board.copy(stack=False)
+    test.turn = side
+    for move in list(test.legal_moves):
+        test.push(move)
+        mate = test.is_checkmate()
+        test.pop()
+        if mate:
+            return True
+    return False
+
+
+def king_threats(board: chess.Board, side: chess.Color) -> frozenset:
+    """``side`` 관점에서 국면에 있는 킹 안전 위협/기회 키 집합.
+
+    ``back_rank``/``in_check``는 side가 받는 위협, ``mate_in_one``은 side가
+    가진 기회다. 턴을 바꿔도 같은 side 기준으로 비교할 수 있게 한다.
+    """
+    out = set()
+    if back_rank_risk(board, side):
+        out.add("back_rank")
+    if board.is_check() and board.turn == side:
+        out.add("in_check")
+    if _mate_in_one(board, side):
+        out.add("mate_in_one")
+    return frozenset(out)
+
+
+def new_king_threats(fen_before: str, played_uci: str = "") -> Dict[str, Any]:
+    """``played_uci``로 새로 생긴 위협만 골라낸다. 원래 있던 건 제외."""
+    before = chess.Board(fen_before)
+    side = before.turn
+    after = before.copy()
+    if played_uci:
+        try:
+            move = chess.Move.from_uci(played_uci)
+        except ValueError:
+            move = None
+        if move is not None and move in after.legal_moves:
+            after.push(move)
+
+    before_set = king_threats(before, side)
+    after_set = king_threats(after, side)
+    new = after_set - before_set
+    return {
+        "before": sorted(before_set),
+        "after": sorted(after_set),
+        "new": sorted(new),
+        "back_rank_new": "back_rank" in new,
+        "in_check_new": "in_check" in new,
+        "mate_in_one_new": "mate_in_one" in new,
     }
 
 
