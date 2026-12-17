@@ -193,6 +193,30 @@ class CurriculumTests(unittest.TestCase):
         self.assertEqual(st['analysis_status'], 'failed')
         self.assertEqual(st['analysis_error'], 'boom')
 
+    def test_multiple_labels_per_decision_and_duplicates_blocked(self):
+        db.replace_decisions('g1', [{
+            'ply': 1, 'side': 'w', 'move_san': 'e4',
+            'fen_before': chess.STARTING_FEN, 'source': 'human',
+        }])
+        conn = db.connect()
+        try:
+            did = conn.execute('SELECT id FROM decisions WHERE game_id=?', ('g1',)).fetchone()['id']
+        finally:
+            conn.close()
+
+        self.assertTrue(db.add_decision_label(did, 'motif', 'fork', 0.9, 'engine'))
+        self.assertTrue(db.add_decision_label(did, 'context', 'opening', 0.8, 'engine'))
+        self.assertFalse(db.add_decision_label(did, 'motif', 'fork', 0.9, 'engine'))
+        labels = db.list_decision_labels(did)
+        self.assertEqual(len(labels), 2)
+        self.assertEqual({l['label_type'] for l in labels}, {'motif', 'context'})
+
+        db.replace_decision_labels(did, [
+            {'label_type': 'motif', 'label_key': 'pin', 'confidence': 0.7, 'source': 'engine'},
+            {'label_type': 'motif', 'label_key': 'pin', 'confidence': 0.7, 'source': 'engine'},
+        ])
+        self.assertEqual([l['label_key'] for l in db.list_decision_labels(did)], ['pin'])
+
 
 if __name__ == '__main__':
     unittest.main()
