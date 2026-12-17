@@ -526,6 +526,19 @@ def replace_decisions(game_id: str, decisions: List[Dict[str, Any]]) -> None:
         conn.close()
 
 
+def get_decision(game_id: str, ply: int) -> Optional[Dict[str, Any]]:
+    """게임+ply로 단일 의사결정을 찾는다(없으면 None)."""
+    conn = connect()
+    try:
+        row = conn.execute(
+            "SELECT * FROM decisions WHERE game_id=? AND ply=?",
+            (game_id, int(ply)),
+        ).fetchone()
+        return _row_to_dict(row) if row else None
+    finally:
+        conn.close()
+
+
 def add_decision_label(
     decision_id: int,
     label_type: str,

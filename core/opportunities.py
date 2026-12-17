@@ -65,15 +65,66 @@ def fork_opportunities(board: chess.Board, side: chess.Color) -> List[chess.Squa
     return sorted(out)
 
 
+def capture_opportunities(board: chess.Board, side: chess.Color) -> List[Dict[str, Any]]:
+    """``side``가 지금 둘 수 있는 합법 캡처 중 기물 이득(gain>0)이 있는 수들.
+
+    값은 잡힌 기물 가치에서 잡는 기물 가치를 뺀 것. 엔진 없이 보드만으로
+    계산하므로 이후 recapture 같은 2수 전술은 반영하지 않는다.
+    """
+    out: List[Dict[str, Any]] = []
+    for move in board.legal_moves:
+        if not board.is_capture(move):
+            continue
+        attacker = board.piece_at(move.from_square)
+        if not attacker:
+            continue
+        if board.is_en_passant(move):
+            victim_type = chess.PAWN
+            victim_sq = chess.square(
+                chess.square_file(move.to_square),
+                chess.square_rank(move.to_square) + (1 if side == chess.WHITE else -1),
+            )
+        else:
+            victim = board.piece_at(move.to_square)
+            if not victim:
+                continue
+            victim_type = victim.piece_type
+            victim_sq = move.to_square
+        gain = PIECE_VALUE[victim_type] - PIECE_VALUE[attacker.piece_type]
+        if gain <= 0:
+            continue
+        out.append({
+            "uci": move.uci(),
+            "from": chess.square_name(move.from_square),
+            "to": chess.square_name(victim_sq),
+            "captured": _piece_name(victim_type),
+            "gain": gain,
+        })
+    return out
+
+
+def _piece_name(piece_type: chess.PieceType) -> str:
+    return {
+        chess.PAWN: "pawn",
+        chess.KNIGHT: "knight",
+        chess.BISHOP: "bishop",
+        chess.ROOK: "rook",
+        chess.QUEEN: "queen",
+        chess.KING: "king",
+    }.get(piece_type, "piece")
+
+
 def detect(fen: str, played_uci: str = "") -> Dict[str, Any]:
     """한 의사결정의 기회 유무와, 실제 수가 기회를 잡았는지 판정."""
     board = chess.Board(fen)
     side = board.turn
     hanging = hanging_piece_opportunities(board, side)
     forks = fork_opportunities(board, side)
+    captures = capture_opportunities(board, side)
 
     took_hanging = False
     took_fork = False
+    took_capture = False
     if played_uci:
         try:
             move = chess.Move.from_uci(played_uci)
@@ -82,12 +133,17 @@ def detect(fen: str, played_uci: str = "") -> Dict[str, Any]:
         if move is not None and move in board.legal_moves:
             took_hanging = move.to_square in hanging
             took_fork = move.to_square in forks
+            took_capture = any(c["uci"] == played_uci for c in captures)
 
     return {
         "hanging": bool(hanging),
         "hanging_squares": [chess.square_name(s) for s in hanging],
         "fork": bool(forks),
         "fork_squares": [chess.square_name(s) for s in forks],
+        "capture": bool(captures),
+        "captures": captures,
+        "took_capture": took_capture,
+        "missed_capture": bool(captures) and not took_capture,
         "took_hanging": took_hanging,
         "took_fork": took_fork,
     }
@@ -185,4 +241,41 @@ def opportunity_labels(fen: str, played_uci: str = "") -> List[Dict[str, Any]]:
             "confidence": 1.0 if result["took_fork"] else 0.8,
             "source": "board",
         })
+    if result["missed_capture"]:
+        labels.append({
+            "label_type": "opportunity",
+            "label_key": "missed_capture",
+            "confidence": 1.0,
+            "source": "board",
+        })
     return labels
+
+
+def analyze_capture_decision(game_id: str, ply: int) -> Optional[int]:
+    """의사결정 하나의 캡처 기회를 라벨로 저장하고 decision_id를 돌려준다.
+
+    decisions 테이블의 ``fen_before``/``move_san``만으로 판정하므로 엔진을
+    다시 돌리지 않는다. 손실 정보(mistakes.loss)와 같은 decision_id로
+    묶을 수 있게 id를 반환한다. 의사결정이 없으면 None.
+    """
+    from core import db
+
+    decision = db.get_decision(game_id, ply)
+    if not decision:
+        return None
+
+    fen = decision.get("fen_before") or ""
+    played_uci = ""
+    try:
+        board = chess.Board(fen)
+        played_uci = board.parse_san(decision.get("move_san") or "").uci()
+    except (ValueError, AssertionError, KeyError):
+        played_uci = ""
+
+    result = detect(fen, played_uci)
+    decision_id = int(decision["id"])
+    if result["capture"]:
+        db.add_decision_label(decision_id, "opportunity", "capture", 1.0, "board")
+    if result["missed_capture"]:
+        db.add_decision_label(decision_id, "opportunity", "missed_capture", 1.0, "board")
+    return decision_id
