@@ -258,6 +258,16 @@ def _migrate(conn: sqlite3.Connection) -> None:
     )
     conn.execute("CREATE INDEX IF NOT EXISTS idx_engine_cache_fen ON engine_cache(fen)")
 
+    gcols2 = {r["name"] for r in conn.execute("PRAGMA table_info(games)").fetchall()}
+    for name, definition in {
+        "last_analysis_engine": "TEXT DEFAULT ''",
+        "last_analysis_depth": "INTEGER",
+        "last_analysis_cache_hits": "INTEGER DEFAULT 0",
+        "last_analysis_cache_misses": "INTEGER DEFAULT 0",
+    }.items():
+        if name not in gcols2:
+            conn.execute(f"ALTER TABLE games ADD COLUMN {name} {definition}")
+
     if ver < 1:
         conn.execute("INSERT OR IGNORE INTO schema_version(version, applied_at) VALUES (1, ?)", (now_ts(),))
 
@@ -521,6 +531,25 @@ def mark_game_analyzed(game_id: str) -> None:
             "UPDATE games SET analyzed=1, analysis_status='done', analysis_error='', "
             "analysis_finished_at=? WHERE game_id=?",
             (now_ts(), game_id),
+        )
+        conn.commit()
+    finally:
+        conn.close()
+
+
+def set_game_analysis_provenance(
+    game_id: str,
+    engine_name: str = "",
+    depth: Optional[int] = None,
+    cache_hits: int = 0,
+    cache_misses: int = 0,
+) -> None:
+    conn = connect()
+    try:
+        conn.execute(
+            "UPDATE games SET last_analysis_engine=?, last_analysis_depth=?, "
+            "last_analysis_cache_hits=?, last_analysis_cache_misses=? WHERE game_id=?",
+            (engine_name or "", depth, int(cache_hits), int(cache_misses), game_id),
         )
         conn.commit()
     finally:
