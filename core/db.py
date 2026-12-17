@@ -128,6 +128,19 @@ CREATE TABLE IF NOT EXISTS review_events (
 );
 CREATE INDEX IF NOT EXISTS idx_review_events_time ON review_events(reviewed_at);
 
+CREATE TABLE IF NOT EXISTS engine_cache (
+    cache_key TEXT PRIMARY KEY,
+    fen TEXT NOT NULL,
+    engine_name TEXT NOT NULL,
+    engine_version TEXT NOT NULL,
+    depth INTEGER NOT NULL,
+    multipv INTEGER NOT NULL DEFAULT 1,
+    options_hash TEXT NOT NULL DEFAULT '',
+    payload_json TEXT NOT NULL,
+    created_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_engine_cache_fen ON engine_cache(fen);
+
 CREATE INDEX IF NOT EXISTS idx_games_source ON games(source);
 CREATE INDEX IF NOT EXISTS idx_games_processed ON games(processed);
 CREATE INDEX IF NOT EXISTS idx_games_analyzed ON games(analyzed);
@@ -227,6 +240,23 @@ def _migrate(conn: sqlite3.Connection) -> None:
     )
     conn.execute("CREATE INDEX IF NOT EXISTS idx_decisions_game_id ON decisions(game_id)")
     conn.execute("CREATE UNIQUE INDEX IF NOT EXISTS uq_decisions_game_ply ON decisions(game_id, ply)")
+
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS engine_cache (
+            cache_key TEXT PRIMARY KEY,
+            fen TEXT NOT NULL,
+            engine_name TEXT NOT NULL,
+            engine_version TEXT NOT NULL,
+            depth INTEGER NOT NULL,
+            multipv INTEGER NOT NULL DEFAULT 1,
+            options_hash TEXT NOT NULL DEFAULT '',
+            payload_json TEXT NOT NULL,
+            created_at INTEGER NOT NULL
+        )
+        """
+    )
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_engine_cache_fen ON engine_cache(fen)")
 
     if ver < 1:
         conn.execute("INSERT OR IGNORE INTO schema_version(version, applied_at) VALUES (1, ?)", (now_ts(),))
@@ -358,6 +388,69 @@ def upsert_game(
                 headers.get("Result", "") or "",
                 headers.get("Date", "") or headers.get("UTCDate", "") or "",
                 headers.get("TimeControl", "") or "",
+            ),
+        )
+        conn.commit()
+    finally:
+        conn.close()
+
+
+def get_engine_cache(
+    cache_key: str,
+) -> Optional[Dict[str, Any]]:
+    conn = connect()
+    try:
+        row = conn.execute(
+            "SELECT payload_json FROM engine_cache WHERE cache_key=?",
+            (cache_key,),
+        ).fetchone()
+        if not row:
+            return None
+        try:
+            return json.loads(row["payload_json"])
+        except Exception:
+            return None
+    finally:
+        conn.close()
+
+
+def put_engine_cache(
+    cache_key: str,
+    *,
+    fen: str,
+    engine_name: str,
+    engine_version: str,
+    depth: int,
+    multipv: int,
+    options_hash: str,
+    payload: Dict[str, Any],
+) -> None:
+    conn = connect()
+    try:
+        conn.execute(
+            """
+            INSERT INTO engine_cache(cache_key, fen, engine_name, engine_version, depth, multipv, options_hash, payload_json, created_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(cache_key) DO UPDATE SET
+                fen=excluded.fen,
+                engine_name=excluded.engine_name,
+                engine_version=excluded.engine_version,
+                depth=excluded.depth,
+                multipv=excluded.multipv,
+                options_hash=excluded.options_hash,
+                payload_json=excluded.payload_json,
+                created_at=excluded.created_at
+            """,
+            (
+                cache_key,
+                fen,
+                engine_name,
+                engine_version,
+                int(depth),
+                int(multipv),
+                options_hash or "",
+                json.dumps(payload, ensure_ascii=False),
+                now_ts(),
             ),
         )
         conn.commit()

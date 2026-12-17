@@ -1,4 +1,4 @@
-"""엔진 경로 해석: 번들 엔진을 못 찾아 분석이 막히지 않게 하는 회귀 테스트."""
+"""Engine path resolution and cache tests."""
 from __future__ import annotations
 
 import os
@@ -7,7 +7,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from core import engine
+from core import db, engine
 
 
 class EngineResolveTests(unittest.TestCase):
@@ -54,6 +54,46 @@ class EngineResolveTests(unittest.TestCase):
         rel = os.path.join("engines", "stockfish", self.exe.name)
         with a, b, c, patch("core.utils.project_root", return_value=self.root):
             self.assertEqual(engine.resolve_engine_path(rel), str(self.exe.resolve()))
+
+
+class EngineCacheTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory(dir=Path(__file__).resolve().parent)
+        self.root = Path(self.temp.name)
+        self.patch = patch("core.utils.project_root", return_value=self.root)
+        self.patch.start()
+        db.init_db()
+
+    def tearDown(self):
+        self.patch.stop()
+        self.temp.cleanup()
+
+    def test_cache_hit_and_miss_by_depth(self):
+        key = "k1"
+        db.put_engine_cache(
+            key,
+            fen="fen1",
+            engine_name="stockfish",
+            engine_version="sf",
+            depth=10,
+            multipv=1,
+            options_hash="h",
+            payload={"best": "e4"},
+        )
+        self.assertEqual(db.get_engine_cache(key), {"best": "e4"})
+        key2 = "k2"
+        db.put_engine_cache(
+            key2,
+            fen="fen1",
+            engine_name="stockfish",
+            engine_version="sf",
+            depth=12,
+            multipv=1,
+            options_hash="h",
+            payload={"best": "d4"},
+        )
+        self.assertIsNone(db.get_engine_cache("missing"))
+        self.assertEqual(db.get_engine_cache(key2), {"best": "d4"})
 
 
 if __name__ == "__main__":
