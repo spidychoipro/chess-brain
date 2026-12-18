@@ -14,6 +14,9 @@ from __future__ import annotations
 
 import sqlite3
 import json
+import hashlib
+import re
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
@@ -44,7 +47,13 @@ CREATE TABLE IF NOT EXISTS games (
     black_name TEXT DEFAULT '',
     result TEXT DEFAULT '',
     played_at TEXT DEFAULT '',
-    time_control TEXT DEFAULT ''
+    time_control TEXT DEFAULT '',
+    white_elo INTEGER,
+    black_elo INTEGER,
+    opening TEXT DEFAULT '',
+    eco TEXT DEFAULT '',
+    import_source TEXT DEFAULT '',
+    content_hash TEXT DEFAULT ''
 );
 
 CREATE TABLE IF NOT EXISTS import_files (
@@ -61,7 +70,9 @@ CREATE TABLE IF NOT EXISTS decisions (
     move_san TEXT NOT NULL,
     fen_before TEXT NOT NULL,
     source TEXT NOT NULL CHECK(source IN ('bot','human')),
-    created_at INTEGER NOT NULL
+    created_at INTEGER NOT NULL,
+    clock_seconds REAL,
+    phase TEXT DEFAULT ''
 );
 
 CREATE TABLE IF NOT EXISTS mistakes (
@@ -152,6 +163,41 @@ CREATE INDEX IF NOT EXISTS idx_games_processed ON games(processed);
 CREATE INDEX IF NOT EXISTS idx_games_analyzed ON games(analyzed);
 CREATE INDEX IF NOT EXISTS idx_decisions_game_id ON decisions(game_id);
 CREATE UNIQUE INDEX IF NOT EXISTS uq_decisions_game_ply ON decisions(game_id, ply);
+
+CREATE TABLE IF NOT EXISTS engine_evaluations (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    game_id TEXT,
+    decision_id INTEGER,
+    fen TEXT NOT NULL,
+    played_uci TEXT DEFAULT '',
+    best_san TEXT DEFAULT '',
+    loss REAL,
+    eval_before REAL,
+    eval_after REAL,
+    engine_name TEXT DEFAULT '',
+    engine_version TEXT DEFAULT '',
+    depth INTEGER,
+    cache_hit INTEGER DEFAULT 0,
+    created_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_engine_evaluations_game ON engine_evaluations(game_id, decision_id);
+
+CREATE TABLE IF NOT EXISTS training_attempts (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    item_type TEXT NOT NULL DEFAULT 'problem',
+    item_id INTEGER,
+    problem_id INTEGER,
+    mistake_id INTEGER,
+    attempts INTEGER NOT NULL DEFAULT 1,
+    hint_used INTEGER DEFAULT 0,
+    revealed INTEGER DEFAULT 0,
+    time_ms INTEGER,
+    confidence REAL,
+    candidate_san TEXT DEFAULT '',
+    grade TEXT DEFAULT '',
+    created_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_training_attempts_item ON training_attempts(item_type, item_id, created_at);
 
 CREATE TABLE IF NOT EXISTS decision_labels (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -348,6 +394,56 @@ def _migrate(conn: sqlite3.Connection) -> None:
         if name not in gcols2:
             conn.execute(f"ALTER TABLE games ADD COLUMN {name} {definition}")
 
+    # canonical context (#176) + training attempts (#120)
+    gcols3 = {r["name"] for r in conn.execute("PRAGMA table_info(games)")}
+    for name, definition in {
+        "white_elo": "INTEGER", "black_elo": "INTEGER",
+        "opening": "TEXT DEFAULT ''", "eco": "TEXT DEFAULT ''",
+        "import_source": "TEXT DEFAULT ''", "content_hash": "TEXT DEFAULT ''",
+        "last_analysis_engine_version": "TEXT DEFAULT ''",
+    }.items():
+        if name not in gcols3:
+            conn.execute(f"ALTER TABLE games ADD COLUMN {name} {definition}")
+    dcols2 = {r["name"] for r in conn.execute("PRAGMA table_info(decisions)")}
+    for name, definition in {"clock_seconds": "REAL", "phase": "TEXT DEFAULT ''"}.items():
+        if name not in dcols2:
+            conn.execute(f"ALTER TABLE decisions ADD COLUMN {name} {definition}")
+    conn.executescript("""
+        CREATE TABLE IF NOT EXISTS engine_evaluations (
+            id INTEGER PRIMARY KEY AUTOINCREMENT, game_id TEXT, decision_id INTEGER,
+            fen TEXT NOT NULL, played_uci TEXT DEFAULT '', best_san TEXT DEFAULT '',
+            loss REAL, eval_before REAL, eval_after REAL, engine_name TEXT DEFAULT '',
+            engine_version TEXT DEFAULT '', depth INTEGER, cache_hit INTEGER DEFAULT 0,
+            created_at INTEGER NOT NULL);
+        CREATE INDEX IF NOT EXISTS idx_engine_evaluations_game ON engine_evaluations(game_id, decision_id);
+        CREATE TABLE IF NOT EXISTS training_attempts (
+            id INTEGER PRIMARY KEY AUTOINCREMENT, item_type TEXT NOT NULL DEFAULT 'problem',
+            item_id INTEGER, problem_id INTEGER, mistake_id INTEGER,
+            attempts INTEGER NOT NULL DEFAULT 1, hint_used INTEGER DEFAULT 0,
+            revealed INTEGER DEFAULT 0, time_ms INTEGER, confidence REAL,
+            candidate_san TEXT DEFAULT '', grade TEXT DEFAULT '', created_at INTEGER NOT NULL);
+        CREATE INDEX IF NOT EXISTS idx_training_attempts_item ON training_attempts(item_type, item_id, created_at);
+    """)
+    # backfill context + decision dates from headers/played_at
+    for row in conn.execute("SELECT game_id, headers_json, played_at, pgn_text FROM games").fetchall():
+        try:
+            h = json.loads(row["headers_json"] or "{}")
+        except Exception:
+            h = {}
+        ts = parse_game_timestamp(h) or parse_game_timestamp({"Date": row["played_at"] or ""})
+        conn.execute(
+            "UPDATE games SET white_elo=COALESCE(white_elo,?), black_elo=COALESCE(black_elo,?), "
+            "opening=CASE WHEN COALESCE(opening,'')='' THEN ? ELSE opening END, "
+            "eco=CASE WHEN COALESCE(eco,'')='' THEN ? ELSE eco END, "
+            "content_hash=CASE WHEN COALESCE(content_hash,'')='' THEN ? ELSE content_hash END WHERE game_id=?",
+            (_int_or_none(h.get("WhiteElo")), _int_or_none(h.get("BlackElo")),
+             h.get("Opening", "") or "", h.get("ECO", "") or "",
+             hashlib.sha256((row["pgn_text"] or "").encode()).hexdigest() if row["pgn_text"] else "",
+             row["game_id"]))
+        if ts:
+            conn.execute("UPDATE decisions SET created_at=? WHERE game_id=?", (ts, row["game_id"]))
+    if ver < 2:
+        conn.execute("INSERT OR IGNORE INTO schema_version(version, applied_at) VALUES (2, ?)", (now_ts(),))
     if ver < 1:
         conn.execute("INSERT OR IGNORE INTO schema_version(version, applied_at) VALUES (1, ?)", (now_ts(),))
 
@@ -437,6 +533,29 @@ def problem_weight(state: SRState, origin: str) -> float:
 # games
 # --------------------------------------------------------------------------
 
+def _int_or_none(v):
+    try:
+        return int(float(str(v).strip()))
+    except Exception:
+        return None
+
+
+def parse_game_timestamp(headers) -> Optional[int]:
+    """PGN UTCDate/UTCTime 또는 Date를 epoch로. 없으면 None (#176)."""
+    headers = headers or {}
+    date = str(headers.get("UTCDate") or headers.get("Date") or "").strip()
+    time = str(headers.get("UTCTime") or headers.get("Time") or "00:00:00").strip()
+    m = re.match(r"(\d{4})\.(\d{2})\.(\d{2})", date)
+    if not m or "?" in date:
+        return None
+    tm = re.match(r"(\d{1,2}):(\d{2})(?::(\d{2}))?", time)
+    hh, mm, ss = (int(tm.group(1)), int(tm.group(2)), int(tm.group(3) or 0)) if tm else (0, 0, 0)
+    try:
+        return int(datetime(int(m.group(1)), int(m.group(2)), int(m.group(3)), hh, mm, ss, tzinfo=timezone.utc).timestamp())
+    except ValueError:
+        return None
+
+
 def upsert_game(
     game_id: str,
     source: str,
@@ -451,8 +570,9 @@ def upsert_game(
         conn.execute(
             """
             INSERT INTO games (game_id, source, file_id, modified_time, processed, analysis_status,
-                              pgn_text, headers_json, white_name, black_name, result, played_at, time_control)
-            VALUES (?, ?, ?, ?, 0, COALESCE(NULLIF(?, ''), 'none'), ?, ?, ?, ?, ?, ?, ?)
+                              pgn_text, headers_json, white_name, black_name, result, played_at, time_control,
+                              white_elo, black_elo, opening, eco, import_source, content_hash)
+            VALUES (?, ?, ?, ?, 0, COALESCE(NULLIF(?, ''), 'none'), ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             ON CONFLICT(game_id) DO UPDATE SET
                 source=excluded.source,
                 file_id=COALESCE(excluded.file_id, games.file_id),
@@ -463,7 +583,13 @@ def upsert_game(
                 black_name=COALESCE(NULLIF(excluded.black_name,''), games.black_name),
                 result=COALESCE(NULLIF(excluded.result,''), games.result),
                 played_at=COALESCE(NULLIF(excluded.played_at,''), games.played_at),
-                time_control=COALESCE(NULLIF(excluded.time_control,''), games.time_control)
+                time_control=COALESCE(NULLIF(excluded.time_control,''), games.time_control),
+                white_elo=COALESCE(excluded.white_elo, games.white_elo),
+                black_elo=COALESCE(excluded.black_elo, games.black_elo),
+                opening=COALESCE(NULLIF(excluded.opening,''), games.opening),
+                eco=COALESCE(NULLIF(excluded.eco,''), games.eco),
+                import_source=COALESCE(NULLIF(excluded.import_source,''), games.import_source),
+                content_hash=COALESCE(NULLIF(excluded.content_hash,''), games.content_hash)
             """,
             (
                 game_id,
@@ -478,6 +604,12 @@ def upsert_game(
                 headers.get("Result", "") or "",
                 headers.get("Date", "") or headers.get("UTCDate", "") or "",
                 headers.get("TimeControl", "") or "",
+                _int_or_none(headers.get("WhiteElo")),
+                _int_or_none(headers.get("BlackElo")),
+                headers.get("Opening", "") or "",
+                headers.get("ECO", "") or "",
+                "chesscom" if (headers.get("Link") or "chess.com" in str(headers.get("Site", ""))) else "local",
+                hashlib.sha256((pgn_text or "").encode()).hexdigest() if pgn_text else "",
             ),
         )
         conn.commit()
@@ -564,11 +696,14 @@ def replace_decisions(game_id: str, decisions: List[Dict[str, Any]]) -> None:
                 conn.execute("UPDATE decisions SET opportunity_scanned=0, engine_loss=NULL WHERE id=?", (old["id"],))
             conn.execute(
                 """
-                INSERT INTO decisions(game_id, ply, side, move_san, fen_before, source, created_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?)
+                INSERT INTO decisions(game_id, ply, side, move_san, fen_before, source, created_at, clock_seconds, phase)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(game_id, ply) DO UPDATE SET
                     side=excluded.side, move_san=excluded.move_san,
-                    fen_before=excluded.fen_before, source=excluded.source
+                    fen_before=excluded.fen_before, source=excluded.source,
+                    created_at=excluded.created_at,
+                    clock_seconds=COALESCE(excluded.clock_seconds, decisions.clock_seconds),
+                    phase=CASE WHEN excluded.phase<>'' THEN excluded.phase ELSE decisions.phase END
                 """,
                 (
                     game_id,
@@ -578,6 +713,8 @@ def replace_decisions(game_id: str, decisions: List[Dict[str, Any]]) -> None:
                     d.get("fen_before") or "",
                     d.get("source") or "human",
                     int(d.get("created_at") or now_ts()),
+                    d.get("clock_seconds"),
+                    d.get("phase") or "",
                 ),
             )
         conn.commit()
@@ -793,13 +930,15 @@ def set_game_analysis_provenance(
     depth: Optional[int] = None,
     cache_hits: int = 0,
     cache_misses: int = 0,
+    engine_version: str = "",
 ) -> None:
     conn = connect()
     try:
         conn.execute(
             "UPDATE games SET last_analysis_engine=?, last_analysis_depth=?, "
-            "last_analysis_cache_hits=?, last_analysis_cache_misses=? WHERE game_id=?",
-            (engine_name or "", depth, int(cache_hits), int(cache_misses), game_id),
+            "last_analysis_cache_hits=?, last_analysis_cache_misses=?, "
+            "last_analysis_engine_version=? WHERE game_id=?",
+            (engine_name or "", depth, int(cache_hits), int(cache_misses), engine_version or "", game_id),
         )
         conn.commit()
     finally:
@@ -1531,5 +1670,55 @@ def migrate_game_identity(old_id, new_id, signatures):
         conn.execute("UPDATE problems SET source_game_id=? WHERE source_game_id=?", (new_id, old_id))
         conn.execute("UPDATE mistakes SET source_game_id=? WHERE source_game_id=?", (new_id, old_id))
         conn.commit()
+    finally:
+        conn.close()
+
+
+def save_engine_evaluation(game_id=None, decision_id=None, *, fen, played_uci="", best_san="",
+                           loss=None, eval_before=None, eval_after=None, engine_name="",
+                           engine_version="", depth=None, cache_hit=False) -> int:
+    conn = connect()
+    try:
+        cur = conn.execute(
+            "INSERT INTO engine_evaluations(game_id,decision_id,fen,played_uci,best_san,loss,eval_before,eval_after,engine_name,engine_version,depth,cache_hit,created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            (game_id, decision_id, fen, played_uci, best_san, loss, eval_before, eval_after,
+             engine_name, engine_version, depth, 1 if cache_hit else 0, now_ts()))
+        conn.commit(); return int(cur.lastrowid)
+    finally:
+        conn.close()
+
+
+def save_training_attempt(*, item_type="problem", item_id=None, problem_id=None, mistake_id=None,
+                          attempts=1, hint_used=False, revealed=False, time_ms=None,
+                          confidence=None, candidate_san="", grade="", created_at=None) -> int:
+    """훈련 시도 기록 (#120). 첫 시도/힌트/공개 구분을 그대로 남긴다."""
+    if problem_id is None and item_type == "problem":
+        problem_id = item_id
+    if mistake_id is None and item_type == "mistake":
+        mistake_id = item_id
+    if item_id is None:
+        item_id = problem_id if item_type == "problem" else mistake_id
+    conn = connect()
+    try:
+        cur = conn.execute(
+            "INSERT INTO training_attempts(item_type,item_id,problem_id,mistake_id,attempts,hint_used,revealed,time_ms,confidence,candidate_san,grade,created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
+            (item_type, item_id, problem_id, mistake_id, max(1, int(attempts or 1)),
+             1 if hint_used else 0, 1 if revealed else 0, time_ms, confidence,
+             candidate_san or "", grade or "", int(created_at or now_ts())))
+        conn.commit(); return int(cur.lastrowid)
+    finally:
+        conn.close()
+
+
+def list_training_attempts(item_type=None, item_id=None, limit=100):
+    conn = connect()
+    try:
+        q = "SELECT * FROM training_attempts"; args=[]
+        if item_type is not None:
+            q += " WHERE item_type=?"; args.append(item_type)
+            if item_id is not None:
+                q += " AND item_id=?"; args.append(item_id)
+        q += " ORDER BY created_at DESC, id DESC LIMIT ?"; args.append(int(limit))
+        return [_row_to_dict(r) for r in conn.execute(q, args)]
     finally:
         conn.close()

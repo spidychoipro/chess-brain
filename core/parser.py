@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import hashlib
 import io
+import re
 from dataclasses import dataclass
 from typing import Iterator, List, Optional
 
@@ -27,6 +28,8 @@ class UserLine:
     context_sans: str     # readable line leading up to my move
     source: str           # 'bot' | 'human'
     source_game_id: str
+    clock_seconds: Optional[float] = None
+    phase: str = ""
 
 
 STANDARD_VARIANTS = {"", "standard", "normal", "chess", "classical", "from position"}
@@ -132,6 +135,19 @@ def iter_games(pgn_text: str) -> Iterator[chess.pgn.Game]:
         yield game
 
 
+def _clock_seconds(comment: str):
+    m = re.search(r"\[%clk\s+(\d+):(\d{2}):(\d{2}(?:\.\d+)?)\]", comment or "")
+    return int(m.group(1))*3600 + int(m.group(2))*60 + float(m.group(3)) if m else None
+
+
+def _phase(board: chess.Board) -> str:
+    pieces = sum(len(board.pieces(pt, c)) for pt in (chess.QUEEN, chess.ROOK, chess.BISHOP, chess.KNIGHT) for c in (chess.WHITE, chess.BLACK))
+    queens = sum(len(board.pieces(chess.QUEEN, c)) for c in (chess.WHITE, chess.BLACK))
+    if pieces <= 6 or queens == 0 and pieces <= 10:
+        return "endgame"
+    return "opening" if board.fullmove_number <= 10 else "middlegame"
+
+
 def extract_user_lines(
     game: chess.pgn.Game,
     source: str,
@@ -149,7 +165,9 @@ def extract_user_lines(
     out: List[UserLine] = []
     ply = 0
 
-    for move in game.mainline_moves():
+    nodes = list(game.mainline())
+    for node in nodes:
+        move = node.move
         ply += 1
         fen_before = board.fen()
         i_am_to_move = board.turn == colour
@@ -167,6 +185,8 @@ def extract_user_lines(
                     context_sans=context,
                     source=source,
                     source_game_id=gid,
+                    clock_seconds=_clock_seconds(node.comment),
+                    phase=_phase(board),
                 )
             )
 

@@ -5,7 +5,9 @@ plain script (handy for testing without launching Qt).
 """
 from __future__ import annotations
 
+import hashlib
 import io
+import json
 import os
 import time
 from typing import Any, Callable, Dict, List, Optional
@@ -170,14 +172,16 @@ def ingest_pgn_text(
                     "move_san": ln.san,
                     "fen_before": ln.fen_before,
                     "source": ln.source,
-                    "created_at": __import__("time").time_ns() // 1_000_000_000 if False else None,
+                    "created_at": db.parse_game_timestamp(headers),
+                    "clock_seconds": ln.clock_seconds,
+                    "phase": ln.phase,
                 }
                 for ln in decision_lines
             ]
-            # use now_ts for created_at
-            from core.utils import now_ts as _now_ts
-            for d in decisions:
-                d["created_at"] = _now_ts()
+            if not decisions or decisions[0]["created_at"] is None:
+                from core.utils import now_ts as _now_ts
+                for d in decisions:
+                    d["created_at"] = _now_ts()
             db.replace_decisions(gid, decisions)
             from core import opportunities
             opportunities.backfill_decision_labels(gid)
@@ -576,6 +580,36 @@ def unmount_drive(cfg: Dict[str, Any] = None, on_progress: Progress = None) -> D
     return {"mounted": False, "stopped": stopped}
 
 
+def _find_mistake_cached(sf, sf_path, fen, played_uci, *, threshold, depth, skip_lost, on_evaluation=None):
+    """Stockfish 결과를 engine_cache에 연결한다 (#174). (result, cache_hit)"""
+    from dataclasses import asdict
+    engine_name = getattr(sf, "engine_name", "") or os.path.basename(sf_path)
+    engine_version = getattr(sf, "engine_version", "") or ""
+    options = {"threshold": threshold, "skip_lost": bool(skip_lost), "played_uci": played_uci,
+               "threads": getattr(sf, "threads", None), "hash_mb": getattr(sf, "hash_mb", None)}
+    options_hash = hashlib.sha256(json.dumps(options, sort_keys=True).encode()).hexdigest()
+    key_src = {"fen": fen, "engine_name": engine_name, "engine_version": engine_version,
+               "depth": depth, "multipv": 3, "options_hash": options_hash}
+    cache_key = hashlib.sha256(json.dumps(key_src, sort_keys=True).encode()).hexdigest()
+    cached = db.get_engine_cache(cache_key)
+    if cached is not None:
+        if on_evaluation is not None and cached.get("loss") is not None:
+            on_evaluation(float(cached["loss"]))
+        raw = cached.get("result")
+        return (engine_mod.MistakeResult(**raw) if raw else None), True
+    recorded = {}
+    def _record(loss):
+        recorded["loss"] = float(loss)
+        if on_evaluation is not None:
+            on_evaluation(loss)
+    res = engine_mod.find_mistake(sf_path, fen, played_uci, threshold=threshold, depth=depth,
+                                  engine=sf, skip_lost=skip_lost, on_evaluation=_record)
+    db.put_engine_cache(cache_key, fen=fen, engine_name=engine_name, engine_version=engine_version,
+                        depth=depth, multipv=3, options_hash=options_hash,
+                        payload={"result": asdict(res) if res else None, "loss": recorded.get("loss")})
+    return res, False
+
+
 def analyze_mistakes(
     cfg: Dict[str, Any],
     source: Optional[str] = "human",
@@ -710,16 +744,28 @@ def analyze_mistakes(
                                 move = board.parse_san(ln.san)
                             except ValueError:
                                 continue
-                            res = engine_mod.find_mistake(
-                                sf_path,
-                                ln.fen_before,
-                                move.uci(),
-                                threshold=threshold,
-                                depth=depth,
-                                engine=sf,
-                                skip_lost=skip_lost,
+                            res, cache_hit = _find_mistake_cached(
+                                sf, sf_path, ln.fen_before, move.uci(),
+                                threshold=threshold, depth=depth, skip_lost=skip_lost,
                                 on_evaluation=lambda loss: db.save_decision_loss(gid, ln.ply, loss),
                             )
+                            if cache_hit:
+                                cache_hits += 1
+                            else:
+                                cache_misses += 1
+                            try:
+                                dec = db.get_decision(gid, ln.ply)
+                                db.save_engine_evaluation(
+                                    gid, dec["id"] if dec else None, fen=ln.fen_before,
+                                    played_uci=move.uci(), best_san=res.best_san if res else "",
+                                    loss=res.loss if res else None,
+                                    eval_before=res.eval_before if res else None,
+                                    eval_after=res.eval_after if res else None,
+                                    engine_name=getattr(sf, "engine_name", "") or os.path.basename(sf.path),
+                                    engine_version=getattr(sf, "engine_version", "") or "",
+                                    depth=depth, cache_hit=cache_hit)
+                            except Exception:
+                                pass
                             if res is None:
                                 continue
                             item = {
@@ -767,10 +813,11 @@ def analyze_mistakes(
                         try:
                             db.set_game_analysis_provenance(
                                 gid,
-                                engine_name=os.path.basename(sf.path) if getattr(sf, "path", None) else "stockfish",
+                                engine_name=getattr(sf, "engine_name", "") or (os.path.basename(sf.path) if getattr(sf, "path", None) else "stockfish"),
                                 depth=depth,
                                 cache_hits=cache_hits,
                                 cache_misses=cache_misses,
+                                engine_version=getattr(sf, "engine_version", "") or "",
                             )
                         except Exception:
                             pass

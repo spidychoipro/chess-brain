@@ -7,6 +7,8 @@ import chess
 from PySide6.QtCore import Qt, Signal
 from PySide6.QtWidgets import QComboBox, QDialog, QHBoxLayout, QLabel, QLineEdit, QMessageBox, QProgressBar, QPushButton, QScrollArea, QVBoxLayout, QWidget
 from core import db, sr as sr_mod
+from core import config as cfg_mod, engine as engine_mod
+from core.explore_compare import compare_moves
 from core.exploration import ExploreState, save_exploration_record, save_exploration_as_problem
 from core.utils import loss_label
 from ui import theme
@@ -44,7 +46,7 @@ def collapsible_help(text: str) -> QWidget:
 class ExploreDialog(QDialog):
     """실수/복습 국면에서 다른 수를 두어보는 간단 탐색 창."""
 
-    def __init__(self, fen: str, *, game_id: str = "", decision_id=None, source: str = "human", ply: int = 0, mistake_id=None, context_sans: str = "", parent=None):
+    def __init__(self, fen: str, *, game_id: str = "", decision_id=None, source: str = "human", ply: int = 0, mistake_id=None, context_sans: str = "", original_san: str = "", engine_factory=None, parent=None):
         super().__init__(parent)
         self.setWindowTitle("다른 수 둬보기")
         self.resize(980, 680)
@@ -56,6 +58,11 @@ class ExploreDialog(QDialog):
         self.ply = int(ply or 0)
         self.state = ExploreState(start_fen=fen)
         self._prediction = "unsure"
+        self.start_fen = fen
+        self.original_san = original_san or ""
+        self.engine_factory = engine_factory
+        self.compare_result = None
+        self._prediction_locked = False
 
         self.board = ChessBoard()
         self.board.set_position(fen)
@@ -74,6 +81,10 @@ class ExploreDialog(QDialog):
 
         self.btn_undo = QPushButton("되돌리기")
         self.btn_reset = QPushButton("원래 국면")
+        self.btn_compare = QPushButton("예측 고정하고 엔진 비교 보기")
+        self.btn_compare.clicked.connect(self._run_compare)
+        self.lbl_compare = theme.label("비교 결과는 예측을 고정한 뒤에만 보여줍니다.", role="small")
+        self.lbl_compare.setWordWrap(True)
         self.btn_save_record = QPushButton("탐색 기록 저장")
         self.btn_save_record.setProperty("variant", "primary")
         self.lbl_problem = theme.label("현재 국면을 훈련 문제로 저장 (정답 수)", role="small")
@@ -101,6 +112,8 @@ class ExploreDialog(QDialog):
         btns.addWidget(self.btn_undo)
         btns.addWidget(self.btn_reset)
         side_l.addLayout(btns)
+        side_l.addWidget(self.btn_compare)
+        side_l.addWidget(self.lbl_compare)
         side_l.addWidget(self.btn_save_record)
         side_l.addSpacing(8)
         side_l.addWidget(self.lbl_problem)
@@ -125,7 +138,45 @@ class ExploreDialog(QDialog):
             self.board.set_position(self.state.fen())
             return
         self.board.set_position(self.state.fen())
+        self._lock_prediction()
         self._sync()
+
+    def _lock_prediction(self):
+        if not self._prediction_locked:
+            self._prediction = self.prediction.currentData() or "unsure"
+            self._prediction_locked = True
+            self.prediction.setEnabled(False)
+
+    def _run_compare(self):
+        self._lock_prediction()
+        alt = list(self.state.moves[:1])
+        original = _uci_of(self.start_fen, self.original_san)
+        try:
+            if self.engine_factory is not None:
+                eng = self.engine_factory()
+                ctx = eng.__enter__() if hasattr(eng, "__enter__") else eng
+                try:
+                    self.compare_result = compare_moves(ctx, self.start_fen, original_uci=original, alternative_ucis=alt)
+                finally:
+                    if hasattr(eng, "__exit__"):
+                        eng.__exit__(None, None, None)
+            else:
+                cfg = cfg_mod.load_config()
+                path = engine_mod.resolve_engine_path(cfg_mod.get(cfg, "stockfish.path", ""))
+                depth = max(4, min(16, int(cfg_mod.get(cfg, "stockfish.depth", 12) or 12)))
+                with engine_mod.Stockfish(path, depth) as eng:
+                    self.compare_result = compare_moves(eng, self.start_fen, original_uci=original, alternative_ucis=alt)
+        except Exception as exc:
+            self.lbl_compare.setText(f"[엔진] 비교를 실행하지 못했습니다: {exc}")
+            return
+        lines = []
+        for label, key in (("원래 수", "original"), ("최선수", "best")):
+            item = (self.compare_result or {}).get(key)
+            if item:
+                lines.append(f"{label} {item['san']}: 평가 {item['eval']:+.2f}, 상대 응수 {item.get('reply_san') or '-'}")
+        for item in (self.compare_result or {}).get("alternatives") or []:
+            lines.append(f"대안 수 {item['san']}: 평가 {item['eval']:+.2f}, 상대 응수 {item.get('reply_san') or '-'}")
+        self.lbl_compare.setText("[엔진] " + ("\n".join(lines) if lines else "비교할 수가 없습니다."))
 
     def _undo(self):
         self.state.undo()
@@ -140,11 +191,12 @@ class ExploreDialog(QDialog):
         self._sync()
 
     def _save_record(self):
-        pred = self.prediction.currentData() or "unsure"
+        self._lock_prediction()
+        pred = self._prediction
         row_id = save_exploration_record(
             self.state,
             prediction=pred,
-            compare=None,
+            compare=self.compare_result,
             game_id=self.game_id or None,
             decision_id=self.decision_id,
         )
@@ -165,8 +217,9 @@ class ExploreDialog(QDialog):
         except ValueError:
             QMessageBox.warning(self, "잘못된 수", "현재 국면에서 가능한 SAN 수를 입력하세요.")
             return
+        self._lock_prediction()
         exploration_id = save_exploration_record(
-            self.state, prediction=self.prediction.currentData(),
+            self.state, prediction=self._prediction, compare=self.compare_result,
             game_id=self.game_id or None, decision_id=self.decision_id,
         )
         origin = "mistake" if self.mistake_id else "line"
@@ -437,6 +490,7 @@ class ReviewPanel(QWidget):
             ply=int(item.get("ply") or 0),
             mistake_id=item.get("id") if self.item_type == "mistake" else item.get("mistake_id"),
             context_sans=item.get("context_sans") or "",
+            original_san=item.get("my_san") or "",
             parent=self,
         )
         dlg.exec()
