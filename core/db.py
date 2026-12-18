@@ -58,6 +58,16 @@ CREATE TABLE IF NOT EXISTS games (
     chesscom_id TEXT DEFAULT ''
 );
 
+CREATE TABLE IF NOT EXISTS game_classification_provenance (
+    game_id TEXT PRIMARY KEY,
+    opponent_type TEXT NOT NULL CHECK(opponent_type IN ('bot','human','unknown')),
+    classification_source TEXT NOT NULL DEFAULT '',
+    opponent_name TEXT DEFAULT '',
+    opponent_id TEXT DEFAULT '',
+    confidence REAL DEFAULT 0.0,
+    observed_at INTEGER NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS excluded_games (
     game_id TEXT PRIMARY KEY,
     reason TEXT DEFAULT '',
@@ -581,6 +591,15 @@ def _migrate(conn: sqlite3.Connection) -> None:
         for name, definition in columns.items():
             if existing and name not in existing:
                 conn.execute(f"ALTER TABLE {table} ADD COLUMN {name} {definition}")
+    # #225: 봇/사람 분류 provenance. 기간 한정 봇이 사라져도 가져오기
+    # 시점 분류가 남도록 additive 테이블로 둔다 (기존 CHECK 재구축 없음).
+    conn.execute(
+        "CREATE TABLE IF NOT EXISTS game_classification_provenance ("
+        "game_id TEXT PRIMARY KEY, "
+        "opponent_type TEXT NOT NULL CHECK(opponent_type IN ('bot','human','unknown')), "
+        "classification_source TEXT NOT NULL DEFAULT '', "
+        "opponent_name TEXT DEFAULT '', opponent_id TEXT DEFAULT '', "
+        "confidence REAL DEFAULT 0.0, observed_at INTEGER NOT NULL)")
     if ver < 3:
         conn.execute("INSERT OR IGNORE INTO schema_version(version, applied_at) VALUES (3, ?)", (now_ts(),))
     if ver < 2:
@@ -721,7 +740,11 @@ def upsert_game(
                               white_elo, black_elo, opening, eco, import_source, content_hash, chesscom_id)
             VALUES (?, ?, ?, ?, 0, COALESCE(NULLIF(?, ''), 'none'), ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             ON CONFLICT(game_id) DO UPDATE SET
-                source=excluded.source,
+                source=CASE WHEN EXISTS (
+                    SELECT 1 FROM game_classification_provenance p
+                    WHERE p.game_id=games.game_id
+                      AND p.opponent_type IN ('bot','human'))
+                  THEN games.source ELSE excluded.source END,
                 file_id=COALESCE(excluded.file_id, games.file_id),
                 modified_time=COALESCE(excluded.modified_time, games.modified_time),
                 pgn_text=COALESCE(NULLIF(excluded.pgn_text,''), games.pgn_text),
@@ -1033,6 +1056,86 @@ def canonical_game_ids() -> set:
         return {r["game_id"] for r in conn.execute(
             "SELECT game_id FROM games WHERE processed AND pgn_text != '' "
             "AND headers_json != ''")}
+    finally:
+        conn.close()
+
+
+_PROVENANCE_DDL = (
+    "CREATE TABLE IF NOT EXISTS game_classification_provenance ("
+    "game_id TEXT PRIMARY KEY, "
+    "opponent_type TEXT NOT NULL CHECK(opponent_type IN ('bot','human','unknown')), "
+    "classification_source TEXT NOT NULL DEFAULT '', "
+    "opponent_name TEXT DEFAULT '', opponent_id TEXT DEFAULT '', "
+    "confidence REAL DEFAULT 0.0, observed_at INTEGER NOT NULL)")
+
+
+def record_game_classification(game_id, opponent_type, classification_source="",
+                               opponent_name="", opponent_id="",
+                               confidence=None, observed_at=None) -> bool:
+    """가져오기 시점 봇/사람 분류를 박제한다 (#225).
+
+    명시 분류(bot/human)는 불변이다. 나중에 봇이 사라지거나 폴더가
+    바뀌어도, 현재 봇 목록/이름/레이팅으로 다시 판정해 덮지 않는다.
+    unknown만 이후의 명시 근거로 해소할 수 있다. 실제로 썼으면 True.
+    """
+    otype = str(opponent_type or "unknown").strip().lower()
+    if otype not in ("bot", "human", "unknown"):
+        otype = "unknown"
+    if confidence is None:
+        confidence = 0.0 if otype == "unknown" else 0.8
+    conn = connect()
+    try:
+        conn.execute(_PROVENANCE_DDL)
+        row = conn.execute(
+            "SELECT opponent_type FROM game_classification_provenance WHERE game_id=?",
+            (game_id,)).fetchone()
+        if row is not None and not (row["opponent_type"] == "unknown" and otype != "unknown"):
+            return False
+        conn.execute(
+            "INSERT INTO game_classification_provenance "
+            "(game_id, opponent_type, classification_source, opponent_name, "
+            " opponent_id, confidence, observed_at) VALUES (?,?,?,?,?,?,?) "
+            "ON CONFLICT(game_id) DO UPDATE SET opponent_type=excluded.opponent_type, "
+            "classification_source=excluded.classification_source, "
+            "opponent_name=excluded.opponent_name, opponent_id=excluded.opponent_id, "
+            "confidence=excluded.confidence, observed_at=excluded.observed_at",
+            (game_id, otype, str(classification_source or ""),
+             str(opponent_name or ""), str(opponent_id or ""),
+             float(confidence), int(observed_at or now_ts())))
+        conn.commit()
+        return True
+    finally:
+        conn.close()
+
+
+def game_classification(game_id) -> Dict[str, Any]:
+    """분류 provenance 조회. 기록이 없는 기존 대국은 unknown이다 (#225).
+
+    provenance가 없다고 human으로 간주하지 않는다.
+    """
+    conn = connect()
+    try:
+        conn.execute(_PROVENANCE_DDL)
+        row = conn.execute(
+            "SELECT * FROM game_classification_provenance WHERE game_id=?",
+            (game_id,)).fetchone()
+        if row is None:
+            return {"game_id": game_id, "opponent_type": "unknown",
+                    "classification_source": "legacy:no-provenance",
+                    "opponent_name": "", "opponent_id": "",
+                    "confidence": 0.0, "observed_at": None}
+        return _row_to_dict(row)
+    finally:
+        conn.close()
+
+
+def game_classifications() -> Dict[str, str]:
+    """game_id -> opponent_type 전체 맵 (동기화 중 게임마다 조회 금지, #209)."""
+    conn = connect()
+    try:
+        conn.execute(_PROVENANCE_DDL)
+        return {r["game_id"]: r["opponent_type"] for r in conn.execute(
+            "SELECT game_id, opponent_type FROM game_classification_provenance")}
     finally:
         conn.close()
 
@@ -2185,6 +2288,8 @@ def migrate_game_identity(old_id, new_id, signatures):
         conn.execute("UPDATE games SET game_id=? WHERE game_id=?", (new_id, old_id))
         conn.execute("UPDATE problems SET source_game_id=? WHERE source_game_id=?", (new_id, old_id))
         conn.execute("UPDATE mistakes SET source_game_id=? WHERE source_game_id=?", (new_id, old_id))
+        conn.execute(_PROVENANCE_DDL)
+        conn.execute("UPDATE OR IGNORE game_classification_provenance SET game_id=? WHERE game_id=?", (new_id, old_id))
         conn.commit()
     finally:
         conn.close()

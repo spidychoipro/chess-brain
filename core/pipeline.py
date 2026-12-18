@@ -203,6 +203,17 @@ def _headers_match_user(headers, username: str) -> bool:
     }
 
 
+def _opponent_name(headers, username: str) -> str:
+    white = (headers.get("White") or "").strip()
+    black = (headers.get("Black") or "").strip()
+    name = (username or "").strip().lower()
+    if name and white.lower() == name:
+        return black
+    if name and black.lower() == name:
+        return white
+    return ""
+
+
 def ingest_pgn_text(
     pgn_text: str,
     source: str,
@@ -214,6 +225,9 @@ def ingest_pgn_text(
     purge_variants: bool = True,
     known_canonical=None,
     known_excluded=None,
+    opponent_type: Optional[str] = None,
+    classification_source: str = "",
+    classification_confidence: Optional[float] = None,
 ) -> Dict[str, int]:
     """Parse one PGN blob and store its user lines as line problems.
 
@@ -233,6 +247,36 @@ def ingest_pgn_text(
             known_excluded = db.excluded_game_ids()
         except Exception:
             known_excluded = set()
+    # #225: 분류는 가져오는 시점 근거로 박제한다. 불명확하면 unknown이며
+    # human으로 기본값을 넣지 않는다 (분석 버킷 source는 기존 동작 유지).
+    if opponent_type not in ("bot", "human", "unknown"):
+        opponent_type = source if source in ("bot", "human") else "unknown"
+    if not classification_source:
+        classification_source = "ingest:source-arg"
+    if classification_confidence is None:
+        classification_confidence = 0.0 if opponent_type == "unknown" else 0.8
+    try:
+        known_classifications = db.game_classifications()
+    except Exception:
+        known_classifications = {}
+
+    def _record_classification(gid, headers):
+        existing = known_classifications.get(gid)
+        if existing in ("bot", "human"):
+            return  # 명시 분류는 불변 (#225)
+        if existing == "unknown" and opponent_type == "unknown":
+            return
+        try:
+            if db.record_game_classification(
+                gid, opponent_type, classification_source,
+                opponent_name=_opponent_name(headers, username),
+                # opponent_id: PGN 헤더에는 상대 계정 ID가 없어 비워 둔다.
+                confidence=classification_confidence,
+            ):
+                known_classifications[gid] = opponent_type
+        except Exception:
+            pass
+
     stats = {"games": 0, "new_games": 0, "lines": 0, "problems": 0,
              "skipped": 0, "skipped_variant": 0, "purged_variant": 0, "errors": 0}
     if purge_variants:
@@ -262,6 +306,7 @@ def ingest_pgn_text(
                 and _headers_match_user(headers_only, username)
             ):
                 stats["games"] += 1
+                _record_classification(fast_gid, headers_only)
                 continue
             stream.seek(pos)
         try:
@@ -308,6 +353,7 @@ def ingest_pgn_text(
             # Validate ownership before marking a game processed.
             color = parser.user_color(game, username, fallback)
             if gid in known_canonical:
+                _record_classification(gid, game.headers)
                 continue  # 이미 처리된 게임: 추출/DB 쓰기 전에 건너뜀 (#171)
             # 추출은 한 번만 하고 마이그레이션/결정/문제에 재사용한다 (#203).
             decision_lines = parser.extract_user_lines(
@@ -336,6 +382,7 @@ def ingest_pgn_text(
                 pgn_text=pgn_one,
                 headers=headers,
             )
+            _record_classification(gid, headers)
             lines = [ln for ln in decision_lines if ln.ply >= 2]
             side_map = {chess.WHITE: "white", chess.BLACK: "black"}
             # 타임스탬프는 게임 단위 값이라 한 번만 계산한다 (#203).
@@ -404,6 +451,7 @@ def import_local_file(
     with open(path, "r", encoding="utf-8", errors="replace") as f:
         text = f.read()
     # 로컬 파일은 파일 경로 자체를 식별자로 쓴다.
+    explicit = drive.classify_source(path.replace("\\", "/").split("/"))
     return ingest_pgn_text(
         text,
         source,
@@ -412,6 +460,9 @@ def import_local_file(
         modified_time=str(int(os.path.getmtime(path))),
         on_progress=on_progress,
         is_cancelled=is_cancelled,
+        opponent_type=explicit or "unknown",
+        classification_source="folder:" + os.path.dirname(os.path.abspath(path)),
+        classification_confidence=0.9 if explicit else 0.0,
     )
 
 
@@ -479,11 +530,11 @@ def _sync_local_folder_impl(
             _count(on_progress, i, len(pgn_files), f"PGN 읽는 중 {i}/{len(pgn_files)}")
         rel = os.path.relpath(path, root)
         parts = rel.split(os.sep)
-        src = (
+        explicit_src = (
             drive.classify_source(parts[:-1])
             or drive.classify_source(parts)
-            or "human"
         )
+        src = explicit_src or "human"  # 분석 버킷 기본값; provenance는 unknown (#225)
         file_id = "local:" + os.path.abspath(path)
         try:
             st = os.stat(path)
@@ -503,6 +554,9 @@ def _sync_local_folder_impl(
                 purge_variants=False,
                 known_canonical=known_canonical,
                 known_excluded=known_excluded,
+                opponent_type=explicit_src or "unknown",
+                classification_source="folder:" + "/".join(parts[:-1]),
+                classification_confidence=0.9 if explicit_src else 0.0,
             )
             # 오류가 있으면 다음에 다시 시도할 수 있게 지문을 남기지 않는다.
             # 지문 기록은 끝에 한 번에 커밋한다. 중간에 취소돼도 지문이
@@ -555,7 +609,7 @@ def sync_drive(cfg: Dict[str, Any], on_progress: Progress = None, is_cancelled=N
         _check_cancelled(is_cancelled)
         source = f.source or "human"
         if f.source is None:
-            _note(on_progress, f"[분류불명→human] {'/'.join(f.path_parts)}/{f.name}")
+            _note(on_progress, f"[분류불명→unknown 기록] {'/'.join(f.path_parts)}/{f.name}")
         _note(on_progress, f"({i}/{len(files)}) {f.name} [{source}]")
         text = drive.read_text(service, f.file_id)
         s = ingest_pgn_text(
@@ -566,6 +620,9 @@ def sync_drive(cfg: Dict[str, Any], on_progress: Progress = None, is_cancelled=N
             modified_time=f.modified_time,
             on_progress=on_progress, is_cancelled=is_cancelled,
             purge_variants=False,
+            opponent_type=f.source or "unknown",
+            classification_source="drive-folder:" + "/".join(f.path_parts),
+            classification_confidence=0.9 if f.source else 0.0,
         )
         for k in ("games", "new_games", "lines", "problems", "skipped", "skipped_variant", "purged_variant", "errors"):
             total[k] += s.get(k, 0)
@@ -759,7 +816,11 @@ def _auto_catch_up_impl(
                 pgn_text, "human", cfg,
                 file_id="chesscom-archive:" + month_url,
                 on_progress=on_progress, is_cancelled=is_cancelled,
-                purge_variants=False)
+                purge_variants=False,
+                # 봇 대국은 아카이브 API에 없다는 전제(#211/#223)의 근거 기록.
+                opponent_type="human",
+                classification_source="chesscom-archive-api",
+                classification_confidence=0.95)
         try:
             rec = chesscom_mod.reconcile_archives(
                 cfg, db.chesscom_link_ids(), _ingest_month,

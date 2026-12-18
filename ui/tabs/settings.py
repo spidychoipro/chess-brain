@@ -46,9 +46,13 @@ def import_pgn_files(paths, cfg, on_progress=None, is_cancelled=None):
         if is_cancelled and is_cancelled():
             raise InterruptedError("가져오기를 중단했어요.")
         path = Path(name).resolve()
-        source = drive.classify_source(path.parts) or "human"
+        explicit = drive.classify_source(path.parts)
+        source = explicit or "human"
         result = pipeline.ingest_pgn_text(path.read_text(encoding="utf-8", errors="replace"), source, cfg,
-            file_id="local:" + str(path), modified_time=str(int(path.stat().st_mtime)), on_progress=on_progress)
+            file_id="local:" + str(path), modified_time=str(int(path.stat().st_mtime)), on_progress=on_progress,
+            opponent_type=explicit or "unknown",
+            classification_source="manual-import-folder:" + str(path.parent),
+            classification_confidence=0.9 if explicit else 0.0)
         for key in totals:
             totals[key] += result.get(key, 0)
         totals["files"] += 1
