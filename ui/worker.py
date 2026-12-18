@@ -1,6 +1,7 @@
 """Run a long pipeline call on a thread so the window keeps breathing."""
 from __future__ import annotations
 
+import inspect
 from typing import Any, Callable, Dict
 
 from PySide6.QtCore import QThread, Signal
@@ -33,7 +34,17 @@ class PipelineWorker(QThread):
             if self.isInterruptionRequested():
                 raise InterruptedError("작업이 중단되었습니다.")
             report("작업을 시작합니다…")
-            result = self._fn(on_progress=report, is_cancelled=self.isInterruptionRequested, **self._kwargs)
+            kwargs = dict(self._kwargs)
+            try:
+                params = inspect.signature(self._fn).parameters
+                accepts = "is_cancelled" in params or any(
+                    q.kind == inspect.Parameter.VAR_KEYWORD for q in params.values()
+                )
+            except (TypeError, ValueError):
+                accepts = True
+            if accepts:
+                kwargs.setdefault("is_cancelled", self.isInterruptionRequested)
+            result = self._fn(on_progress=report, **kwargs)
             if self.isInterruptionRequested():
                 raise InterruptedError("작업이 중단되었습니다.")
             self.done.emit(result or {})

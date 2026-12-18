@@ -4,6 +4,7 @@ Home is the entry point: it shows today's work and the actions that lead to it.
 """
 from __future__ import annotations
 
+import os
 import time
 
 from PySide6.QtCore import QPropertyAnimation, QTimer
@@ -112,6 +113,10 @@ class MainWindow(QMainWindow):
         self.btn_update = QPushButton("업데이트 확인")
         self.btn_update.setProperty("variant", "ghost")
         self.btn_update.clicked.connect(self._check_updates)
+        self.btn_cancel = QPushButton("취소")
+        self.btn_cancel.setProperty("variant", "ghost")
+        self.btn_cancel.setVisible(False)
+        self.btn_cancel.clicked.connect(self._cancel_auto)
         self.btn_refresh = QPushButton("새로고침")
         self.btn_refresh.setProperty("variant", "ghost")
         self.btn_refresh.clicked.connect(self._refresh_all)
@@ -121,6 +126,7 @@ class MainWindow(QMainWindow):
         header_layout.addWidget(self.lbl_sub, 1)
         header_layout.addWidget(self.lbl_sync)
         header_layout.addWidget(self.progress)
+        header_layout.addWidget(self.btn_cancel)
         header_layout.addWidget(self.btn_update)
         header_layout.addWidget(self.btn_refresh)
 
@@ -320,6 +326,8 @@ class MainWindow(QMainWindow):
         self._auto_start = time.monotonic()
         self.progress.setRange(0, 0)
         self.progress.setVisible(True)
+        self.btn_cancel.setVisible(True)
+        self.btn_cancel.setEnabled(True)
         worker = PipelineWorker(
             pipeline.auto_catch_up, cfg=cfg_mod.load_config(), fetch_all=fetch_all
         )
@@ -328,6 +336,7 @@ class MainWindow(QMainWindow):
         worker.message.connect(self._on_auto_message)
         worker.progressed.connect(self._on_auto_progress)
         worker.failed.connect(self._on_auto_failed)
+        worker.ended.connect(self._on_auto_ended)
         worker.start()
 
     def _on_auto_message(self, message: str) -> None:
@@ -354,12 +363,27 @@ class MainWindow(QMainWindow):
             self.progress.setRange(0, 0)
             self.lbl_sync.setText(f"대국 확인 중 · {elapsed}초 · {text}")
 
+    def _cancel_auto(self) -> None:
+        worker = getattr(self, "_auto_worker", None)
+        if worker is not None and worker.isRunning():
+            worker.requestInterruption()
+            self.btn_cancel.setEnabled(False)
+            self.lbl_sync.setText("취소 중…")
+
+    def _on_auto_ended(self, _state: str) -> None:
+        self.progress.setVisible(False)
+        self.btn_cancel.setVisible(False)
+        if _state == "cancelled":
+            self.lbl_sync.setText("대국 확인 취소됨")
+
     def _on_auto_failed(self, message: str) -> None:
         self.progress.setVisible(False)
+        self.btn_cancel.setVisible(False)
         self.lbl_sync.setText(f"대국 확인 실패: {message}")
 
     def _on_auto_caught_up(self, result: dict) -> None:
         self.progress.setVisible(False)
+        self.btn_cancel.setVisible(False)
         new = int(result.get("new_games", 0) or 0)
         fetched = int(result.get("fetched", 0) or 0)
         if new:
@@ -379,12 +403,27 @@ class MainWindow(QMainWindow):
         running.append(getattr(self, "_auto_worker", None))
         running = [worker for worker in running if worker is not None and worker.isRunning()]
         if running:
-            for worker in running:
-                worker.requestInterruption()
-            self.lbl_sub.setText("진행 중인 작업을 정리한 뒤 종료합니다…")
-            event.ignore()
-            QTimer.singleShot(400, self.close)
-            return
+            now = time.monotonic()
+            deadline = getattr(self, "_close_deadline", None)
+            if deadline is None:
+                # 취소 후 최대 5초만 기다린다. 무한 재시도 금지 (#171).
+                self._close_deadline = now + 5.0
+                deadline = self._close_deadline
+            if now < deadline:
+                for worker in running:
+                    worker.requestInterruption()
+                self.lbl_sub.setText("진행 중인 작업을 정리한 뒤 종료합니다… (최대 5초)")
+                event.ignore()
+                QTimer.singleShot(400, self.close)
+                return
+            # 워커가 취소를 무시하면 작업 관리자 없이도 닫혀야 한다.
+            try:
+                from core import rclone as rclone_mod
+                rclone_mod.stop_mount()
+            except Exception:
+                pass
+            event.accept()
+            os._exit(0)
         # 붙여둔 드라이브가 있으면 앱을 닫을 때 함께 해제한다.
         try:
             from core import rclone as rclone_mod

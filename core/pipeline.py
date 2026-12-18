@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import io
 import os
+import time
 from typing import Any, Callable, Dict, List, Optional
 
 import chess
@@ -26,6 +27,11 @@ def _count(on_progress: Progress, done: int, total: int, msg: str) -> None:
     """숫자 진행률이 필요한 단계에서 쓴다. worker가 이 dict를 시그널로 바꾼다."""
     if on_progress:
         on_progress({"done": done, "total": total, "message": msg})
+
+
+def _check_cancelled(is_cancelled) -> None:
+    if is_cancelled and is_cancelled():
+        raise InterruptedError("작업이 중단되었습니다.")
 
 
 def _user_settings(cfg: Dict[str, Any]):
@@ -86,17 +92,19 @@ def ingest_pgn_text(
     file_id: Optional[str] = None,
     modified_time: Optional[str] = None,
     on_progress: Progress = None,
+    is_cancelled=None,
 ) -> Dict[str, int]:
     """Parse one PGN blob and store its user lines as line problems."""
     db.init_db()
     username, fallback = _user_settings(cfg)
     stats = {"games": 0, "new_games": 0, "lines": 0, "problems": 0,
-             "skipped": 0, "errors": 0}
+             "skipped": 0, "skipped_variant": 0, "errors": 0}
 
     # 한 게임이 깨졌다고 파일 전체(그리고 뒤의 모든 파일)가 멈추면 안 된다.
     # 게임마다 에러를 격리해서 건너뛰고 나머지는 계속 읽는다.
     stream = io.StringIO(pgn_text)
     while True:
+        _check_cancelled(is_cancelled)
         try:
             game = chess.pgn.read_game(stream)
         except Exception as exc:
@@ -105,6 +113,17 @@ def ingest_pgn_text(
             break
         if game is None:
             break
+        if not parser.is_standard_game(game):
+            stats["games"] += 1
+            stats["skipped_variant"] += 1
+            # 예전에 들어간 변종이면 파생 데이터까지 정리한다.
+            try:
+                db.delete_game_cascade(parser.game_id(game))
+                db.delete_game_cascade(parser.legacy_game_id(game))
+            except Exception:
+                pass
+            _note(on_progress, f"변종 대국 건너뜀: {parser.variant_name(game) or '비표준 배치'}")
+            continue
         if game.errors:
             stats["errors"] += 1
             _note(on_progress, f"잘못된 PGN 건너뜀: {game.errors[0]}")
@@ -114,6 +133,8 @@ def ingest_pgn_text(
             gid = parser.game_id(game)
             # Validate ownership before marking a game processed.
             color = parser.user_color(game, username, fallback)
+            if db.game_is_canonical(gid):
+                continue  # 이미 처리된 게임: 추출/DB 쓰기 전에 건너뜀 (#171)
             if gid != parser.legacy_game_id(game):
                 existing_lines = parser.extract_user_lines(game, source, username, fallback)
                 db.migrate_game_identity(
@@ -183,6 +204,8 @@ def ingest_pgn_text(
                 _note(on_progress, f"내 수가 없어 보류: {gid} (아이디/색 확인 필요)")
             else:
                 db.mark_game_processed(gid)
+        except InterruptedError:
+            raise
         except Exception as exc:
             stats["errors"] += 1
             _note(on_progress, f"게임 건너뜀: {exc}")
@@ -195,7 +218,9 @@ def import_local_file(
     source: str,
     cfg: Dict[str, Any],
     on_progress: Progress = None,
+    is_cancelled=None,
 ) -> Dict[str, int]:
+    _check_cancelled(is_cancelled)
     _note(on_progress, f"읽는 중: {os.path.basename(path)}")
     with open(path, "r", encoding="utf-8", errors="replace") as f:
         text = f.read()
@@ -207,12 +232,14 @@ def import_local_file(
         file_id="local:" + os.path.abspath(path),
         modified_time=str(int(os.path.getmtime(path))),
         on_progress=on_progress,
+        is_cancelled=is_cancelled,
     )
 
 
 def sync_local_folder(
     cfg: Dict[str, Any],
     on_progress: Progress = None,
+    is_cancelled=None,
 ) -> Dict[str, int]:
     """Scan a local folder and ingest every .pgn under it.
 
@@ -239,33 +266,44 @@ def sync_local_folder(
     pgn_files.sort()
 
     empty = {"files": 0, "games": 0, "new_games": 0, "lines": 0, "problems": 0,
-             "skipped": 0, "errors": 0}
+             "skipped": 0, "skipped_variant": 0, "skipped_files": 0, "errors": 0}
     if not pgn_files:
         _note(on_progress, "찾은 .pgn 파일이 없습니다.")
         return empty
 
     _note(on_progress, f".pgn {len(pgn_files)}개 발견")
     total = dict(empty)
+    started = time.monotonic()
+    username, fallback = _user_settings(cfg)
     for i, path in enumerate(pgn_files, 1):
+        _check_cancelled(is_cancelled)
         _count(on_progress, i, len(pgn_files), f"PGN 읽는 중 {i}/{len(pgn_files)}")
         rel = os.path.relpath(path, root)
         parts = rel.split(os.sep)
-        # 하위폴더 이름 우선, 파일 이름의 힌트는 보조로 쓴다.
         src = (
             drive.classify_source(parts[:-1])
             or drive.classify_source(parts)
             or "human"
         )
+        file_id = "local:" + os.path.abspath(path)
         try:
+            st = os.stat(path)
+            signature = f"{st.st_mtime_ns}:{st.st_size}:{src}:{username}:{fallback}"
+            if db.import_file_unchanged(file_id, signature):
+                total["skipped_files"] += 1
+                continue
             with open(path, "r", encoding="utf-8", errors="replace") as f:
                 text = f.read()
             stats = ingest_pgn_text(
-                text,
-                src,
-                cfg,
-                file_id="local:" + os.path.abspath(path),
-                modified_time=str(int(os.path.getmtime(path))),
+                text, src, cfg, file_id=file_id,
+                modified_time=str(int(st.st_mtime)),
+                on_progress=on_progress, is_cancelled=is_cancelled,
             )
+            # 오류가 있으면 다음에 다시 시도할 수 있게 지문을 남기지 않는다.
+            if not stats.get("errors"):
+                db.mark_import_file(file_id, signature)
+        except InterruptedError:
+            raise
         except Exception as exc:
             total["errors"] += 1
             _note(on_progress, f"파일 건너뜀 {os.path.basename(path)}: {exc}")
@@ -273,11 +311,12 @@ def sync_local_folder(
         for k in total:
             total[k] += stats.get(k, 0)
         total["files"] += 1
-    _note(on_progress, f"동기화 완료: {total}")
+    elapsed = time.monotonic() - started
+    _note(on_progress, f"동기화 완료 ({elapsed:.1f}초, 변경 없는 파일 {total['skipped_files']}개 건너뜀): {total}")
     return total
 
 
-def sync_drive(cfg: Dict[str, Any], on_progress: Progress = None) -> Dict[str, int]:
+def sync_drive(cfg: Dict[str, Any], on_progress: Progress = None, is_cancelled=None) -> Dict[str, int]:
     """Read the configured parent folder and ingest every .pgn found."""
     db.init_db()
     parent = cfg_mod.get(cfg, "google_drive.parent_folder_id", "")
@@ -291,8 +330,9 @@ def sync_drive(cfg: Dict[str, Any], on_progress: Progress = None) -> Dict[str, i
     _note(on_progress, f"{len(files)}개 PGN 발견")
 
     total = {"files": len(files), "games": 0, "new_games": 0, "lines": 0, "problems": 0,
-             "skipped": 0, "errors": 0}
+             "skipped": 0, "skipped_variant": 0, "errors": 0}
     for i, f in enumerate(files, 1):
+        _check_cancelled(is_cancelled)
         source = f.source or "human"
         if f.source is None:
             _note(on_progress, f"[분류불명→human] {'/'.join(f.path_parts)}/{f.name}")
@@ -304,14 +344,15 @@ def sync_drive(cfg: Dict[str, Any], on_progress: Progress = None) -> Dict[str, i
             cfg,
             file_id=f.file_id,
             modified_time=f.modified_time,
+            on_progress=on_progress, is_cancelled=is_cancelled,
         )
-        for k in ("games", "new_games", "lines", "problems", "skipped", "errors"):
+        for k in ("games", "new_games", "lines", "problems", "skipped", "skipped_variant", "errors"):
             total[k] += s.get(k, 0)
     _note(on_progress, f"완료: 새 게임 {total['new_games']} / 문제 {total['problems']}")
     return total
 
 
-def pull_drive_to_local(cfg: Dict[str, Any], on_progress: Progress = None) -> Dict[str, int]:
+def pull_drive_to_local(cfg: Dict[str, Any], on_progress: Progress = None, is_cancelled=None) -> Dict[str, int]:
     """드라이브 부모 폴더의 .pgn 을 로컬 PGN 폴더로 내려받고, 이어서 로컬 동기화한다.
 
     "드라이브 링크를 넣으면 그걸 로컬로 가져와서 쓴다" 는 경로. 로컬 폴더에
@@ -344,6 +385,7 @@ def pull_drive_to_local(cfg: Dict[str, Any], on_progress: Progress = None) -> Di
     root_abs = os.path.abspath(root)
     downloaded = 0
     for i, f in enumerate(files, 1):
+        _check_cancelled(is_cancelled)
         parts = [p for p in f.path_parts if p not in ("", ".", "..", "/", "\\")]
         dest = os.path.join(root, *parts, f.name)
         if not os.path.abspath(dest).startswith(root_abs):
@@ -354,12 +396,12 @@ def pull_drive_to_local(cfg: Dict[str, Any], on_progress: Progress = None) -> Di
         _note(on_progress, f"({i}/{len(files)}) 저장: {'/'.join(parts + [f.name])}")
 
     _note(on_progress, f"{downloaded}개 저장 완료 → 로컬 동기화 시작")
-    stats = sync_local_folder(cfg, on_progress)
+    stats = sync_local_folder(cfg, on_progress, is_cancelled=is_cancelled)
     stats["downloaded"] = downloaded
     return stats
 
 
-def pull_rclone_to_local(cfg: Dict[str, Any], on_progress: Progress = None) -> Dict[str, int]:
+def pull_rclone_to_local(cfg: Dict[str, Any], on_progress: Progress = None, is_cancelled=None) -> Dict[str, int]:
     """rclone copy 로 드라이브 폴더를 로컬로 가져온 뒤, 이어서 로컬 동기화한다.
 
     rclone 이 구글 인증을 들고 있으니 앱은 API 키/OAuth 가 필요 없다. 사용자는
@@ -385,17 +427,18 @@ def pull_rclone_to_local(cfg: Dict[str, Any], on_progress: Progress = None) -> D
     _note(on_progress, f"rclone copy {remote} → {root}")
     code = rclone_mod.run_copy(
         exe, remote, root, config=rclone_mod.get_config(cfg),
-        on_line=lambda m: _note(on_progress, m),
+        on_line=lambda m: _note(on_progress, m), is_cancelled=is_cancelled,
     )
     if code != 0:
         raise RuntimeError(f"rclone 실패 (code {code}). remote/경로를 확인하세요.")
 
     _note(on_progress, "rclone 완료 → 로컬 동기화 시작")
-    return sync_local_folder(cfg, on_progress)
+    return sync_local_folder(cfg, on_progress, is_cancelled=is_cancelled)
 
 
 def auto_catch_up(
-    cfg: Dict[str, Any], on_progress: Progress = None, fetch_all: bool = False
+    cfg: Dict[str, Any], on_progress: Progress = None, fetch_all: bool = False,
+    is_cancelled=None,
 ) -> Dict[str, Any]:
     """앱을 켜지 않은 사이 쌓인 대국을 자동으로 따라잡는다.
 
@@ -412,15 +455,19 @@ def auto_catch_up(
     result: Dict[str, Any] = {
         "files": 0, "games": 0, "new_games": 0, "problems": 0, "skipped": 0,
         "errors": 0, "pulled": False, "mounted": False, "warnings": [],
-        "fetched": 0, "fetch_ok": True,
+        "fetched": 0, "fetch_ok": True, "skipped_variant": 0, "skipped_files": 0,
     }
+    _check_cancelled(is_cancelled)
+    _t0 = time.monotonic()
     if not root:
         result["warnings"].append("로컬 PGN 폴더가 지정되지 않아 자동 가져오기를 건너뛰었어요.")
         return result
 
     # chess.com 은 게임 수와 무관하게 달 단위 API 한 번으로 받는다.
     # 도구가 로컬/드라이브에 PGN 을 저장하면 아래 스캔이 그대로 읽는다.
-    fetch = chesscom_mod.fetch_recent(cfg, on_progress, full=fetch_all)
+    fetch = chesscom_mod.fetch_recent(cfg, on_progress, full=fetch_all, is_cancelled=is_cancelled)
+    _note(on_progress, f"chess.com 확인 {time.monotonic()-_t0:.1f}초")
+    _check_cancelled(is_cancelled)
     result["fetched"] = int(fetch.get("new", 0) or 0)
     result["fetch_ok"] = bool(fetch.get("ok"))
     if fetch.get("error"):
@@ -447,25 +494,32 @@ def auto_catch_up(
     if remote and exe and not is_mount_path:
         try:
             _note(on_progress, f"드라이브에서 새 대국 확인: {remote}")
+            _t1 = time.monotonic()
             code = rclone_mod.run_copy(
                 exe, remote, root, config=rclone_mod.get_config(cfg),
-                on_line=lambda m: _note(on_progress, m),
+                on_line=lambda m: _note(on_progress, m), is_cancelled=is_cancelled,
             )
+            _note(on_progress, f"드라이브 확인 {time.monotonic()-_t1:.1f}초")
             if code == 0:
                 result["pulled"] = True
             else:
                 result["warnings"].append(
                     f"드라이브에서 받기 실패(code {code}). 로컬 파일로 계속합니다."
                 )
+        except InterruptedError:
+            raise
         except Exception as exc:
             result["warnings"].append(f"드라이브 확인 실패: {exc}. 로컬 파일로 계속합니다.")
 
+    _check_cancelled(is_cancelled)
     try:
-        stats = sync_local_folder(cfg, on_progress)
+        stats = sync_local_folder(cfg, on_progress, is_cancelled=is_cancelled)
+    except InterruptedError:
+        raise
     except Exception as exc:
         result["warnings"].append(f"로컬 동기화 실패: {exc}")
         return result
-    for key in ("files", "games", "new_games", "problems", "skipped", "errors"):
+    for key in ("files", "games", "new_games", "problems", "skipped", "skipped_variant", "skipped_files", "errors"):
         result[key] = stats.get(key, 0)
     if result["errors"]:
         result["warnings"].append(
@@ -558,7 +612,9 @@ def analyze_mistakes(
         if root and os.path.isdir(root):
             _note(on_progress, "분석할 게임이 없어 로컬 PGN 폴더를 먼저 읽는다...")
             try:
-                sync_local_folder(cfg, on_progress)
+                sync_local_folder(cfg, on_progress, is_cancelled=is_cancelled)
+            except InterruptedError:
+                raise
             except Exception as exc:  # 동기화 실패는 분석 결과를 막지 않는다
                 _note(on_progress, f"로컬 동기화 실패: {exc}")
             pending = db.games_needing_analysis(source)
