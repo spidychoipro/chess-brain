@@ -131,21 +131,54 @@ class BackgroundSyncTests(unittest.TestCase):
         def fake_bot(cfg, known, ingest, full=False, **kwargs):
             order.append(('bot', full))
             return {'ran': True, 'ok': True, 'complete': True, 'new_games': 1,
-                    'errors': 0, 'error': '', 'bot_cooldown': False}
+                    'errors': 0, 'error': '', 'bot_cooldown': False,
+                    'listed': 5, 'known_games': 4, 'failed': 0}
 
-        def fake_reconcile(cfg, known, ingest, on_progress=None, is_cancelled=None):
-            order.append(('reconcile',))
+        def fake_reconcile(cfg, known, ingest, on_progress=None, is_cancelled=None, force_full=False):
+            order.append(('reconcile', force_full))
             return {'ok': True, 'missing': 2, 'months_done': 24,
                     'months_total': 24, 'new_games': 2, 'problems': 3,
-                    'error': ''}
+                    'error': '', 'games_listed': 10, 'games_known': 8,
+                    'games_missing': 2, 'failed': 0}
 
         with patch.object(bot_sync, 'sync_bot_games', fake_bot), \
              patch.object(chesscom, 'reconcile_archives', fake_reconcile):
             result = pipeline.auto_catch_up(self.cfg, fetch_all=True)
-        self.assertEqual(order, [('reconcile',), ('bot', True)])
+        self.assertEqual(order, [('reconcile', True), ('bot', True)])
+        self.assertTrue(result['full_complete'])
+        self.assertEqual((result['human_listed'], result['human_known'], result['bot_listed']), (10, 8, 5))
         self.assertEqual(result['reconciled_missing'], 2)
         self.assertEqual(result['bot_new_games'], 1)
         self.assertEqual(result['months_total'], 24)
+
+    def test_force_full_rechecks_old_months_despite_recent_full(self):
+        # 최근 전체 완료 기록이 있어도 전체 모드는 첫 달까지 다시 대조한다.
+        months = ['https://api.chess.com/pub/player/me/games/2024/01',
+                  'https://api.chess.com/pub/player/me/games/2024/02',
+                  'https://api.chess.com/pub/player/me/games/2024/03']
+        from datetime import datetime
+        chesscom.update_sync_state(
+            'reconcile', status='complete', username='Me', months=months,
+            full_completed_at=datetime.now().isoformat(timespec='seconds'))
+        calls = []
+        def opener(url):
+            calls.append(url)
+            if url.endswith('/archives'):
+                return json.dumps({'archives': months}).encode()
+            if url.endswith('/pgn'):
+                return pgn(5).encode()
+            gid = {'01': '5', '02': '6', '03': '7'}[url[-2:]]
+            return json.dumps({'games': [
+                {'url': f'https://www.chess.com/game/live/{gid}', 'rules': 'chess'}]}).encode()
+        def ingest(text, month):
+            return pipeline.ingest_pgn_text(text, 'human', self.cfg, purge_variants=False)
+        result = chesscom.reconcile_archives(
+            self.cfg, {'6', '7'}, ingest, opener=opener, force_full=True)
+        self.assertTrue(result['ok'])
+        self.assertIn(months[0], calls)  # 첫 달 누락 #5를 찾았다
+        self.assertEqual((result['games_listed'], result['games_known'],
+                          result['games_missing']), (3, 2, 1))
+        self.assertIn('5', db.chesscom_link_ids())
 
     def test_partial_state_is_not_complete(self):
         chesscom.update_sync_state('full', status='cancelled', error='취소')
