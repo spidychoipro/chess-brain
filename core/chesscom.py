@@ -120,7 +120,8 @@ def should_full_fetch() -> bool:
     없으므로 다음 실행에서 이어서 한다 (#211). 자동 동기화는 끄지 않는다.
     """
     state = load_sync_state()
-    if _incomplete(state.get("reconcile")) or _incomplete(state.get("full")):
+    if (_incomplete(state.get("reconcile")) or _incomplete(state.get("full"))
+            or _incomplete(state.get("bot_sync"))):
         return True
     try:
         raw = _last_full_path().read_text(encoding="utf-8").strip()

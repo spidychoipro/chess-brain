@@ -542,7 +542,7 @@ def _migrate(conn: sqlite3.Connection) -> None:
              h.get("Opening", "") or "", h.get("ECO", "") or "",
              hashlib.sha256((row["pgn_text"] or "").encode()).hexdigest() if row["pgn_text"] else "",
              row["game_id"]))
-        _m = re.search(r"chess\.com/game/(?:live|daily)/(\d+)",
+        _m = re.search(r"chess\.com/game/(?:live|daily|computer)/(\d+)",
                        str(h.get("Link") or h.get("Site") or ""))
         if _m:
             conn.execute("UPDATE games SET chesscom_id=? WHERE game_id=?",
@@ -717,7 +717,7 @@ def parse_game_timestamp(headers) -> Optional[int]:
 
 
 def _chesscom_id_from_headers(headers) -> str:
-    m = re.search(r"chess\.com/game/(?:live|daily)/(\d+)",
+    m = re.search(r"chess\.com/game/(?:live|daily|computer)/(\d+)",
                   str((headers or {}).get("Link") or (headers or {}).get("Site") or ""))
     return m.group(1) if m else ""
 
