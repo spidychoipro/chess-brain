@@ -82,6 +82,18 @@ class SettingsTab(QWidget):
         self.btn_fetch_log = QPushButton("수집 로그 열기")
         self.btn_fetch_log.setProperty("variant", "ghost")
         self.btn_fetch_log.clicked.connect(self._open_fetch_log)
+        self.chk_history_fallback = QCheckBox(
+            "봇 조회가 막히면 로그인 브라우저로 전체 다운로드")
+        self.btn_history_download = QPushButton("전체 대국 공식 다운로드로 가져오기")
+        self.btn_history_download.setProperty("variant", "primary")
+        self.btn_history_download.clicked.connect(self._history_download)
+        self.lbl_history_help = theme.label(
+            "봇 목록 조회가 막힐 때 쓰는 길이에요. 처음 한 번 앱 전용 브라우저에서 "
+            "Chess.com에 직접 로그인하면, 이후에는 Game History를 페이지 단위로 "
+            "전체 선택해 다운로드하고 봇/사람으로 나눠 가져옵니다. "
+            "비밀번호는 앱이 저장하지 않습니다.",
+            role="muted",
+        )
 
         self.in_parent = QLineEdit()
         self.in_parent.setPlaceholderText("구글드라이브 부모 폴더 ID 또는 공유 URL")
@@ -194,10 +206,13 @@ class SettingsTab(QWidget):
             )
         )
         cch.addWidget(self.chk_auto_fetch)
+        cch.addWidget(self.chk_history_fallback)
+        cch.addWidget(self.lbl_history_help)
         cch.addWidget(self.in_fetch_script)
         fetch_actions = QHBoxLayout()
         fetch_actions.addWidget(self.btn_fetch_now)
         fetch_actions.addWidget(self.btn_fetch_log)
+        fetch_actions.addWidget(self.btn_history_download)
         fetch_actions.addStretch(1)
         cch.addLayout(fetch_actions)
 
@@ -494,6 +509,7 @@ class SettingsTab(QWidget):
         c = self.cfg
         self.in_username.setText(cfg_mod.get(c, "chesscom.username", "") or "")
         self.chk_auto_fetch.setChecked(bool(cfg_mod.get(c, "chesscom.auto_fetch", False)))
+        self.chk_history_fallback.setChecked(bool(cfg_mod.get(c, "chesscom.history_download_fallback", False)))
         self.in_fetch_script.setText(cfg_mod.get(c, "chesscom.sync_script", "") or "")
         self.in_parent.setText(cfg_mod.get(c, "google_drive.parent_folder_id", "") or "")
         self.in_api_key.setText(cfg_mod.get(c, "google_drive.api_key", "") or "")
@@ -526,6 +542,7 @@ class SettingsTab(QWidget):
         self.cfg = cfg_mod.load_config()
         cfg_mod.set_(self.cfg, "chesscom.username", self.in_username.text().strip())
         cfg_mod.set_(self.cfg, "chesscom.auto_fetch", self.chk_auto_fetch.isChecked())
+        cfg_mod.set_(self.cfg, "chesscom.history_download_fallback", self.chk_history_fallback.isChecked())
         cfg_mod.set_(self.cfg, "chesscom.sync_script", self.in_fetch_script.text().strip())
         cfg_mod.set_(self.cfg, "google_drive.parent_folder_id", self.in_parent.text().strip())
         cfg_mod.set_(self.cfg, "google_drive.api_key", self.in_api_key.text().strip())
@@ -606,6 +623,14 @@ class SettingsTab(QWidget):
     def _summarize(self, result: dict) -> str:
         if not isinstance(result, dict):
             return str(result)
+        if "pages_done" in result:
+            if result.get("needs_login"):
+                return result.get("error") or "브라우저에서 로그인한 뒤 다시 눌러주세요."
+            if result.get("complete"):
+                return (f"공식 전체 다운로드 완료 · {result.get('pages_done', 0)}페이지 · "
+                        f"새 대국 {result.get('new_games', 0)}판 "
+                        f"(봇 {result.get('bot_games', 0)} · 사람 {result.get('human_games', 0)})")
+            return result.get("error") or "공식 전체 다운로드 미완료 — 다시 누르면 이어서 받습니다."
         if result.get("mounted"):
             return f"드라이브 마운트됨: {result.get('mount_point', '')}"
         excluded = int(result.get("skipped_variant", 0) or 0) + int(
@@ -870,6 +895,21 @@ class SettingsTab(QWidget):
             cfg=self.cfg,
             # 수동 버튼도 전체가 due일 때만 전체로 돈다 (#223).
             fetch_all=chesscom_mod.should_full_fetch(),
+        )
+
+    def _history_download(self) -> None:
+        """공식 Game History 전체 다운로드 (#227 fallback)."""
+        from core import pipeline as pipeline_mod
+        self._save()
+        if not self.in_username.text().strip():
+            self._log("먼저 기본 탭에서 chess.com 아이디를 입력하세요.")
+            self._set_status("chess.com 아이디가 필요해요.", "danger")
+            return
+        self._run(
+            self.btn_history_download,
+            pipeline_mod.download_all_history,
+            "공식 전체 다운로드 중… 브라우저가 열리면 로그인만 직접 해주세요",
+            cfg=self.cfg,
         )
 
     def _open_fetch_log(self) -> None:
