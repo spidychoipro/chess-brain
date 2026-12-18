@@ -4,7 +4,7 @@ from __future__ import annotations
 import chess
 
 
-UNKNOWN_REASON = "이 수는 규칙상 둘 수 없습니다."
+UNKNOWN_REASON = "[규칙] 이 수는 규칙상 둘 수 없습니다."
 PIECE_NAMES = {
     chess.PAWN: "폰", chess.KNIGHT: "나이트", chess.BISHOP: "비숍",
     chess.ROOK: "룩", chess.QUEEN: "퀸", chess.KING: "킹",
@@ -140,6 +140,6 @@ def explain_illegal_move(board: chess.Board, move: chess.Move) -> str:
     """Legal moves have no error; unhandled reasons use an honest fallback."""
     if move in board.legal_moves:
         return ""
-    return (explain_castling(board, move) or explain_en_passant(board, move)
-            or explain_blocked_move(board, move) or explain_king_safety(board, move)
-            or UNKNOWN_REASON)
+    reason = (explain_castling(board, move) or explain_en_passant(board, move)
+              or explain_blocked_move(board, move) or explain_king_safety(board, move))
+    return f"[규칙] {reason}" if reason else UNKNOWN_REASON

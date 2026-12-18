@@ -40,6 +40,7 @@ class CastlingExplanationTests(unittest.TestCase):
         text = self.reason("k4r2/8/8/8/8/8/8/4K2R w K - 0 1", "e1g1")
         self.assertIn("통과 칸 f1", text)
         self.assertIn("흑 룩 f8", text)
+        self.assertTrue(text.startswith("[규칙]"))
 
     def test_destination_attacked(self):
         text = self.reason("k5r1/8/8/8/8/8/8/4K2R w K - 0 1", "e1g1")

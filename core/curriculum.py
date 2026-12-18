@@ -272,38 +272,33 @@ def _captured_piece(item: Dict[str, Any]) -> str:
 
 
 def explain(item: Dict[str, Any], theme: Optional[str] = None) -> str:
-    """사람이 읽고 바로 이해할 수 있는 한두 문장 해설을 만든다."""
+    """Separate stored engine output, board facts and coaching suggestions."""
     theme = theme or item.get("theme") or classify(item)
-    my = item.get("my_san") or "둔 수"
-    best = item.get("best_san") or "추천 수"
-    reply = item.get("reply_san") or ""
-
-    if theme == "allowed_mate":
-        return f"{my}을 두면 상대가 {reply or '메이트 수'}로 메이트가 납니다. {best}가 필요했습니다."
-    if theme == "missed_mate":
-        return f"{best}로 메이트를 만들 수 있었는데 놓쳤습니다. {my}은 결정력을 놓친 수였습니다."
-    if theme == "back_rank":
-        return f"이번 수로 내 왕 앞 통로가 열렸습니다. {best}로 막아야 합니다."
-    if theme == "hanging":
-        piece = _captured_piece(item)
-        what = f"{piece}을(를)" if piece else "기물을"
-        return f"{my}을 두면 상대가 {reply or '응수'}로 {what} 잡습니다. {best}가 정답입니다."
-    if theme == "missed_capture":
-        return f"상대 기물을 잡을 수 있었습니다. {best}가 내 수 {my}보다 낫습니다."
-    if theme == "fork":
-        return f"상대가 {reply or '응수'}로 두 기물을 동시에 노립니다. {best}로 먼저 처리해야 합니다."
-    if theme == "pin":
-        return f"상대가 {reply or '응수'}로 내 기물을 묶습니다. {best}가 필요했습니다."
-    if theme == "opening":
-        return f"오프닝에서 {best}가 더 자연스럽습니다. {my}은 전개나 중앙 싸움에서 밀립니다."
-    if theme == "endgame":
-        return f"엔드게임에서 {best}가 정확합니다. {my}은 남은 기물 배치에서 손해입니다."
-    if theme == "positional":
-        return f"한 수로 보이는 손해는 작아도 꾸준히 밀립니다. 더 나은 수는 {best}입니다."
-    return (
-        f"{my} 대신 {best}를 두었어야 합니다. "
-        + (f"상대는 {reply}로 처벌할 수 있었습니다." if reply else "엔진 평가가 크게 떨어졌습니다.")
-    )
+    lines = []
+    best = item.get("best_san")
+    if best:
+        lines.append(f"[엔진] 저장된 분석의 추천 수: {best}. 분석 깊이에 따라 평가는 달라질 수 있습니다.")
+    captured = _captured_piece(item)
+    if captured:
+        lines.append(f"[규칙] 저장된 합법 응수 수순에서 상대가 {captured}을(를) 잡을 수 있습니다.")
+    suggestions = {
+        "allowed_mate": "상대의 체크와 메이트 위협을 먼저 확인해보세요.",
+        "missed_mate": "추천 변형에서 강제 체크와 메이트 연결을 확인해보세요.",
+        "back_rank": "킹의 탈출 칸과 마지막 랭크의 방어를 비교해보세요.",
+        "hanging": "기물을 움직이기 전 공격받는 기물과 방어 기물을 확인해보세요.",
+        "missed_capture": "잡을 수 있는 기물과 상대의 되잡기를 비교해보세요.",
+        "fork": "한 기물이 동시에 공격하는 두 목표가 있는지 확인해보세요.",
+        "pin": "기물 뒤의 킹이나 중요한 기물이 공격선에 있는지 확인해보세요.",
+        "opening": "추천 수와 내 수의 전개·중앙 통제 차이를 비교해보세요.",
+        "endgame": "남은 기물의 활동성과 킹의 위치를 비교해보세요.",
+        "positional": "추천 변형의 기물 배치와 내 변형을 비교해보세요.",
+    }
+    if best or captured:
+        suggestion = suggestions.get(theme, "추천 변형과 내 수 이후의 상대 응수를 비교해보세요.")
+        lines.append(f"[해석] {suggestion} 테마는 보드 특징에 따른 분류이며 원인을 확정한 것은 아닙니다.")
+    else:
+        lines.append("[해석] 구체적인 이유를 확인할 분석 근거가 부족합니다.")
+    return "\n".join(lines)
 
 
 def backfill() -> int:
