@@ -26,16 +26,16 @@ from core import db
 from ui import theme
 
 PAGES = [
-    ("홈", "home"),
-    ("내 실수", "mistakes"),
-    ("기보 트레이닝", "training"),
-    ("훈련 커리큘럼", "curriculum"),
-    ("기록/통계", "stats"),
+    ("오늘", "home"),
+    ("탐색", "explore"),
+    ("내 대국", "mistakes"),
+    ("성장", "stats"),
     ("설정", "settings"),
 ]
 
 ICON_KEYS = {
     "home": "home",
+    "explore": "training",
     "mistakes": "mistakes",
     "training": "training",
     "curriculum": "curriculum",
@@ -45,6 +45,7 @@ ICON_KEYS = {
 
 # 탭 클래스는 첫 방문 때 만들어서 시작 부하를 줄인다.
 def _tab_classes():
+    from ui.tabs.pages import TodayPage, GrowthPage, ExplorePage
     from ui.tabs.curriculum import CurriculumTab
     from ui.tabs.home import HomeTab
     from ui.tabs.mistakes import MistakesTab
@@ -56,8 +57,9 @@ def _tab_classes():
         "mistakes": MistakesTab,
         "training": TrainingTab,
         "curriculum": CurriculumTab,
-        "home": HomeTab,
-        "stats": StatsTab,
+        "home": TodayPage,
+        "stats": GrowthPage,
+        "explore": ExplorePage,
         "settings": SettingsTab,
     }
 
@@ -158,6 +160,10 @@ class MainWindow(QMainWindow):
     # -- pages (lazy) -------------------------------------------------------
 
     def _page(self, key: str) -> QWidget:
+        if key == "training":
+            return self._page("home").training
+        if key == "curriculum":
+            return self._page("stats").curriculum
         if key not in self._pages:
             page = _tab_classes()[key]()
             self._pages[key] = page
@@ -169,7 +175,11 @@ class MainWindow(QMainWindow):
     # -- behavior -----------------------------------------------------------
 
     def _navigate(self, key):
-        self.nav.setCurrentRow(next(i for i, (_, k) in enumerate(PAGES) if k == key))
+        destination = {"training": "home", "curriculum": "stats"}.get(key, key)
+        self.nav.setCurrentRow(next(i for i, (_, k) in enumerate(PAGES) if k == destination))
+        page = self._page(destination)
+        if hasattr(page, "tabs"):
+            page.tabs.setCurrentIndex(1 if key in ("training", "curriculum") else 0)
 
     def _goto_review(self) -> None:
         self._navigate("mistakes")
