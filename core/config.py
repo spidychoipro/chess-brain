@@ -70,6 +70,11 @@ DEFAULTS: Dict[str, Any] = {
         "screen_depth": 8,
         "screen_nodes": 15000,
         "screen_candidate_loss": 0.25,  # 이 이상 추정 손실이면 확정 분석
+        # 놓친 실수 감사 (#231): 비후보를 뒤에서 천천히 확정 분석해
+        # 늦게 찾은 실수 카드를 추가한다. 첫 결과를 막지 않도록 실행당
+        # 시간 예산을 두고 나머지는 다음 실행에 재개한다.
+        "audit_enabled": True,
+        "audit_seconds_per_run": 120,
     },
     "mistakes": {
         "loss_threshold": 0.80,  # pawn 단위 손실 임계값
