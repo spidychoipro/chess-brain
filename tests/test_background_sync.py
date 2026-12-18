@@ -11,7 +11,7 @@ from unittest.mock import patch
 os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
 
 import chess.pgn
-from core import chesscom, config as cfg_mod, db, jobs, parser, pipeline, utils
+from core import bot_sync, chesscom, config as cfg_mod, db, jobs, parser, pipeline, utils
 
 
 def pgn(link_id, moves='1. e4 e5 2. Nf3 Nc6'):
@@ -124,12 +124,14 @@ class BackgroundSyncTests(unittest.TestCase):
         self.assertEqual(db.chesscom_link_ids(),
                          {str(i) for i in range(1, 12)})
 
-    def test_full_catch_up_recent_first_then_reconcile_then_all(self):
+    def test_full_catch_up_human_reconcile_then_native_bot(self):
+        # #227: 외부 도구 없이 사람 아카이브 대조 + 앱 내장 봇 동기화.
         order = []
 
-        def fake_fetch(cfg, on_progress=None, full=False, is_cancelled=None):
-            order.append(('fetch', full))
-            return {'ran': True, 'ok': True, 'new': 0, 'error': ''}
+        def fake_bot(cfg, known, ingest, full=False, **kwargs):
+            order.append(('bot', full))
+            return {'ran': True, 'ok': True, 'complete': True, 'new_games': 1,
+                    'errors': 0, 'error': '', 'bot_cooldown': False}
 
         def fake_reconcile(cfg, known, ingest, on_progress=None, is_cancelled=None):
             order.append(('reconcile',))
@@ -137,11 +139,12 @@ class BackgroundSyncTests(unittest.TestCase):
                     'months_total': 24, 'new_games': 2, 'problems': 3,
                     'error': ''}
 
-        with patch.object(chesscom, 'fetch_recent', fake_fetch), \
+        with patch.object(bot_sync, 'sync_bot_games', fake_bot), \
              patch.object(chesscom, 'reconcile_archives', fake_reconcile):
             result = pipeline.auto_catch_up(self.cfg, fetch_all=True)
-        self.assertEqual(order, [('fetch', False), ('reconcile',), ('fetch', True)])
+        self.assertEqual(order, [('reconcile',), ('bot', True)])
         self.assertEqual(result['reconciled_missing'], 2)
+        self.assertEqual(result['bot_new_games'], 1)
         self.assertEqual(result['months_total'], 24)
 
     def test_partial_state_is_not_complete(self):

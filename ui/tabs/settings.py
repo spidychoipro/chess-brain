@@ -74,7 +74,7 @@ class SettingsTab(QWidget):
         self.chk_auto_fetch = QCheckBox("앱을 켤 때 chess.com에서 새 대국 받아오기")
         self.in_fetch_script = QLineEdit()
         self.in_fetch_script.setPlaceholderText(
-            "수집 도구 chess_pgn_sync.py 경로 (비우면 자동 탐색)"
+            "(레거시) 외부 수집 도구 경로 — 이제 앱 내장 동기화를 씁니다"
         )
         self.btn_fetch_now = QPushButton("지금 chess.com에서 받기")
         self.btn_fetch_now.setProperty("variant", "ghost")

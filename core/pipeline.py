@@ -772,17 +772,14 @@ def _auto_catch_up_impl(
     cfg: Dict[str, Any], on_progress: Progress = None, fetch_all: bool = False,
     is_cancelled=None,
 ) -> Dict[str, Any]:
-    """자동 따라잡기. 자동 동기화는 유지하되 앱 사용을 막지 않는다 (#211).
+    """자동 따라잡기 (#211/#227). 외부 도구/브라우저 없이 앱이 직접 받는다.
 
-    전체 확인이 필요하면 단계로 나눈다:
-    1) 최근 7일 먼저 받아 로컬에 반영 (앱은 이미 쓸 수 있는 상태)
-    2) chess.com 월별 아카이브를 최근->오래된 순으로 ID 대조해 초기
-       대국 누락까지 백필 (월 단위 체크포인트, 재개 가능)
-    3) 외부 도구 --all 로 봇 등 나머지 과거 전부 확인 후 로컬 재스캔
-    각 단계는 백그라운드 워커에서 돌고, 분석과는 잠금을 공유하지 않는다.
-    취소하면 부분 진행이 기록돼 다음 실행에서 이어진다.
+    사람 대국은 공개 아카이브 ID 대조로, 봇 대국은 아카이브 RPC 목록 +
+    새 대국만 callback TCN 디코딩으로 가져온다. 봇 조회가 403/429/525로
+    막히면 쿨다운으로 넘기고 사람 대국은 계속 반영한다(#223). 로컬 PGN
+    폴더는 선택 사항이라, 새 설치에서도 username+자동 동기화만으로 동작한다.
     """
-    from core import chesscom as chesscom_mod
+    from core import bot_sync, chesscom as chesscom_mod
 
     db.init_db()
     root = (cfg_mod.get(cfg, "local.pgn_folder", "") or "").strip()
@@ -791,24 +788,16 @@ def _auto_catch_up_impl(
         "errors": 0, "pulled": False, "mounted": False, "warnings": [],
         "fetched": 0, "fetch_ok": True, "skipped_variant": 0, "purged_variant": 0,
         "skipped_files": 0, "reconciled_missing": 0, "months_done": 0,
-        "months_total": 0, "full": bool(fetch_all),
+        "months_total": 0, "full": bool(fetch_all), "bot_new_games": 0,
+        "bot_cooldown": False,
     }
     _check_cancelled(is_cancelled)
-    if not root:
-        result["warnings"].append("로컬 PGN 폴더가 지정되지 않아 자동 가져오기를 건너뛰었어요.")
+    auto = bool(cfg_mod.get(cfg, "chesscom.auto_fetch", False)
+                and (cfg_mod.get(cfg, "chesscom.username", "") or "").strip())
+    if not root and not auto:
+        result["warnings"].append(
+            "로컬 PGN 폴더도 chess.com 자동 동기화도 설정되지 않아 건너뛰었어요.")
         return result
-
-    def _fetch(full):
-        _t0 = time.monotonic()
-        fetch = chesscom_mod.fetch_recent(
-            cfg, on_progress, full=full, is_cancelled=is_cancelled)
-        _note(on_progress, f"chess.com 확인 {time.monotonic()-_t0:.1f}초")
-        _check_cancelled(is_cancelled)
-        result["fetched"] += int(fetch.get("new", 0) or 0)
-        result["fetch_ok"] = bool(fetch.get("ok")) and result["fetch_ok"]
-        if fetch.get("error"):
-            result["warnings"].append(fetch["error"])
-        return fetch
 
     def _reconcile():
         def _ingest_month(pgn_text, month_url):
@@ -817,16 +806,12 @@ def _auto_catch_up_impl(
                 file_id="chesscom-archive:" + month_url,
                 on_progress=on_progress, is_cancelled=is_cancelled,
                 purge_variants=False,
-                # 봇 대국은 아카이브 API에 없다는 전제(#211/#223)의 근거 기록.
                 opponent_type="human",
                 classification_source="chesscom-archive-api",
                 classification_confidence=0.95)
-        try:
-            rec = chesscom_mod.reconcile_archives(
-                cfg, db.chesscom_link_ids(), _ingest_month,
-                on_progress=on_progress, is_cancelled=is_cancelled)
-        except InterruptedError:
-            raise
+        rec = chesscom_mod.reconcile_archives(
+            cfg, db.chesscom_link_ids(), _ingest_month,
+            on_progress=on_progress, is_cancelled=is_cancelled)
         result["reconciled_missing"] = int(rec.get("missing") or 0)
         result["months_done"] = int(rec.get("months_done") or 0)
         result["months_total"] = int(rec.get("months_total") or 0)
@@ -836,32 +821,59 @@ def _auto_catch_up_impl(
             result["warnings"].append(rec["error"])
         return rec
 
-    if not fetch_all:
-        fetch = _fetch(False)
+    def _bot(full):
+        until = chesscom_mod.bot_cooldown_until()
+        if until is not None:
+            result["bot_cooldown"] = True
+            _note(on_progress,
+                  f"봇 대국 조회 보류 중 ({until:%H:%M} 이후 재시도) · 사람 대국만 확인합니다")
+            return {"ok": False, "bot_cooldown": True, "complete": False}
+        def _ingest_bot(pgn_text, game_id):
+            return ingest_pgn_text(
+                pgn_text, "bot", cfg,
+                file_id="chesscom-computer:" + game_id,
+                on_progress=on_progress, is_cancelled=is_cancelled,
+                purge_variants=False,
+                # 가져오는 시점 근거 박제 (#225): 특별 봇이 사라져도 유지.
+                opponent_type="bot",
+                classification_source="chesscom-bot-archive-rpc+callback",
+                classification_confidence=0.99)
+        _t0 = time.monotonic()
+        bot = bot_sync.sync_bot_games(
+            cfg, db.chesscom_link_ids(), _ingest_bot, full=full,
+            on_progress=lambda m: _note(on_progress, m),
+            is_cancelled=is_cancelled,
+            load_state=lambda: chesscom_mod.load_sync_state().get("bot_sync") or {},
+            update_state=chesscom_mod.update_sync_state)
+        _note(on_progress, f"봇 대국 확인 {time.monotonic()-_t0:.1f}초")
+        result["bot_new_games"] += int(bot.get("new_games") or 0)
+        result["new_games"] += int(bot.get("new_games") or 0)
+        result["fetched"] += int(bot.get("new_games") or 0)
+        result["errors"] += int(bot.get("errors") or 0)
+        result["bot_cooldown"] = bool(bot.get("bot_cooldown"))
+        if bot.get("bot_cooldown"):
+            chesscom_mod._record_bot_cooldown(bot.get("error") or "봇 조회 차단")
+        elif bot.get("complete"):
+            chesscom_mod.update_sync_state("bot", status="ok", error="", until="")
+        if bot.get("error"):
+            result["warnings"].append(bot["error"])
+        return bot
+
+    if auto:
+        # 사람 먼저(빠름), 봇은 막혀 있어도 사람 반영을 붙잡지 않는다.
+        rec = _reconcile()
+        bot = _bot(fetch_all)
+    else:
+        rec, bot = {}, {}
+    if root:
         _drive_and_local(cfg, result, on_progress, is_cancelled)
-        if fetch.get("bot_cooldown"):
-            # 봇 조회 보류 중에도 사람 대국은 아카이브로 반영한다 (#223).
-            _reconcile()
-        return result
-
-    # 1) 최근 먼저: 오래된 전체 확인을 기다리지 않고 새 대국부터 반영.
-    _note(on_progress, {"done": 0, "total": 0, "phase": "recent",
-                        "message": "최근 대국 먼저 확인 중… (앱은 그대로 쓸 수 있어요)"})
-    _fetch(False)
-    if not _drive_and_local(cfg, result, on_progress, is_cancelled):
-        return result
-    _note(on_progress, {"done": 0, "total": 0, "phase": "recent", "refresh": True,
-                        "message": "최근 대국 반영 완료 · 과거 대국 대조를 백그라운드에서 계속합니다"})
-
-    # 2) 아카이브 월별 ID 대조: 초기 누락(#5·#8 같은 구멍) 백필.
-    _reconcile()
-
-    # 3) 봇 등 아카이브 API에 없는 과거는 외부 도구 --all 로 마저 확인.
-    _check_cancelled(is_cancelled)
-    fetch = _fetch(True)
-    # 봇 쿨다운으로 도구가 안 돌았으면 같은 폴더를 또 스캔하지 않는다 (#223).
-    if fetch.get("ran") or fetch.get("new"):
-        _drive_and_local(cfg, result, on_progress, is_cancelled)
+    if fetch_all and auto:
+        if rec.get("ok") and bot.get("complete") and not bot.get("errors"):
+            chesscom_mod.mark_full_fetch()
+        else:
+            chesscom_mod.update_sync_state(
+                "full", status="partial",
+                error="봇/사람 전체 확인이 끝나지 않아 다음에 이어서 합니다")
     return result
 
 
