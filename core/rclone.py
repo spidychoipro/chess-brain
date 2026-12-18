@@ -19,7 +19,7 @@ import time
 from queue import Empty, Queue
 from typing import Any, Dict, List, Optional
 
-from core import config as cfg_mod
+from core import config as cfg_mod, jobs
 from core.utils import data_dir
 
 # rclone.exe 를 흔히 두는 위치들 (PATH 에 없을 때 보조)
@@ -94,7 +94,7 @@ def run_copy(exe: str, remote: str, dest: str, config: str = "", on_line=None,
         text=True,
         encoding="utf-8",
         errors="replace",
-        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+        creationflags=jobs.creation_flags(), start_new_session=(os.name!="nt"),
     )
     queue: Queue = Queue()
 
@@ -109,13 +109,7 @@ def run_copy(exe: str, remote: str, dest: str, config: str = "", on_line=None,
     threading.Thread(target=_read, daemon=True).start()
     while True:
         if is_cancelled and is_cancelled():
-            if proc.poll() is None:
-                proc.terminate()
-                try:
-                    proc.wait(timeout=3)
-                except Exception:
-                    proc.kill()
-                    proc.wait()
+            jobs.terminate_tree(proc)
             raise InterruptedError("작업이 중단되었습니다.")
         try:
             text = queue.get(timeout=0.3)
@@ -212,7 +206,7 @@ def start_mount(exe: str, remote: str, mountpoint: str, config: str = "") -> sub
         stdout=log,
         stderr=subprocess.STDOUT,
         stdin=subprocess.DEVNULL,
-        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+        creationflags=jobs.creation_flags(), start_new_session=(os.name!="nt"),
     )
     return _MOUNT_PROC
 
@@ -249,13 +243,5 @@ def stop_mount(timeout: float = 5.0) -> bool:
     _MOUNT_PROC = None
     if proc is None:
         return False
-    if proc.poll() is None:
-        proc.terminate()
-        try:
-            proc.wait(timeout=timeout)
-        except Exception:
-            try:
-                proc.kill()
-            except Exception:
-                pass
+    jobs.terminate_tree(proc, timeout=timeout)
     return True

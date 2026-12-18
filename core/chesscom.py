@@ -24,7 +24,7 @@ from queue import Empty, Queue
 from typing import Any, Dict, Optional
 
 from core import config as cfg_mod
-from core import utils
+from core import jobs, utils
 
 _SAVED = re.compile(r"새로\s*저장\s*(\d+)\s*개")
 _EXE = re.compile(r'"([^"]+\.exe)"', re.IGNORECASE)
@@ -113,7 +113,7 @@ def fetch_recent(
         "ran": False, "ok": False, "new": 0, "error": "", "full": bool(full),
         "cancelled": False
     }
-    if not cfg_mod.get(cfg, "chesscom.auto_fetch", True):
+    if not cfg_mod.get(cfg, "chesscom.auto_fetch", False):
         return result
 
     script = script_path(cfg)
@@ -159,7 +159,7 @@ def fetch_recent(
             errors="replace",
             bufsize=1,
             # GUI 앱에서 자식 콘솔 창이 튀어나오지 않게 한다 (rclone 쪽도 동일).
-            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+            creationflags=jobs.creation_flags(), start_new_session=(os.name!="nt"),
         )
         queue: Queue = Queue()
 
@@ -235,20 +235,14 @@ def fetch_recent(
                 on_progress(done)
     except InterruptedError:
         if proc is not None and proc.poll() is None:
-            proc.terminate()
-            try:
-                proc.wait(timeout=3)
-            except Exception:
-                proc.kill()
-                proc.wait()
+            jobs.terminate_tree(proc)
         result["cancelled"] = True
         result["error"] = "chess.com 수집이 취소됐어요."
         _append_log("[취소] chess.com 수집 취소")
         raise
     except subprocess.TimeoutExpired:
         if proc is not None:
-            proc.kill()
-            proc.wait()
+            jobs.terminate_tree(proc)
         result["error"] = (
             f"chess.com 수집이 {timeout}초 안에 안 끝났어요. 다음 번에 다시 시도합니다."
         )

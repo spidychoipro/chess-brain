@@ -23,7 +23,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from core import db
+from core import config as cfg_mod, db
 from ui import theme
 
 PAGES = [
@@ -74,6 +74,8 @@ class MainWindow(QMainWindow):
         self._pages = {}
 
         db.init_db()
+        cfg_mod.load_config()
+        self._config_warning=cfg_mod.LAST_LOAD_WARNING
 
         root = QWidget()
         root.setObjectName("Root")
@@ -133,6 +135,8 @@ class MainWindow(QMainWindow):
         self.stack = QStackedWidget()
 
         right_layout.addWidget(header)
+        if self._config_warning:
+            warn=theme.label("⚠ "+self._config_warning,role="small"); warn.setWordWrap(True); right_layout.addWidget(warn)
         right_layout.addWidget(self.stack, 1)
 
         root_layout.addWidget(self.nav)

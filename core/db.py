@@ -260,7 +260,12 @@ def connect() -> sqlite3.Connection:
     return conn
 
 
-def init_db() -> None:
+_INIT_DONE=False
+LAST_INIT_MS=None
+def init_db(force=False) -> None:
+    global _INIT_DONE, LAST_INIT_MS
+    if _INIT_DONE and not force: return
+    import time as _time; _t0=_time.monotonic()
     from core import backup as backup_mod
 
     backup_mod.rotate()  # 스키마를 건드리기 전에 현재 상태부터 보관한다.
@@ -277,6 +282,7 @@ def init_db() -> None:
     curriculum.backfill()
     from core import opportunities
     opportunities.backfill_decision_labels()
+    _INIT_DONE=True; LAST_INIT_MS=round((_time.monotonic()-_t0)*1000,1)
 
 
 def _migrate(conn: sqlite3.Connection) -> None:

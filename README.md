@@ -97,4 +97,4 @@ UI 테스트(PySide6)는 로컬 환경에 Qt가 없으면 일부 테스트가 �
 
 ## 라이선스/엔진
 
-Stockfish는 GPLv3 계열로 배포되며, 관련 고지와 소스 안내는 저장소 및 배포물 내 파일을 따릅니다.
+Stockfish는 GPLv3 계열로 배포되며, 관련 고지와 소스 안내는 `THIRD_PARTY_NOTICES.md`와 배포물 내 `engines/stockfish/Copying.txt`를 따릅니다.

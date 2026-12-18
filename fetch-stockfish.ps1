@@ -7,14 +7,15 @@ Push-Location (Split-Path -Parent $MyInvocation.MyCommand.Path)
 
 $dest = "engines\stockfish"
 $exe = Join-Path $dest "stockfish-windows-x86-64-universal.exe"
-if (Test-Path $exe) {
-    Write-Host "이미 있음: $exe"
+$pinnedTag = "sf_19"
+$pinnedSha256 = "3c8bf1f9ea66a09350a40df4f632288285ac206d99f33ab5842c408fc30b48a7"
+$marker = Join-Path $dest ".verified-$pinnedTag-$pinnedSha256"
+if ((Test-Path $exe) -and (Test-Path $marker) -and (Test-Path (Join-Path $dest "Copying.txt"))) {
+    Write-Host "검증된 Stockfish 있음: $exe ($pinnedTag)"
     Pop-Location
     exit 0
 }
-
-$pinnedTag = "sf_19"
-$pinnedSha256 = "3c8bf1f9ea66a09350a40df4f632288285ac206d99f33ab5842c408fc30b48a7"
+if (Test-Path $exe) { Write-Host "기존 Stockfish 검증 기록 없음 — 고정 버전으로 다시 받습니다." }
 $api = "https://api.github.com/repos/official-stockfish/Stockfish/releases/tags/$pinnedTag"
 $release = Invoke-RestMethod -Uri $api -Headers @{ "User-Agent" = "chess-brain" }
 $asset = $release.assets | Where-Object { $_.name -eq "stockfish-windows-x86-64-universal.zip" } | Select-Object -First 1
@@ -35,6 +36,7 @@ Copy-Item (Join-Path $unpack "stockfish\*") $dest -Recurse -Force
 Remove-Item $tmp -Force -ErrorAction SilentlyContinue
 Remove-Item $unpack -Recurse -Force -ErrorAction SilentlyContinue
 
+New-Item -ItemType File -Force -Path $marker | Out-Null
 Write-Host "완료: $exe"
 Write-Host "라이선스: engines\stockfish\Copying.txt (GPLv3), 소스는 같은 폴더 src\ 포함"
 Pop-Location
