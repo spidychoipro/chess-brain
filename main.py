@@ -78,6 +78,31 @@ def _drive_ready() -> bool:
 
 
 def _selftest() -> int:
+    """Offscreen launch check, isolated from the user's real data (#221).
+
+    Runs against a throwaway empty home (temp DB/config) so a huge
+    imported database cannot make the build check crawl, and the check
+    never touches real data. CHESS_BRAIN_HOME must be set before any
+    core/ui import resolves data/config paths.
+    """
+    import os
+    import shutil
+    import tempfile
+
+    home = tempfile.mkdtemp(prefix="chess-brain-selftest-")
+    prev = os.environ.get("CHESS_BRAIN_HOME")
+    os.environ["CHESS_BRAIN_HOME"] = home
+    try:
+        return _run_selftest()
+    finally:
+        if prev is None:
+            os.environ.pop("CHESS_BRAIN_HOME", None)
+        else:
+            os.environ["CHESS_BRAIN_HOME"] = prev
+        shutil.rmtree(home, ignore_errors=True)
+
+
+def _run_selftest() -> int:
     """Offscreen launch check for packaged builds.
 
     Requires a working Qt platform plugin; the marker file proves the

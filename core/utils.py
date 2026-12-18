@@ -1,6 +1,7 @@
 """Shared paths and tiny helpers."""
 from __future__ import annotations
 
+import os
 import sys
 import time
 from pathlib import Path
@@ -12,7 +13,14 @@ def project_root() -> Path:
     Source run: the repo root. Frozen (PyInstaller) run: next to the exe,
     so data/config stay persistent instead of evaporating from the temp
     extraction dir.
+
+    CHESS_BRAIN_HOME overrides both. The build selftest uses it to run
+    against a throwaway empty home instead of the user's real (possibly
+    huge) database and config (#221).
     """
+    override = os.environ.get("CHESS_BRAIN_HOME", "").strip()
+    if override:
+        return Path(override).expanduser()
     if getattr(sys, "frozen", False):
         return Path(sys.executable).resolve().parent
     return Path(__file__).resolve().parent.parent

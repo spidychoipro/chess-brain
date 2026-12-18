@@ -110,18 +110,31 @@ if ($saved.Count -gt 0) {
 
 Write-Host "== PyInstaller 확인 완료 =="
 
+# 복원은 조용히 실패하면 안 된다 (#221). 잠금이 풀릴 때까지 몇 번 재시도하고,
+# 그래도 안 되면 $false 를 돌려 호출 쪽이 오류/경고로 드러낸다.
 $restore = {
     foreach ($sub in @("config", "data")) {
         $bk = Join-Path $keep $sub
-        if (Test-Path $bk) {
-            $dst = Join-Path $out $sub
-            New-Item -ItemType Directory -Force -Path $dst | Out-Null
-            Copy-Item (Join-Path $bk "*") $dst -Recurse -Force -ErrorAction SilentlyContinue
+        if (-not (Test-Path $bk)) { continue }
+        $dst = Join-Path $out $sub
+        $done = $false
+        foreach ($attempt in 1..5) {
+            try {
+                New-Item -ItemType Directory -Force -Path $dst -ErrorAction Stop | Out-Null
+                Copy-Item (Join-Path $bk "*") $dst -Recurse -Force -ErrorAction Stop
+                $done = $true
+                break
+            } catch {
+                if ($attempt -lt 5) { Start-Sleep -Milliseconds 500 }
+            }
         }
+        if (-not $done) { return $false }
     }
+    return $true
 }
 
 $verified = $false
+$selftestProc = $null
 try {
     Write-Host "== 빌드 =="
     # 주의: unittest 는 절대 제외하지 말 것.
@@ -147,7 +160,9 @@ try {
 
     # -- 빌드 후: 백업한 설정/DB 복원 (셀프테스트보다 먼저) -------------------
     Copy-Item "THIRD_PARTY_NOTICES.md" (Join-Path $out "THIRD_PARTY_NOTICES.md") -Force
-    & $restore
+    if (-not (& $restore)) {
+        throw "설정/DB 복원 실패 — 백업이 여기 있습니다: $keep"
+    }
     foreach ($sub in $saved) {
         if (-not (Test-Path (Join-Path $out $sub))) {
             throw "복원 확인 실패: $sub"
@@ -164,12 +179,16 @@ try {
         Write-Host "== 셀프테스트 실행 =="
         $marker = Join-Path $env:TEMP "chess_brain_selftest_ok"
         Remove-Item $marker -ErrorAction SilentlyContinue
-        $proc = Start-Process -FilePath $exe `
-            -ArgumentList "--selftest" -Wait -PassThru
-        $deadline = (Get-Date).AddSeconds(30)
-        while (-not (Test-Path $marker) -and (Get-Date) -lt $deadline) {
-            Start-Sleep -Milliseconds 500
+        # 셀프테스트는 임시 DB/설정으로 격리돼 있어(#221) 보통 몇 초면 끝난다.
+        # 무한정 기다리지 않고 60초에서 끊는다.
+        $selftestProc = Start-Process -FilePath $exe `
+            -ArgumentList "--selftest" -PassThru
+        if (-not $selftestProc.WaitForExit(60000)) {
+            Stop-Process -Id $selftestProc.Id -Force -ErrorAction SilentlyContinue
+            throw "셀프테스트 시간 초과 (60초) — 임시 데이터 기준이라 정상이면 몇 초 안에 끝나야 합니다"
         }
+        $selftestProc.Refresh()
+        $proc = $selftestProc
         $content = ""
         if (Test-Path $marker) {
             $content = (Get-Content $marker -Raw -ErrorAction SilentlyContinue)
@@ -190,10 +209,21 @@ finally {
     # 빌드 실패든 셀프테스트 실패든 상관없이 마지막에 한 번 더 되돌린다.
     # 백업 폴더는 지우지 않는다. 사고 나면 여기서 꺼내 쓰면 된다.
     if (-not $verified) {
-        Copy-Item "THIRD_PARTY_NOTICES.md" (Join-Path $out "THIRD_PARTY_NOTICES.md") -Force
-    & $restore
-        if ($saved.Count -gt 0) {
-            Write-Host "== 실패 — 백업에서 복구함: $keep =="
+        # 빌드 중단(Ctrl+C)/실패 시에도 여기로 온다. 셀프테스트가 살아 있으면
+        # 먼저 정리해야 복원 복사가 파일 잠금에 막히지 않는다 (#221).
+        if ($selftestProc -and -not $selftestProc.HasExited) {
+            Stop-Process -Id $selftestProc.Id -Force -ErrorAction SilentlyContinue
+            $selftestProc.WaitForExit(5000) | Out-Null
+        }
+        if (Test-Path $out) {
+            Copy-Item "THIRD_PARTY_NOTICES.md" (Join-Path $out "THIRD_PARTY_NOTICES.md") -Force -ErrorAction SilentlyContinue
+        }
+        if (& $restore) {
+            if ($saved.Count -gt 0) {
+                Write-Host "== 실패 — 백업에서 복구함: $keep =="
+            }
+        } elseif ($saved.Count -gt 0) {
+            Write-Warning "설정/DB 복원 실패! 백업 폴더에서 직접 복사하세요: $keep"
         }
     }
     # 최근 5개 빌드 백업만 남긴다.
