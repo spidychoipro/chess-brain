@@ -258,9 +258,15 @@ def db_path() -> Path:
 
 
 def connect() -> sqlite3.Connection:
-    conn = sqlite3.connect(db_path(), timeout=10.0)
+    # 백그라운드 동기화와 분석이 동시에 돌 수 있게 WAL + busy timeout (#211).
+    conn = sqlite3.connect(db_path(), timeout=30.0)
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA foreign_keys = ON")
+    conn.execute("PRAGMA busy_timeout = 30000")
+    try:
+        conn.execute("PRAGMA journal_mode = WAL")
+    except sqlite3.Error:
+        pass
     return conn
 
 
@@ -947,6 +953,34 @@ def canonical_game_ids() -> set:
             "AND headers_json != ''")}
     finally:
         conn.close()
+
+
+def chesscom_link_ids() -> set:
+    """DB에 있는 chess.com 숫자 게임 ID 집합 (아카이브 대조용, #211).
+
+    headers_json의 Link/Site에서 /game/(live|daily)/<id> 를 뽑는다.
+    초기 대국 누락처럼 날짜순으로는 안 보이는 구멍을 ID로 찾기 위함이다.
+    """
+    import re as _re
+    ids = set()
+    conn = connect()
+    try:
+        rows = conn.execute(
+            "SELECT headers_json FROM games WHERE headers_json != ''").fetchall()
+    finally:
+        conn.close()
+    for row in rows:
+        try:
+            headers = json.loads(row["headers_json"] or "{}")
+        except Exception:
+            continue
+        for key in ("Link", "Site"):
+            m = _re.search(r"chess\.com/game/(?:live|daily)/(\d+)",
+                           str(headers.get(key, "") or ""))
+            if m:
+                ids.add(m.group(1))
+                break
+    return ids
 
 
 def excluded_game_ids() -> set:

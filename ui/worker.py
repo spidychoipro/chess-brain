@@ -13,6 +13,7 @@ class PipelineWorker(QThread):
     done = Signal(dict)
     failed = Signal(str)
     ended = Signal(str)  # done / cancelled / failed — 상태 라벨 정리용
+    refreshed = Signal()  # 단계 완료로 화면을 다시 읽어도 될 때 (#211)
 
     def __init__(self, fn: Callable[..., Dict[str, Any]], **kwargs: Any):
         super().__init__()
@@ -26,6 +27,8 @@ class PipelineWorker(QThread):
                 total = int(value.get("total", 0) or 0)
                 text = str(value.get("message", "") or "")
                 self.progressed.emit(done, total, text)
+                if value.get("refresh"):
+                    self.refreshed.emit()
             else:
                 text = str(value)
             self.message.emit(text)
