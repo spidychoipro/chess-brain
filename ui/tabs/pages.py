@@ -1,6 +1,8 @@
 """Group existing learning screens under the five product destinations."""
 from PySide6.QtCore import Signal
-from PySide6.QtWidgets import QFrame, QScrollArea, QTabWidget, QVBoxLayout, QWidget
+from PySide6.QtWidgets import QFrame, QPushButton, QScrollArea, QTabWidget, QVBoxLayout, QWidget
+
+from core import curriculum, db
 
 from ui import theme
 from ui.tabs.home import HomeTab
@@ -42,6 +44,9 @@ class TodayPage(QWidget):
 
 
 class GrowthPage(QWidget):
+    openImport = Signal()
+    openGames = Signal()
+
     def __init__(self, parent=None):
         super().__init__(parent)
         self.stats = StatsTab()
@@ -51,19 +56,63 @@ class GrowthPage(QWidget):
         self.tabs.addTab(self.curriculum, "패턴과 훈련")
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
+        self.empty_card = theme.card()
+        empty = QVBoxLayout(self.empty_card)
+        self.lbl_empty = theme.label("", role="muted")
+        self.lbl_empty.setWordWrap(True)
+        self.btn_prepare = QPushButton()
+        self.btn_prepare.setProperty("variant", "ghost")
+        self.btn_prepare.clicked.connect(self._prepare)
+        empty.addWidget(self.lbl_empty)
+        empty.addWidget(self.btn_prepare)
+        layout.addWidget(self.empty_card)
         layout.addWidget(self.tabs)
+        self.refresh()
 
     def refresh(self):
         self.stats.refresh()
         self.curriculum.refresh()
+        result = curriculum.opportunity_weakness_stats()
+        measured = sum(p.get("measured", 0) for p in result.get("patterns", []))
+        self.empty_card.setVisible(not measured)
+        self.lbl_empty.setText(
+            "대국 기록을 모으고 있어요. 가져온 대국을 분석하면 기회 대비 손실을 관찰할 수 있어요. "
+            "기록이 부족할 때는 실력의 향상이나 약점을 단정하지 않아요."
+        )
+        self.btn_prepare.setText("내 대국에서 분석 준비하기" if db.game_counts()["total"] else "대국 파일 가져오기")
+
+    def _prepare(self):
+        (self.openGames if db.game_counts()["total"] else self.openImport).emit()
 
 
 class ExplorePage(QWidget):
+    openImport = Signal()
+    openGames = Signal()
+
     def __init__(self, parent=None):
         super().__init__(parent)
         layout = QVBoxLayout(self)
         layout.addWidget(theme.label("탐색", role="h1"))
-        label = theme.label("내 대국에서 실수를 선택한 뒤 ‘다른 수 둬보기’를 누르면 탐색할 수 있어요.", role="muted")
-        label.setWordWrap(True)
-        layout.addWidget(label)
+        self.lbl_purpose = theme.label("다른 수를 두면 어떻게 달라질지 직접 확인해보세요.", role="h2")
+        self.lbl_purpose.setWordWrap(True)
+        layout.addWidget(self.lbl_purpose)
+        self.lbl_empty = theme.label("", role="muted")
+        self.lbl_empty.setWordWrap(True)
+        layout.addWidget(self.lbl_empty)
+        self.btn_prepare = QPushButton()
+        self.btn_prepare.setProperty("variant", "ghost")
+        self.btn_prepare.clicked.connect(self._prepare)
+        layout.addWidget(self.btn_prepare)
         layout.addStretch(1)
+        self.refresh()
+
+    def refresh(self):
+        games = db.game_counts()["total"]
+        self.lbl_empty.setText(
+            "내 대국에서 국면을 선택하고 ‘다른 수 둬보기’를 눌러주세요. 다른 수를 두거나 되돌리고, 탐색 내용을 저장할 수 있어요."
+            if games else "먼저 PGN 대국 파일을 가져와주세요. 대국을 분석한 뒤 내 대국에서 국면을 골라 다른 수를 두어볼 수 있어요."
+        )
+        self.btn_prepare.setText("내 대국에서 국면 선택하기" if games else "대국 파일 가져오기")
+
+    def _prepare(self):
+        (self.openGames if db.game_counts()["total"] else self.openImport).emit()
