@@ -177,6 +177,29 @@ def game_id(game: chess.pgn.Game) -> str:
     return hashlib.sha256(content.encode("utf-8")).hexdigest()[:24]
 
 
+def game_id_from_headers(headers) -> Optional[str]:
+    """헤더만으로 game_id를 확정할 수 있으면 돌려준다 (#209 빠른 건너뛰기).
+
+    Chess.com Link가 있으면 game_id가 헤더만으로 정해진다. 없으면 본문
+    내용까지 봐야 하므로 None을 돌려 전체 파싱으로 넘긴다. 전체 파싱 시
+    채워지는 기본 헤더(Date/Round/Result 등)를 똑같이 적용해야 같은 ID가 된다.
+    """
+    h = dict(headers)
+    link = h.get("Link", "") or ""
+    site = h.get("Site", "") or ""
+    if not link and "/game/" not in site.lower():
+        return None
+    key = "|".join([
+        link or site,
+        h.get("Date", "????.??.??"),
+        h.get("Round", "?"),
+        h.get("White", "?"),
+        h.get("Black", "?"),
+        h.get("Result", "*"),
+    ])
+    return hashlib.sha1(key.encode("utf-8")).hexdigest()[:16]
+
+
 def user_color(
     game: chess.pgn.Game,
     username: str = "",

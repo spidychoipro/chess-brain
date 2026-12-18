@@ -139,6 +139,17 @@ def purge_existing_variant_games(on_progress: Progress = None) -> int:
     return purged
 
 
+def _headers_match_user(headers, username: str) -> bool:
+    """빠른 건너뛰기에서도 아이디 검증을 유지한다 (#209)."""
+    if not username:
+        return True
+    name = username.strip().lower()
+    return name in {
+        (headers.get("White") or "").strip().lower(),
+        (headers.get("Black") or "").strip().lower(),
+    }
+
+
 def ingest_pgn_text(
     pgn_text: str,
     source: str,
@@ -148,6 +159,8 @@ def ingest_pgn_text(
     on_progress: Progress = None,
     is_cancelled=None,
     purge_variants: bool = True,
+    known_canonical=None,
+    known_excluded=None,
 ) -> Dict[str, int]:
     """Parse one PGN blob and store its user lines as line problems.
 
@@ -156,6 +169,17 @@ def ingest_pgn_text(
     """
     db.init_db()
     username, fallback = _user_settings(cfg)
+    # 게임마다 SQLite 연결을 새로 열지 않도록 ID 집합을 한 번만 읽는다 (#209).
+    if known_canonical is None:
+        try:
+            known_canonical = db.canonical_game_ids()
+        except Exception:
+            known_canonical = set()
+    if known_excluded is None:
+        try:
+            known_excluded = db.excluded_game_ids()
+        except Exception:
+            known_excluded = set()
     stats = {"games": 0, "new_games": 0, "lines": 0, "problems": 0,
              "skipped": 0, "skipped_variant": 0, "purged_variant": 0, "errors": 0}
     if purge_variants:
@@ -166,6 +190,27 @@ def ingest_pgn_text(
     stream = io.StringIO(pgn_text)
     while True:
         _check_cancelled(is_cancelled)
+        # 빠른 건너뛰기 (#209): 헤더만 먼저 읽어, Chess.com Link로 ID가
+        # 확정되고 이미 처리 완료된 표준 대국이면 본문(SAN) 파싱 없이 넘긴다.
+        # 전체 확인에서 집계 PGN이 다시 쓰이면 대부분이 이 경우다.
+        pos = stream.tell()
+        try:
+            headers_only = chess.pgn.read_game(stream, Visitor=chess.pgn.HeadersBuilder)
+        except Exception:
+            headers_only = None
+            stream.seek(pos)
+        if headers_only is not None:
+            fast_gid = parser.game_id_from_headers(headers_only)
+            if (
+                fast_gid
+                and fast_gid in known_canonical
+                and fast_gid not in known_excluded
+                and parser.is_standard_headers(headers_only)
+                and _headers_match_user(headers_only, username)
+            ):
+                stats["games"] += 1
+                continue
+            stream.seek(pos)
         try:
             game = chess.pgn.read_game(stream)
         except Exception as exc:
@@ -177,17 +222,20 @@ def ingest_pgn_text(
         # 게임 ID는 게임당 한 번만 계산해 재사용한다 (#203).
         gid = parser.game_id(game)
         legacy = parser.legacy_game_id(game)
-        excluded = False
-        try:
-            excluded = db.is_excluded_game(gid) or (
-                legacy != gid and db.is_excluded_game(legacy)
-            )
-        except Exception:
-            excluded = False
+        excluded = gid in known_excluded or (
+            legacy != gid and legacy in known_excluded
+        )
         if excluded or not parser.is_standard_game(game):
             stats["games"] += 1
             stats["skipped_variant"] += 1
             _remember_excluded(game, parser.variant_name(game), gid, legacy)
+            # DB에 실제로 기록되는 Chess.com 게임만 제외 집합에 넣는다.
+            # Link 없는 게임은 legacy ID가 서로 겹칠 수 있다 (#209).
+            if _is_chesscom_game(game.headers):
+                known_excluded.add(gid)
+                known_excluded.add(legacy)
+            known_canonical.discard(gid)
+            known_canonical.discard(legacy)
             # 예전에 들어간 변종이면 파생 데이터까지 정리한다.
             try:
                 if db.delete_game_cascade(gid):
@@ -206,7 +254,7 @@ def ingest_pgn_text(
         try:
             # Validate ownership before marking a game processed.
             color = parser.user_color(game, username, fallback)
-            if db.game_is_canonical(gid):
+            if gid in known_canonical:
                 continue  # 이미 처리된 게임: 추출/DB 쓰기 전에 건너뜀 (#171)
             # 추출은 한 번만 하고 마이그레이션/결정/문제에 재사용한다 (#203).
             decision_lines = parser.extract_user_lines(
@@ -281,6 +329,7 @@ def ingest_pgn_text(
                 _note(on_progress, f"내 수가 없어 보류: {gid} (아이디/색 확인 필요)")
             else:
                 db.mark_game_processed(gid)
+                known_canonical.add(gid)
         except InterruptedError:
             raise
         except Exception as exc:
@@ -352,13 +401,29 @@ def sync_local_folder(
 
     _note(on_progress, f".pgn {len(pgn_files)}개 발견")
     total = dict(empty)
+    # 파일/게임마다 DB 연결을 열지 않도록 한 번만 읽는다 (#209).
+    try:
+        signatures = db.import_file_signatures()
+    except Exception:
+        signatures = {}
+    try:
+        known_canonical = db.canonical_game_ids()
+    except Exception:
+        known_canonical = set()
+    try:
+        known_excluded = db.excluded_game_ids()
+    except Exception:
+        known_excluded = set()
+    pending_marks: Dict[str, str] = {}
     # 변종 정리는 동기화당 한 번만, 그것도 바뀐 파일이 있을 때만 한다 (#203).
     purged_once = False
     started = time.monotonic()
     username, fallback = _user_settings(cfg)
     for i, path in enumerate(pgn_files, 1):
         _check_cancelled(is_cancelled)
-        _count(on_progress, i, len(pgn_files), f"PGN 읽는 중 {i}/{len(pgn_files)}")
+        # 파일마다 UI 콜백을 보내면 전체 확인에서 그 자체가 병목이 된다 (#209).
+        if i == 1 or i == len(pgn_files) or i % 25 == 0:
+            _count(on_progress, i, len(pgn_files), f"PGN 읽는 중 {i}/{len(pgn_files)}")
         rel = os.path.relpath(path, root)
         parts = rel.split(os.sep)
         src = (
@@ -370,7 +435,7 @@ def sync_local_folder(
         try:
             st = os.stat(path)
             signature = f"{st.st_mtime_ns}:{st.st_size}:{src}:{username}:{fallback}"
-            if db.import_file_unchanged(file_id, signature):
+            if signatures.get(file_id) == signature:
                 total["skipped_files"] += 1
                 continue
             with open(path, "r", encoding="utf-8", errors="replace") as f:
@@ -383,10 +448,15 @@ def sync_local_folder(
                 modified_time=str(int(st.st_mtime)),
                 on_progress=on_progress, is_cancelled=is_cancelled,
                 purge_variants=False,
+                known_canonical=known_canonical,
+                known_excluded=known_excluded,
             )
             # 오류가 있으면 다음에 다시 시도할 수 있게 지문을 남기지 않는다.
+            # 지문 기록은 끝에 한 번에 커밋한다. 중간에 취소돼도 지문이
+            # 안 남아 다음에 다시 읽으므로 안전하다 (#209).
             if not stats.get("errors"):
-                db.mark_import_file(file_id, signature)
+                pending_marks[file_id] = signature
+                signatures[file_id] = signature
         except InterruptedError:
             raise
         except Exception as exc:
@@ -396,6 +466,10 @@ def sync_local_folder(
         for k in total:
             total[k] += stats.get(k, 0)
         total["files"] += 1
+    try:
+        db.mark_import_files(pending_marks)
+    except Exception:
+        pass
     elapsed = time.monotonic() - started
     _note(on_progress, f"동기화 완료 ({elapsed:.1f}초, 변경 없는 파일 {total['skipped_files']}개 건너뜀): {total}")
     return total
