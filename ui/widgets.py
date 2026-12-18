@@ -6,7 +6,7 @@ from typing import Optional
 import chess
 from PySide6.QtCore import Qt, Signal
 from PySide6.QtWidgets import QComboBox, QDialog, QHBoxLayout, QLabel, QLineEdit, QMessageBox, QProgressBar, QPushButton, QScrollArea, QVBoxLayout, QWidget
-from core import db, sr as sr_mod
+from core import coach, db, sr as sr_mod
 from core import config as cfg_mod, engine as engine_mod
 from core.explore_compare import compare_moves
 from core.exploration import ExploreState, save_exploration_record, save_exploration_as_problem
@@ -248,6 +248,7 @@ class ReviewPanel(QWidget):
         self.wrong_due_seconds = wrong_due_seconds
         self.practice = practice
         self.done = self.correct_first_try = self.revealed = 0
+        self.session_results = []
         self.attempted = set()
         self._attempt_counts = {}
         self._exposed = set()
@@ -563,6 +564,7 @@ class ReviewPanel(QWidget):
         except Exception:
             pass
         item.update(vars(state))
+        self.session_results.append({"theme": item.get("theme") or "tactic", "grade": grade_name, "revealed": revealed})
 
     def _apply(self, item, grade, first_try=False):
         state = sr_mod.review_state(db.row_to_sr(item), grade, self.wrong_due_seconds)
@@ -572,7 +574,8 @@ class ReviewPanel(QWidget):
 
     def _finish(self):
         self.finished.emit({"total": self.total, "done": self.done,
-                            "correct_first_try": self.correct_first_try, "revealed": self.revealed})
+                            "correct_first_try": self.correct_first_try, "revealed": self.revealed,
+                            "feedback": coach.session_feedback(self.session_results)})
 
 
 class ReviewDialog(QDialog):
@@ -601,8 +604,11 @@ class ReviewDialog(QDialog):
         summary = theme.label(f"{stats['done']}문제 완료\n첫 시도 성공 {stats['correct_first_try']}개\n정답 확인 {stats['revealed']}개", role="h1")
         summary.setWordWrap(True)
         self.layout().addWidget(summary)
-        note = theme.label("연습 모드에서는 기존 복습 일정을 유지합니다." if self.panel.practice else
-                           "정답을 확인한 문제는 재학습 시간이 되면 다시 만납니다.", role="muted")
+        feedback = stats.get("feedback") or {}
+        checklist = "\n".join(f"□ {x}" for x in feedback.get("checklist", []))
+        note = theme.label((feedback.get("summary", "") + "\n다음 대국 체크리스트\n" + checklist + "\n" +
+            ("연습 모드에서는 기존 복습 일정을 유지합니다." if self.panel.practice else
+             "정답을 확인한 문제는 재학습 시간이 되면 다시 만납니다.")), role="muted")
         note.setWordWrap(True)
         self.layout().addWidget(note)
         close = QPushButton("학습 마치기")

@@ -71,8 +71,13 @@ class ChessBoard(QWidget):
         self._hide_pieces = False
         self._picks: List[int] = []
         self._glow: Optional[int] = None
+        self._last_move: Optional[Tuple[int,int]] = None
+        self._cursor: Optional[int] = None
         # 너무 크게 잡으면 작은 창/노트북에서 스크롤이 있어도 레이아웃이 밀린다.
         self.setMinimumSize(240, 240)
+        self.setFocusPolicy(Qt.StrongFocus)
+        self.setAccessibleName("체스 보드")
+        self.setAccessibleDescription("방향키로 칸을 이동하고 Enter 또는 Space로 기물을 선택하거나 이동합니다.")
 
     # -- api ---------------------------------------------------------------
 
@@ -85,9 +90,9 @@ class ChessBoard(QWidget):
         self._legal_targets = []
         self._hint = None
         self._wrong = None
-        self._glow = None
-        self._picks = []
-        self.update()
+        self._glow = None; self._last_move = None
+        self._cursor = self.board.king(self.board.turn); self._picks = []
+        self._sync_accessible(); self.update()
 
     def set_interactive(self, on: bool) -> None:
         self._interactive = on
@@ -99,6 +104,18 @@ class ChessBoard(QWidget):
     def is_interactive(self) -> bool:
         return self._interactive
 
+    def show_last_move(self, uci: str) -> None:
+        try: m = chess.Move.from_uci(uci)
+        except ValueError: return
+        self._last_move = (m.from_square, m.to_square); self._sync_accessible(); self.update()
+    def threat_squares(self):
+        return [sq for sq, piece in self.board.piece_map().items() if piece.color == self.board.turn
+                and piece.piece_type != chess.PAWN and self.board.is_attacked_by(not self.board.turn, sq)]
+    def _sync_accessible(self):
+        turn = "백" if self.board.turn == chess.WHITE else "흑"
+        state = " 체크 상태입니다." if self.board.is_check() else ""
+        last = f" 마지막 수는 {chess.square_name(self._last_move[0])}에서 {chess.square_name(self._last_move[1])}입니다." if self._last_move else ""
+        self.setAccessibleDescription(f"{turn} 차례입니다.{state}{last} 방향키로 칸을 이동하고 Enter 또는 Space로 선택합니다.")
     def show_hint(self, uci: str) -> None:
         try:
             m = chess.Move.from_uci(uci)
@@ -223,6 +240,20 @@ class ChessBoard(QWidget):
                 for sq in mark:
                     p.fillRect(self._sq_rect(sq), color)
 
+        if self._last_move:
+            pen=QPen(QColor(40,90,200)); pen.setWidthF(max(2.0,s*0.05)); p.setPen(pen); p.setBrush(Qt.NoBrush)
+            for sq in self._last_move: p.drawRect(self._sq_rect(sq).adjusted(2,2,-2,-2))
+        if self.board.is_check():
+            ksq=self.board.king(self.board.turn)
+            if ksq is not None:
+                pen=QPen(QColor(200,40,40)); pen.setWidthF(max(3.0,s*0.07)); p.setPen(pen); p.setBrush(Qt.NoBrush)
+                p.drawEllipse(self._sq_rect(ksq).adjusted(s*0.04,s*0.04,-s*0.04,-s*0.04))
+                p.setFont(QFont("Segoe UI",max(10,int(s*0.28)))); p.drawText(self._sq_rect(ksq),Qt.AlignRight|Qt.AlignTop,"!")
+        p.setPen(QPen(QColor(160,40,40))); p.setFont(QFont("Segoe UI",max(10,int(s*0.30))))
+        for sq in self.threat_squares(): p.drawText(self._sq_rect(sq),Qt.AlignLeft|Qt.AlignTop,"×")
+        if self._cursor is not None and self.hasFocus():
+            pen=QPen(QColor(20,20,20)); pen.setStyle(Qt.DashLine); pen.setWidthF(max(2.0,s*0.05)); p.setPen(pen); p.setBrush(Qt.NoBrush)
+            p.drawRect(self._sq_rect(self._cursor).adjusted(3,3,-3,-3))
         self._draw_coords(p, s, ox, oy)
 
         if self._hint:
@@ -316,12 +347,22 @@ class ChessBoard(QWidget):
 
     # -- input -------------------------------------------------------------
 
-    def mousePressEvent(self, event) -> None:  # noqa: N802 - Qt name
-        if not self._interactive or event.button() != Qt.LeftButton:
-            return
-        sq = self._point_square(event.position())
-        if sq is None:
-            return
+    def keyPressEvent(self, event) -> None:
+        if not self._interactive: return super().keyPressEvent(event)
+        if self._cursor is None: self._cursor = self.board.king(self.board.turn) or chess.E4
+        f,r=chess.square_file(self._cursor),chess.square_rank(self._cursor); step=-1 if self.flipped else 1
+        moves={Qt.Key_Left:(-step,0),Qt.Key_Right:(step,0),Qt.Key_Up:(0,step),Qt.Key_Down:(0,-step)}
+        if event.key() in moves:
+            df,dr=moves[event.key()]; self._cursor=chess.square(max(0,min(7,f+df)),max(0,min(7,r+dr))); self.update(); event.accept(); return
+        if event.key() in (Qt.Key_Return,Qt.Key_Enter,Qt.Key_Space):
+            self._activate_square(self._cursor); event.accept(); return
+        return super().keyPressEvent(event)
+    def mousePressEvent(self, event) -> None:
+        if not self._interactive or event.button() != Qt.LeftButton: return
+        sq=self._point_square(event.position())
+        if sq is None: return
+        self.setFocus(); self._cursor=sq; self._activate_square(sq)
+    def _activate_square(self, sq: int) -> None:
         if self._pick_mode:
             self._on_pick(sq)
             return

@@ -1,0 +1,218 @@
+"""오늘 세션·성장·개인화 코칭 로직. 성장 판정은 실제 대국 기회 대비 손실만 쓴다."""
+from __future__ import annotations
+from collections import Counter, defaultdict
+from typing import Any, Dict, Iterable, List, Optional
+import chess
+from core import curriculum, db
+from core.utils import now_ts
+BIG_LOSS = curriculum.BIG_LOSS_THRESHOLD
+CHECKLISTS = {
+ "hanging":"수를 두기 전, 내 기물이 공짜로 잡히는지 확인하기",
+ "fork":"상대 나이트·퀸이 두 기물을 동시에 노리는지 확인하기",
+ "back_rank":"킹의 도망 칸과 백 랭크를 확인하기",
+ "missed_capture":"잡을 수 있는 기물이 있는지 먼저 찾기",
+ "missed_mate":"체크와 메이트 후보를 먼저 찾기",
+ "allowed_mate":"상대 체크·메이트 위협을 먼저 막기",
+ "pin":"핀에 묶인 기물을 움직이기 전에 뒤 기물 확인하기",
+ "endgame":"킹을 중앙으로, 폰 구조와 상대 킹 위치 확인하기",
+ "opening":"오프닝에서는 기물 전개와 킹 안전을 먼저 확인하기",
+ "tactic":"체크·캡처·위협 순서로 후보 수 찾기",
+ "positional":"가장 나쁜 기물을 개선할 수 있는지 찾기"}
+
+def _label(k): return curriculum.THEMES.get(k, curriculum.OPPORTUNITY_LABELS.get(k,k or "전술"))
+
+def compose_today_session(limit=10, minutes=12, source=None):
+    cap=min(max(1,int(limit or 10)),max(1,int(minutes or 12)*60//72))
+    topics=exploration_topics(limit=3); strengths=strength_training_plan(limit=2,source=source)
+    picked=[]; seen=set()
+    def add(rows,kind,reason):
+        for row in rows:
+            key=(kind,row.get("id"),row.get("fen"))
+            if key in seen or len(picked)>=cap: continue
+            seen.add(key); item=dict(row); item.update(session_kind=kind,session_reason=reason,estimated_seconds=72); picked.append(item)
+    for t in topics[:1]: add(curriculum.recommend(limit=2,source=source,focus=t.get("theme")),"exploration",t["reason"])
+    add(curriculum.recommend(limit=cap,source=source),"weakness","기회 대비 약점 패턴 우선")
+    add(db.mistakes_due(limit=cap,source=source),"spaced","간격 반복 복습 예정")
+    for p in strengths[:1]: add(curriculum.recommend(limit=1,source=source,focus=p.get("theme")),"strength",p["reason"])
+    add(db.problems_due(limit=cap,source=source),"recall","실제 기보 수 재현")
+    counts=Counter(i["session_kind"] for i in picked); reasons=[]
+    if counts.get("weakness"): reasons.append(f"약점 패턴 {counts['weakness']}문제")
+    if counts.get("spaced"): reasons.append(f"간격 반복 {counts['spaced']}문제")
+    if counts.get("exploration"): reasons.append("탐색에서 궁금했던 유형 포함")
+    if counts.get("strength"): reasons.append("강점 유지 문제 소량 포함")
+    if not picked: reasons.append("아직 복습할 실제 국면이 없습니다. 대국을 가져와 분석하면 세션이 구성됩니다.")
+    return {"items":picked,"count":len(picked),"limit":cap,"estimated_minutes":round(len(picked)*72/60,1),
+            "reasons":reasons,"missing":[] if picked else ["변형/대조 문제는 원본 문제가 있을 때 생성합니다."],
+            "topics":topics,"strengths":strengths}
+
+def session_feedback(results):
+    rows=list(results or []); missed=[r for r in rows if r.get("grade") not in (None,"first_try") or r.get("revealed")]
+    themes=Counter((r.get("theme") or "tactic") for r in missed); checklist=[]
+    for theme,_ in themes.most_common(3):
+        text=CHECKLISTS.get(theme,CHECKLISTS["tactic"])
+        if text not in checklist: checklist.append(text)
+    if not checklist: checklist=["수를 두기 전 상대의 체크·캡처·위협 확인하기"]
+    clues=[f"{_label(t)} 단서를 {n}번 놓쳤습니다." for t,n in themes.most_common(3)]
+    return {"done":len(rows),"missed":len(missed),"clues":clues,"checklist":checklist,
+            "next_action":checklist[0],"summary":" · ".join(clues) if clues else "이번 세션에서는 큰 단서 누락이 없었습니다."}
+
+def _valid(b): return b.is_valid() and not b.is_game_over()
+def generate_variant_problem(item):
+    original=dict(item)
+    try: board=chess.Board(item["fen"])
+    except Exception: return {**original,"generated_kind":"fallback","generated_reason":"원본 FEN을 읽을 수 없어 원래 문제 사용"}
+    for sq,piece in sorted(board.piece_map().items()):
+        if piece.piece_type==chess.KING: continue
+        f,r=chess.square_file(sq),chess.square_rank(sq)
+        for df,dr in ((1,0),(-1,0),(0,1),(0,-1),(1,1),(-1,-1)):
+            nf,nr=f+df,r+dr
+            if not(0<=nf<8 and 0<=nr<8): continue
+            dest=chess.square(nf,nr)
+            if board.piece_at(dest) is not None or (piece.piece_type==chess.PAWN and nr in (0,7)): continue
+            cand=board.copy(stack=False); cand.remove_piece_at(sq); cand.set_piece_at(dest,piece); cand.clear_stack()
+            if _valid(cand): return {**original,"fen":cand.fen(),"generated_kind":"variant","generated_reason":f"{chess.square_name(sq)} 기물을 {chess.square_name(dest)}로 옮긴 변형"}
+    return {**original,"generated_kind":"fallback","generated_reason":"합법 변형을 만들지 못해 원래 문제 사용"}
+def generate_contrast_problem(item):
+    original=dict(item)
+    try: board=chess.Board(item["fen"])
+    except Exception: return {**original,"generated_kind":"fallback","generated_reason":"원본 FEN을 읽을 수 없어 원래 문제 사용"}
+    enemy=not board.turn
+    cands=sorted(((curriculum.PIECE_VALUE[p.piece_type],sq) for sq,p in board.piece_map().items() if p.color==enemy and p.piece_type not in(chess.KING,chess.PAWN)),reverse=True)
+    for _,sq in cands:
+        cand=board.copy(stack=False); cand.remove_piece_at(sq); cand.clear_stack()
+        if _valid(cand): return {**original,"fen":cand.fen(),"generated_kind":"contrast","generated_reason":f"상대 {chess.square_name(sq)} 공격 기물을 제거한 대조 국면"}
+    return {**original,"generated_kind":"fallback","generated_reason":"합법 대조 국면을 만들지 못해 원래 문제 사용"}
+def generated_problems(item): return [generate_variant_problem(item),generate_contrast_problem(item)]
+
+def _records_from_db(source=None):
+    where=["dl.label_type='opportunity'","dl.label_key<>'missed_capture'"]; params=[]
+    if source in("bot","human"): where.append("d.source=?"); params.append(source)
+    conn=db.connect()
+    try:
+        rows=conn.execute(f"""SELECT dl.label_key pattern,COALESCE(d.engine_loss,m.loss) loss,
+          COALESCE(d.created_at,0) created_at,d.clock_seconds,d.phase,d.fen_before,g.opening,g.eco
+          FROM decision_labels dl JOIN decisions d ON d.id=dl.decision_id
+          LEFT JOIN games g ON g.game_id=d.game_id
+          LEFT JOIN mistakes m ON m.source_game_id=d.game_id AND m.ply=d.ply AND m.excluded=0
+          WHERE {' AND '.join(where)}""",params).fetchall(); return [dict(r) for r in rows]
+    finally: conn.close()
+
+def pattern_period_metrics(records=None,weeks=4,now=None,source=None):
+    rows=list(records) if records is not None else _records_from_db(source)
+    now=now_ts() if now is None else int(now); span=weeks*7*86400; groups={}
+    for rec in rows:
+        pattern=rec.get("pattern") or rec.get("label_key") or ""
+        if not pattern: continue
+        g=groups.setdefault(pattern,{"pattern":pattern,"label":_label(pattern)})
+        ts=int(rec.get("created_at") or 0); period="recent" if ts>=now-span else "prior" if ts>=now-2*span else "older"
+        for key in("all",period):
+            b=g.setdefault(key,{"opportunities":0,"measured":0,"big_losses":0,"loss_sum":0.0}); b["opportunities"]+=1
+            if rec.get("loss") is not None:
+                loss=float(rec["loss"]); b["measured"]+=1; b["big_losses"]+=int(loss>=BIG_LOSS); b["loss_sum"]+=loss
+    patterns=[]
+    for g in groups.values():
+        for key in("all","recent","prior","older"):
+            b=g.setdefault(key,{"opportunities":0,"measured":0,"big_losses":0,"loss_sum":0.0})
+            b["error_rate"]=b["big_losses"]/b["measured"] if b["measured"] else None
+            b["avg_loss"]=b["loss_sum"]/b["measured"] if b["measured"] else None
+            b["sample"]=curriculum.sample_band(b["measured"]); b.pop("loss_sum",None)
+        g["sample"]=g["all"]["sample"]; patterns.append(g)
+    patterns.sort(key=lambda p:(-(p["all"]["error_rate"] or -1),-p["all"]["opportunities"]))
+    return {"patterns":patterns,"weeks":weeks,"now":now}
+
+def growth_trends(metrics=None,**kwargs):
+    metrics=metrics or pattern_period_metrics(**kwargs); cards=[]
+    for p in metrics.get("patterns",[]):
+        recent,prior=p["recent"],p["prior"]; enough=recent["measured"]>=10 and prior["measured"]>=10
+        delta=None; direction="판단 보류"
+        if enough and recent["error_rate"] is not None and prior["error_rate"] is not None:
+            delta=recent["error_rate"]-prior["error_rate"]
+            direction="줄어드는 중" if delta<-0.03 else "늘어나는 중" if delta>0.03 else "비슷함"
+        cards.append({"pattern":p["pattern"],"label":p["label"],"direction":direction,"delta":delta,
+          "recent":recent,"prior":prior,"sample":p["sample"],"enough_sample":enough,
+          "next_action":CHECKLISTS.get(curriculum.OPPORTUNITY_TO_THEME.get(p["pattern"],p["pattern"]),CHECKLISTS["tactic"]),
+          "message":f"{p['label']}: {direction}" if enough else f"{p['label']}: 표본 부족으로 개선 여부를 판단하지 않습니다."})
+    next_action=next((c["next_action"] for c in cards if c["direction"]=="늘어나는 중"),cards[0]["next_action"] if cards else "대국을 더 분석해 패턴 표본을 쌓기")
+    return {"cards":cards,"next_action":next_action,"rating_note":"레이팅은 보조 지표이며 성장 판정에는 기회 대비 손실을 사용합니다."}
+
+def time_pressure_metrics(records=None,threshold=30.0,source=None):
+    rows=list(records) if records is not None else _records_from_db(source)
+    buckets={k:{"opportunities":0,"measured":0,"big_losses":0,"loss_sum":0.0} for k in("pressure","normal","unknown")}
+    by_pattern=defaultdict(lambda:{"pressure_measured":0,"pressure_big":0})
+    for rec in rows:
+        clock=rec.get("clock_seconds"); key="unknown" if clock is None else "pressure" if float(clock)<threshold else "normal"
+        b=buckets[key]; b["opportunities"]+=1
+        if rec.get("loss") is not None:
+            loss=float(rec["loss"]); b["measured"]+=1; b["big_losses"]+=int(loss>=BIG_LOSS); b["loss_sum"]+=loss
+            if key=="pressure":
+                pp=by_pattern[rec.get("pattern") or "tactic"]; pp["pressure_measured"]+=1; pp["pressure_big"]+=int(loss>=BIG_LOSS)
+    for b in buckets.values():
+        b["error_rate"]=b["big_losses"]/b["measured"] if b["measured"] else None
+        b["avg_loss"]=b["loss_sum"]/b["measured"] if b["measured"] else None; b.pop("loss_sum")
+    enabled=buckets["pressure"]["measured"]+buckets["normal"]["measured"]>0
+    return {"enabled":enabled,"threshold_seconds":threshold,"buckets":buckets,"by_pattern":dict(by_pattern),
+            "message":"시간 압박 구간을 분리해 표시합니다." if enabled else "clock 데이터가 없어 시간 압박 구간은 비활성입니다."}
+
+def exploration_topics(limit=5):
+    try: rows=db.list_explorations(limit=200)
+    except Exception: return []
+    counts=Counter(); examples={}
+    for row in rows:
+        theme=curriculum.classify({"fen":row.get("start_fen") or chess.STARTING_FEN,"best_san":"","reply_san":"","loss":0})
+        counts[theme]+=2 if str(row.get("prediction") or "") in("good","bad") else 1; examples.setdefault(theme,row)
+    return [{"theme":t,"label":_label(t),"count":c,"fen":examples[t].get("start_fen"),
+             "reason":f"탐색에서 {_label(t)} 유형을 궁금해해 다음 세션 주제로 반영"} for t,c in counts.most_common(limit)]
+
+def opening_personalization(source=None,limit=10):
+    groups={}
+    for rec in _records_from_db(source):
+        name=(rec.get("opening") or rec.get("eco") or "오프닝 미상").strip() or "오프닝 미상"
+        g=groups.setdefault(name,{"opening":name,"eco":rec.get("eco") or "","opportunities":0,"measured":0,"big_losses":0,"loss_sum":0.0,"representative_fen":rec.get("fen_before")})
+        g["opportunities"]+=1
+        if rec.get("loss") is not None:
+            loss=float(rec["loss"]); g["measured"]+=1; g["big_losses"]+=int(loss>=BIG_LOSS); g["loss_sum"]+=loss
+            if loss>=BIG_LOSS: g["representative_fen"]=rec.get("fen_before")
+    out=[]
+    for g in groups.values():
+        g["error_rate"]=g["big_losses"]/g["measured"] if g["measured"] else None
+        g["avg_loss"]=g["loss_sum"]/g["measured"] if g["measured"] else None
+        g["sample"]=curriculum.sample_band(g["measured"]); g.pop("loss_sum"); out.append(g)
+    out.sort(key=lambda x:(-(x["error_rate"] or -1),-x["opportunities"])); return out[:limit]
+
+def endgame_curriculum(source=None):
+    rows=[r for r in _records_from_db(source) if(r.get("phase") or "")=="endgame"]
+    metrics=pattern_period_metrics(rows)
+    return {"opportunities":len(rows),"patterns":metrics["patterns"],
+      "sample":curriculum.sample_band(sum(p["all"]["measured"] for p in metrics["patterns"])),
+      "training":["킹 중앙화","폰 엔드게임 대조","룩 엔드게임 체크 거리"],"checklist":CHECKLISTS["endgame"],
+      "message":"엔드게임 약점을 다른 패턴과 섞지 않고 표시합니다." if rows else "아직 엔드게임 기회 기록이 없습니다."}
+
+def time_management_prescription(metrics=None):
+    metrics=metrics or time_pressure_metrics(); pressure=metrics["buckets"]["pressure"]; normal=metrics["buckets"]["normal"]
+    needed=bool(metrics.get("enabled") and pressure["measured"]>=10 and pressure["error_rate"] is not None and (normal["error_rate"] is None or pressure["error_rate"]>=normal["error_rate"]+0.1))
+    return {"needed":needed,"prescription":"30초 미만에서는 체크·캡처·위협만 확인하고 안전한 수를 우선하기" if needed else "",
+      "checklist":"시간이 적을수록 후보 수를 줄이고 킹 안전부터 확인하기" if needed else "",
+      "message":"시간 압박 패턴이 확인되어 시간 관리 훈련을 처방합니다." if needed else "시간 압박 패턴이 확인되지 않아 처방하지 않습니다."}
+
+def strength_training_plan(limit=3,source=None):
+    result=curriculum.opportunity_weakness_stats(source=source); plans=[]
+    for p in result.get("strong",[])[:limit]:
+        theme=curriculum.OPPORTUNITY_TO_THEME.get(p["pattern"],p["pattern"])
+        plans.append({"pattern":p["pattern"],"theme":theme,"label":p["label"],"quota":1,
+                      "opportunities":p["opportunities"],"reason":f"강점 패턴 {p['label']} 유지 문제 1개 포함"})
+    return plans
+
+def maia_findability_experiment(records):
+    rows=[r for r in records if r.get("findability") is not None and r.get("loss") is not None]
+    if len(rows)<30: return {"n":len(rows),"conclusion":"insufficient","message":"표본 30개 미만이라 Maia 신호가 처방을 개선한다고 말할 수 없습니다."}
+    rows.sort(key=lambda r:float(r["findability"])); half=len(rows)//2; low,high=rows[:half],rows[half:]
+    rate=lambda xs:sum(float(x["loss"])>=BIG_LOSS for x in xs)/len(xs)
+    low_rate,high_rate=rate(low),rate(high); positive=low_rate>=high_rate+0.05
+    return {"n":len(rows),"low_findability_error_rate":low_rate,"high_findability_error_rate":high_rate,
+      "conclusion":"positive" if positive else "not_positive",
+      "message":"찾기 어려운 국면에서 큰 손실이 더 잦아 난이도 보정 후보입니다." if positive else "findability가 실제 오류를 충분히 설명하지 못했습니다."}
+
+def difficulty_adjustment(findability=None):
+    if findability is None: return {"enabled":False,"factor":1.0,"label":"모델 기준 찾기 쉬운 정도: 미측정"}
+    f=max(0.0,min(1.0,float(findability)))
+    return {"enabled":True,"factor":round(1.2-0.4*f,3),"label":f"모델 기준 찾기 쉬운 정도: {f:.0%}"}
