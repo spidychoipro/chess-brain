@@ -14,7 +14,9 @@ from __future__ import annotations
 import os
 import shutil
 import subprocess
+import threading
 import time
+from queue import Empty, Queue
 from typing import Any, Dict, List, Optional
 
 from core import config as cfg_mod
@@ -79,8 +81,11 @@ def build_copy_cmd(exe: str, remote: str, dest: str, config: str = "") -> List[s
     return cmd
 
 
-def run_copy(exe: str, remote: str, dest: str, config: str = "", on_line=None) -> int:
-    """rclone copy 를 실행하고 출력을 한 줄씩 넘긴다. 반환값은 종료 코드."""
+def run_copy(exe: str, remote: str, dest: str, config: str = "", on_line=None,
+             is_cancelled=None) -> int:
+    """rclone copy 를 실행하고 출력을 한 줄씩 넘긴다. 취소 시 terminate→kill."""
+    if is_cancelled and is_cancelled():
+        raise InterruptedError("작업이 중단되었습니다.")
     cmd = build_copy_cmd(exe, remote, dest, config)
     proc = subprocess.Popen(
         cmd,
@@ -91,9 +96,35 @@ def run_copy(exe: str, remote: str, dest: str, config: str = "", on_line=None) -
         errors="replace",
         creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
     )
-    assert proc.stdout is not None
-    for line in proc.stdout:
-        text = line.rstrip()
+    queue: Queue = Queue()
+
+    def _read() -> None:
+        try:
+            assert proc.stdout is not None
+            for line in proc.stdout:
+                queue.put(line.rstrip())
+        finally:
+            queue.put(None)
+
+    threading.Thread(target=_read, daemon=True).start()
+    while True:
+        if is_cancelled and is_cancelled():
+            if proc.poll() is None:
+                proc.terminate()
+                try:
+                    proc.wait(timeout=3)
+                except Exception:
+                    proc.kill()
+                    proc.wait()
+            raise InterruptedError("작업이 중단되었습니다.")
+        try:
+            text = queue.get(timeout=0.3)
+        except Empty:
+            if proc.poll() is not None and queue.empty():
+                break
+            continue
+        if text is None:
+            break
         if text and on_line:
             on_line(text)
     proc.wait()

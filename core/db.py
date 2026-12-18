@@ -47,6 +47,12 @@ CREATE TABLE IF NOT EXISTS games (
     time_control TEXT DEFAULT ''
 );
 
+CREATE TABLE IF NOT EXISTS import_files (
+    file_id TEXT PRIMARY KEY,
+    signature TEXT NOT NULL,
+    processed_at INTEGER NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS decisions (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     game_id TEXT NOT NULL,
@@ -661,6 +667,78 @@ def list_decision_labels(decision_id: int) -> List[Dict[str, Any]]:
             (int(decision_id),),
         ).fetchall()
         return [_row_to_dict(r) for r in rows]
+    finally:
+        conn.close()
+
+
+def import_file_unchanged(file_id: str, signature: str) -> bool:
+    conn = connect()
+    try:
+        conn.execute(
+            "CREATE TABLE IF NOT EXISTS import_files "
+            "(file_id TEXT PRIMARY KEY, signature TEXT NOT NULL, processed_at INTEGER NOT NULL)"
+        )
+        row = conn.execute(
+            "SELECT signature FROM import_files WHERE file_id=?", (file_id,)
+        ).fetchone()
+        return bool(row and row["signature"] == signature)
+    finally:
+        conn.close()
+
+
+def mark_import_file(file_id: str, signature: str) -> None:
+    conn = connect()
+    try:
+        conn.execute(
+            "CREATE TABLE IF NOT EXISTS import_files "
+            "(file_id TEXT PRIMARY KEY, signature TEXT NOT NULL, processed_at INTEGER NOT NULL)"
+        )
+        conn.execute(
+            "INSERT INTO import_files(file_id, signature, processed_at) VALUES(?,?,?) "
+            "ON CONFLICT(file_id) DO UPDATE SET signature=excluded.signature, "
+            "processed_at=excluded.processed_at",
+            (file_id, signature, now_ts()),
+        )
+        conn.commit()
+    finally:
+        conn.close()
+
+
+def game_is_canonical(game_id: str) -> bool:
+    """처리 완료 + 원본 PGN/헤더가 있으면 재추출 없이 건너뛸 수 있다."""
+    conn = connect()
+    try:
+        row = conn.execute(
+            "SELECT processed, pgn_text, headers_json FROM games WHERE game_id=?",
+            (game_id,),
+        ).fetchone()
+        return bool(row and row["processed"] and row["pgn_text"] and row["headers_json"])
+    finally:
+        conn.close()
+
+
+def delete_game_cascade(game_id: str) -> None:
+    """변종으로 판명된 기존 게임을 파생 데이터까지 지운다 (#170)."""
+    conn = connect()
+    try:
+        for table in ("decisions", "problems", "mistakes"):
+            try:
+                col = "game_id" if table == "decisions" else "source_game_id"
+                conn.execute(f"DELETE FROM {table} WHERE {col}=?", (game_id,))
+            except Exception:
+                pass
+        # decision_labels 등 선택 테이블
+        tables = {r["name"] for r in conn.execute(
+            "SELECT name FROM sqlite_master WHERE type='table'").fetchall()}
+        for table in tables:
+            cols = {r["name"] for r in conn.execute(f"PRAGMA table_info({table})")}
+            if "game_id" in cols and table not in ("games", "decisions"):
+                try:
+                    conn.execute(f"DELETE FROM {table} WHERE game_id=?", (game_id,))
+                except Exception:
+                    pass
+        conn.execute("DELETE FROM games WHERE game_id=?", (game_id,))
+        conn.commit()
     finally:
         conn.close()
 

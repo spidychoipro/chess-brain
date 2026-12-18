@@ -29,6 +29,36 @@ class UserLine:
     source_game_id: str
 
 
+STANDARD_VARIANTS = {"", "standard", "normal", "chess", "classical", "from position"}
+
+
+def variant_name(game: chess.pgn.Game) -> str:
+    """PGN Variant/Rules 헤더 값. 없으면 빈 문자열."""
+    for key in ("Variant", "Rules", "GameType"):
+        value = (game.headers.get(key) or "").strip()
+        if value:
+            return value
+    return ""
+
+
+def is_standard_game(game: chess.pgn.Game) -> bool:
+    """일반 체스만 True. 변종/사용자 시작 배치는 분석에서 제외한다 (#170)."""
+    name = variant_name(game).strip().lower()
+    if name not in STANDARD_VARIANTS:
+        return False
+    # Variant 헤더가 없어도 Chess960 등은 비표준 FEN으로 드러난다.
+    fen = (game.headers.get("FEN") or "").strip()
+    if fen and fen != chess.STARTING_FEN:
+        # 표준 시작 위치의 부분 표기(캐슬링/앙파상 차이)는 허용한다.
+        try:
+            board = chess.Board(fen)
+        except Exception:
+            return False
+        if board.board_fen() != chess.Board().board_fen():
+            return False
+    return True
+
+
 def legacy_game_id(game: chess.pgn.Game) -> str:
     """Stable id so re-scans don't duplicate games."""
     h = game.headers
@@ -160,6 +190,8 @@ def parse_pgn(
     """
     lines: List[UserLine] = []
     for game in iter_games(pgn_text):
+        if not is_standard_game(game):
+            continue
         if not game.headers.get("Result"):
             game.headers["Result"] = "*"
         if on_game is not None:

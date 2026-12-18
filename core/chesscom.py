@@ -101,6 +101,7 @@ def fetch_recent(
     cfg: Dict[str, Any],
     on_progress: Optional[Any] = None,
     full: bool = False,
+    is_cancelled=None,
 ) -> Dict[str, Any]:
     """chess.com 에서 새 PGN 을 받는다. 출력을 실시간으로 보여준다.
 
@@ -109,7 +110,8 @@ def fetch_recent(
     그 외에는 도구 기본값(최근 7일)으로 가볍게 확인한다.
     """
     result: Dict[str, Any] = {
-        "ran": False, "ok": False, "new": 0, "error": "", "full": bool(full)
+        "ran": False, "ok": False, "new": 0, "error": "", "full": bool(full),
+        "cancelled": False
     }
     if not cfg_mod.get(cfg, "chesscom.auto_fetch", True):
         return result
@@ -199,11 +201,15 @@ def fetch_recent(
             try:
                 line = queue.get(timeout=0.5)
             except Empty:
+                if is_cancelled and is_cancelled():
+                    raise InterruptedError("작업이 중단되었습니다.")
                 if time.monotonic() > deadline:
                     raise subprocess.TimeoutExpired(cmd, timeout)
                 if proc.poll() is not None and queue.empty():
                     break
                 continue
+            if is_cancelled and is_cancelled():
+                raise InterruptedError("작업이 중단되었습니다.")
             if line is None:
                 break
             if line.strip():
@@ -227,6 +233,18 @@ def fetch_recent(
                 mark_full_fetch()
             if on_progress:
                 on_progress(done)
+    except InterruptedError:
+        if proc is not None and proc.poll() is None:
+            proc.terminate()
+            try:
+                proc.wait(timeout=3)
+            except Exception:
+                proc.kill()
+                proc.wait()
+        result["cancelled"] = True
+        result["error"] = "chess.com 수집이 취소됐어요."
+        _append_log("[취소] chess.com 수집 취소")
+        raise
     except subprocess.TimeoutExpired:
         if proc is not None:
             proc.kill()
