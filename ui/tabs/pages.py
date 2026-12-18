@@ -14,6 +14,7 @@ class TodayPage(QWidget):
     openImport = Signal()
     openSetup = Signal(str)
     analyze = Signal(str)
+    openTraining = Signal(str)
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -29,6 +30,7 @@ class TodayPage(QWidget):
         self.home.openImport.connect(self.openImport.emit)
         self.home.openSetup.connect(self.openSetup.emit)
         self.home.analyze.connect(self.analyze.emit)
+        self.home.openTraining.connect(self.openTraining.emit)
 
     def refresh(self):
         self.home.refresh()

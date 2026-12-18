@@ -141,6 +141,7 @@ class MainWindow(QMainWindow):
         home.openImport.connect(self._goto_import)
         home.openSetup.connect(self._goto_setup)
         home.analyze.connect(self._goto_analyze)
+        home.openTraining.connect(self._goto_training)
 
         # 앱을 켜지 않은 사이 쌓인 대국을 자동으로 따라잡는다. 켜져 있는 동안에도
         # 10분마다 한 번씩 확인해서 드라이브에 새 대국이 들어오면 바로 읽는다.
@@ -183,7 +184,19 @@ class MainWindow(QMainWindow):
 
     def _goto_review(self) -> None:
         self._navigate("mistakes")
-        self._page("mistakes")._review()
+        page = self._page("mistakes")
+        page.cb_source.setCurrentIndex(page.cb_source.findData("both"))
+        page.cb_grade.setCurrentIndex(page.cb_grade.findData("all"))
+        page.cb_only_wrong.setChecked(False)
+        page._review()
+
+    def _goto_training(self, mode: str) -> None:
+        self._navigate("training")
+        page = self._page("training")
+        page.cb_mode.setCurrentIndex(page.cb_mode.findData(mode))
+        page.cb_source.setCurrentIndex(page.cb_source.findData("both"))
+        page.cb_only_wrong.setChecked(False)
+        page._start()
 
     def _goto_import(self) -> None:
         self._navigate("settings")
