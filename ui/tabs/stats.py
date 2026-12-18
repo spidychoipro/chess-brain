@@ -1,4 +1,4 @@
-"""Stats page: per-source accuracy and the mistakes I keep missing."""
+"""Stats page: per-source accuracy and opportunity-vs-miss rates."""
 
 from __future__ import annotations
 
@@ -12,7 +12,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from core import db
+from core import curriculum, db
 from core.utils import loss_label
 from ui import theme
 
@@ -26,7 +26,7 @@ class StatsTab(QWidget):
         self.cb_source.addItem("전체", "both")
 
         self.lbl_acc = theme.label("", role="big")
-        self.lbl_acc_caption = theme.label("정답률 (실수 복습 기준)", role="caption")
+        self.lbl_acc_caption = theme.label("기회 대비 큰 손실 비율", role="caption")
 
         summary = theme.card()
         slay = QVBoxLayout(summary)
@@ -47,7 +47,7 @@ class StatsTab(QWidget):
 
         self.table = QTableWidget(0, 5)
         self.table.setHorizontalHeaderLabels(
-            ["손실", "상대", "내 수", "추천 수", "틀린 횟수"]
+            ["패턴", "기회 수", "큰 손실 비율", "평균 손실", "표본 상태"]
         )
         self.table.setAlternatingRowColors(True)
         self.table.setEditTriggers(QTableWidget.NoEditTriggers)
@@ -61,10 +61,8 @@ class StatsTab(QWidget):
         layout.addWidget(theme.label("기록/통계", role="h1"))
         layout.addLayout(toolbar)
         layout.addWidget(summary)
-        layout.addWidget(theme.label("자주 틀리는 실수 TOP", role="h2"))
-        self.lbl_tip = theme.label(
-            "여기 위에 있는 실수부터 복습하면 효율이 좋아.", role="small"
-        )
+        layout.addWidget(theme.label("패턴별 기회 대비 결과", role="h2"))
+        self.lbl_tip = theme.label("", role="small")
         layout.addWidget(self.lbl_tip)
         layout.addWidget(self.table, 1)
 
@@ -74,30 +72,25 @@ class StatsTab(QWidget):
     def refresh(self) -> None:
         source = self.cb_source.currentData()
         src = None if source == "both" else source
-        recent = db.recent_review_stats(src)
-        total = recent["total"]
-        self.lbl_acc.setText(f"{recent['first_try']/total*100:.1f}%" if total else "기록 없음")
+        result = curriculum.opportunity_weakness_stats(weeks=4, source=src)
+        self.lbl_acc.setText(curriculum.opportunity_summary_line(result))
         self.lbl_acc_caption.setText(
-            f"최근 30일 첫 시도 성공 · {total}회 중 {recent['first_try']}회 · 정답 확인 {recent['reveals']}회 (업데이트 이후)"
+            "기회 대비 큰 손실 비율 · 표본이 30회 이상 쌓인 패턴만 강한 결론으로 표시"
         )
-        rows = db.hardest_mistakes(limit=15, source=src)
+        rows = curriculum.opportunity_rows(result)
         self.table.setRowCount(0)
-        for r in rows:
+        for vals in rows:
             i = self.table.rowCount()
             self.table.insertRow(i)
-            vals = [
-                loss_label(r),
-                "봇" if r["source"] == "bot" else "사람",
-                r["my_san"],
-                r["best_san"],
-                str(r["wrong"]),
-            ]
             for c, v in enumerate(vals):
                 self.table.setItem(i, c, QTableWidgetItem(v))
         self.table.resizeColumnsToContents()
         if rows:
-            self.lbl_tip.setText("여기 위에 있는 실수부터 복습하면 효율이 좋아.")
+            self.lbl_tip.setText(
+                "큰 손실 비율은 '기회가 있었던 판' 중 크게 틀린 비율입니다. "
+                "표본이 적으면 판단 보류로 표시합니다."
+            )
         else:
             self.lbl_tip.setText(
-                "아직 자주 틀린 기록이 없어. '내 실수' 탭에서 복습을 시작하면 여기에 쌓여."
+                "아직 기회 기록이 없어. 대국을 분석하면 패턴별 기회와 큰 손실 비율이 여기에 쌓여."
             )
