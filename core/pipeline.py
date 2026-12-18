@@ -92,12 +92,12 @@ def _is_chesscom_game(headers) -> bool:
     return bool(values.get("link")) or "/game/" in values.get("site", "").lower()
 
 
-def _remember_excluded(game, reason: str = "") -> None:
+def _remember_excluded(game, reason: str = "", gid: str = "", legacy: str = "") -> None:
     """Chess.com 링크가 있는 변종은 헤더가 바뀌어도 다시 들이지 않는다."""
     try:
         if _is_chesscom_game(game.headers):
-            db.mark_excluded_game(parser.game_id(game), reason)
-            db.mark_excluded_game(parser.legacy_game_id(game), reason)
+            db.mark_excluded_game(gid or parser.game_id(game), reason)
+            db.mark_excluded_game(legacy or parser.legacy_game_id(game), reason)
     except Exception:
         pass
 
@@ -115,7 +115,9 @@ def purge_existing_variant_games(on_progress: Progress = None) -> int:
         variant = not parser.is_standard_headers(headers) if headers else False
         game = None
         pgn_text = row.get("pgn_text") or ""
-        if pgn_text:
+        # 헤더가 표준으로 확정되면 PGN을 다시 파싱해도 판정이 바뀌지 않는다.
+        # 헤더가 없거나 변종일 때만 파싱한다 (#203, #188 동작 유지).
+        if pgn_text and (variant or not headers):
             try:
                 game = next(parser.iter_games(pgn_text), None)
             except Exception:
@@ -145,13 +147,19 @@ def ingest_pgn_text(
     modified_time: Optional[str] = None,
     on_progress: Progress = None,
     is_cancelled=None,
+    purge_variants: bool = True,
 ) -> Dict[str, int]:
-    """Parse one PGN blob and store its user lines as line problems."""
+    """Parse one PGN blob and store its user lines as line problems.
+
+    ``purge_variants=False``는 동기화 단위 호출자가 이미 한 번 정리한
+    경우다. 파일마다 전체 DB를 다시 훑지 않는다 (#203).
+    """
     db.init_db()
     username, fallback = _user_settings(cfg)
     stats = {"games": 0, "new_games": 0, "lines": 0, "problems": 0,
              "skipped": 0, "skipped_variant": 0, "purged_variant": 0, "errors": 0}
-    stats["purged_variant"] = purge_existing_variant_games(on_progress)
+    if purge_variants:
+        stats["purged_variant"] = purge_existing_variant_games(on_progress)
 
     # 한 게임이 깨졌다고 파일 전체(그리고 뒤의 모든 파일)가 멈추면 안 된다.
     # 게임마다 에러를 격리해서 건너뛰고 나머지는 계속 읽는다.
@@ -166,22 +174,25 @@ def ingest_pgn_text(
             break
         if game is None:
             break
+        # 게임 ID는 게임당 한 번만 계산해 재사용한다 (#203).
+        gid = parser.game_id(game)
+        legacy = parser.legacy_game_id(game)
         excluded = False
         try:
-            excluded = db.is_excluded_game(parser.game_id(game)) or db.is_excluded_game(
-                parser.legacy_game_id(game)
+            excluded = db.is_excluded_game(gid) or (
+                legacy != gid and db.is_excluded_game(legacy)
             )
         except Exception:
             excluded = False
         if excluded or not parser.is_standard_game(game):
             stats["games"] += 1
             stats["skipped_variant"] += 1
-            _remember_excluded(game, parser.variant_name(game))
+            _remember_excluded(game, parser.variant_name(game), gid, legacy)
             # 예전에 들어간 변종이면 파생 데이터까지 정리한다.
             try:
-                if db.delete_game_cascade(parser.game_id(game)):
+                if db.delete_game_cascade(gid):
                     stats["purged_variant"] += 1
-                if db.delete_game_cascade(parser.legacy_game_id(game)):
+                if legacy != gid and db.delete_game_cascade(legacy):
                     stats["purged_variant"] += 1
             except Exception:
                 pass
@@ -193,16 +204,23 @@ def ingest_pgn_text(
             continue
         stats["games"] += 1
         try:
-            gid = parser.game_id(game)
             # Validate ownership before marking a game processed.
             color = parser.user_color(game, username, fallback)
             if db.game_is_canonical(gid):
                 continue  # 이미 처리된 게임: 추출/DB 쓰기 전에 건너뜀 (#171)
-            if gid != parser.legacy_game_id(game):
-                existing_lines = parser.extract_user_lines(game, source, username, fallback)
+            # 추출은 한 번만 하고 마이그레이션/결정/문제에 재사용한다 (#203).
+            decision_lines = parser.extract_user_lines(
+                game,
+                source=source,
+                username=username,
+                fallback_color=fallback,
+                min_ply=1,
+                game_id_value=gid,
+            )
+            if gid != legacy:
                 db.migrate_game_identity(
-                    parser.legacy_game_id(game), gid,
-                    {(ln.fen_before, ln.san, ln.ply) for ln in existing_lines},
+                    legacy, gid,
+                    {(ln.fen_before, ln.san, ln.ply) for ln in decision_lines},
                 )
             headers = dict(game.headers)
             try:
@@ -217,15 +235,13 @@ def ingest_pgn_text(
                 pgn_text=pgn_one,
                 headers=headers,
             )
-            decision_lines = parser.extract_user_lines(
-                game,
-                source=source,
-                username=username,
-                fallback_color=fallback,
-                min_ply=1,
-            )
             lines = [ln for ln in decision_lines if ln.ply >= 2]
             side_map = {chess.WHITE: "white", chess.BLACK: "black"}
+            # 타임스탬프는 게임 단위 값이라 한 번만 계산한다 (#203).
+            created_at = db.parse_game_timestamp(headers)
+            if created_at is None:
+                from core.utils import now_ts as _now_ts
+                created_at = _now_ts()
             decisions = [
                 {
                     "ply": ln.ply,
@@ -233,37 +249,33 @@ def ingest_pgn_text(
                     "move_san": ln.san,
                     "fen_before": ln.fen_before,
                     "source": ln.source,
-                    "created_at": db.parse_game_timestamp(headers),
+                    "created_at": created_at,
                     "clock_seconds": ln.clock_seconds,
                     "phase": ln.phase,
                 }
                 for ln in decision_lines
             ]
-            if not decisions or decisions[0]["created_at"] is None:
-                from core.utils import now_ts as _now_ts
-                for d in decisions:
-                    d["created_at"] = _now_ts()
             db.replace_decisions(gid, decisions)
             from core import opportunities
             opportunities.backfill_decision_labels(gid)
             if db.is_game_processed(gid):
                 continue
             stats["new_games"] += 1
-            made = 0
-            for ln in lines:
-                stats["lines"] += 1
-                made += 1
-                pid = db.add_problem(
-                    fen=ln.fen_before,
-                    context_sans=ln.context_sans,
-                    target_san=ln.san,
-                    source_game_id=gid,
-                    source=source,
-                    ply=ln.ply,
-                    origin="line",
-                )
-                if pid:
-                    stats["problems"] += 1
+            made = len(lines)
+            stats["lines"] += made
+            # 문제는 연결/커밋 1번으로 배치 저장한다 (#203).
+            stats["problems"] += db.add_problems_batch([
+                {
+                    "fen": ln.fen_before,
+                    "context_sans": ln.context_sans,
+                    "target_san": ln.san,
+                    "source_game_id": gid,
+                    "source": source,
+                    "ply": ln.ply,
+                    "origin": "line",
+                }
+                for ln in lines
+            ])
             if made == 0:
                 stats["skipped"] += 1
                 _note(on_progress, f"내 수가 없어 보류: {gid} (아이디/색 확인 필요)")
@@ -340,6 +352,8 @@ def sync_local_folder(
 
     _note(on_progress, f".pgn {len(pgn_files)}개 발견")
     total = dict(empty)
+    # 변종 정리는 동기화당 한 번만, 그것도 바뀐 파일이 있을 때만 한다 (#203).
+    purged_once = False
     started = time.monotonic()
     username, fallback = _user_settings(cfg)
     for i, path in enumerate(pgn_files, 1):
@@ -361,10 +375,14 @@ def sync_local_folder(
                 continue
             with open(path, "r", encoding="utf-8", errors="replace") as f:
                 text = f.read()
+            if not purged_once:
+                total["purged_variant"] += purge_existing_variant_games(on_progress)
+                purged_once = True
             stats = ingest_pgn_text(
                 text, src, cfg, file_id=file_id,
                 modified_time=str(int(st.st_mtime)),
                 on_progress=on_progress, is_cancelled=is_cancelled,
+                purge_variants=False,
             )
             # 오류가 있으면 다음에 다시 시도할 수 있게 지문을 남기지 않는다.
             if not stats.get("errors"):
@@ -398,6 +416,7 @@ def sync_drive(cfg: Dict[str, Any], on_progress: Progress = None, is_cancelled=N
 
     total = {"files": len(files), "games": 0, "new_games": 0, "lines": 0, "problems": 0,
              "skipped": 0, "skipped_variant": 0, "purged_variant": 0, "errors": 0}
+    total["purged_variant"] = purge_existing_variant_games(on_progress)
     for i, f in enumerate(files, 1):
         _check_cancelled(is_cancelled)
         source = f.source or "human"
@@ -412,6 +431,7 @@ def sync_drive(cfg: Dict[str, Any], on_progress: Progress = None, is_cancelled=N
             file_id=f.file_id,
             modified_time=f.modified_time,
             on_progress=on_progress, is_cancelled=is_cancelled,
+            purge_variants=False,
         )
         for k in ("games", "new_games", "lines", "problems", "skipped", "skipped_variant", "purged_variant", "errors"):
             total[k] += s.get(k, 0)
