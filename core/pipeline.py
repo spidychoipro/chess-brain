@@ -1147,6 +1147,48 @@ def _find_mistake_cached_provenance(sf, sf_path, fen, played_uci, *, threshold, 
     return res, False, prov
 
 
+def _screen_cached(sf, fen, played_uci, *, screen_depth, screen_nodes, engine_factory=None):
+    """스크리닝 결과 캐시 (#231). 오프닝 반복 국면은 여기서 대부분 걸린다."""
+    engine_name = getattr(sf, "engine_name", "") or "stockfish"
+    engine_version = getattr(sf, "engine_version", "") or ""
+    options = {"stage": "screening", "played_uci": played_uci, "nodes": screen_nodes}
+    options_hash = hashlib.sha256(json.dumps(options, sort_keys=True).encode()).hexdigest()
+    key_src = {"fen": _normalize_fen(fen), "engine_name": engine_name,
+               "engine_version": engine_version, "depth": screen_depth,
+               "multipv": 1, "options_hash": options_hash}
+    cache_key = hashlib.sha256(json.dumps(key_src, sort_keys=True).encode()).hexdigest()
+    mem_key = f"{db.db_path()}|{cache_key}"
+    cached = _memory_cache_get(mem_key)
+    if cached is None:
+        cached = db.get_engine_cache(cache_key)
+        if cached is not None:
+            _memory_cache_put(mem_key, cached)
+    if cached is not None and cached.get("screen") is not None:
+        return cached["screen"], True, options_hash
+    board = chess.Board(fen)
+    move = chess.Move.from_uci(played_uci)
+    eng = engine_factory() if engine_factory is not None else sf
+    screen = eng.screen_loss(board, move, depth=screen_depth, nodes=screen_nodes)
+    payload = {"screen": screen, "loss": screen["loss"]}
+    _memory_cache_put(mem_key, payload)
+    db.put_engine_cache(cache_key, fen=_normalize_fen(fen), engine_name=engine_name,
+                        engine_version=engine_version, depth=screen_depth, multipv=1,
+                        options_hash=options_hash, payload=payload)
+    return screen, False, options_hash
+
+
+def _is_screen_candidate(screen, candidate_loss: float) -> bool:
+    if screen.get("loss", 0.0) >= candidate_loss:
+        return True
+    mb, ma = screen.get("mate_before"), screen.get("mate_after")
+    # 메이트를 놓치거나 메이트당하게 되는 수는 손실 숫자와 무관하게 확정한다.
+    if mb is not None and mb > 0 and (ma is None or ma <= 0):
+        return True
+    if ma is not None and ma < 0 and (mb is None or mb >= 0):
+        return True
+    return False
+
+
 class _EnginePool:
     """1스레드 엔진 여러 개를 병렬로 쓰는 풀 (#231).
 
@@ -1155,12 +1197,21 @@ class _EnginePool:
     호출 쪽에서 순차로 하므로 여기서는 계산만 한다.
     """
 
-    def __init__(self, sf, sf_path, depth, hash_mb, workers):
+    def __init__(self, sf, sf_path, depth, hash_mb, workers, *,
+                 screening=True, screen_depth=8, screen_nodes=15000,
+                 screen_candidate_loss=0.25):
         self.sf = sf
         self.sf_path = sf_path
         self.depth = depth
         self.hash_mb = max(16, int(hash_mb or 256) // max(1, workers))
         self.workers = max(1, int(workers or 1))
+        # 2단계 분석 (#231): 스크리닝 후보만 depth 12로 확정한다.
+        self.screening = bool(screening) and depth > screen_depth
+        self.screen_depth = max(4, int(screen_depth or 8))
+        self.screen_nodes = max(1000, int(screen_nodes or 20000))
+        self.screen_candidate_loss = max(0.05, float(screen_candidate_loss or 0.35))
+        self.screened = 0
+        self.confirmed = 0
         self._local = threading.local()
         self._engines = []
         self._lock = threading.Lock()
@@ -1192,12 +1243,42 @@ class _EnginePool:
                 unique[key] = (fen, uci)
                 order.append(key)
 
+        factory = self._engine if self.workers > 1 else None
+
+        def confirm(key, screen=None):
+            fen, uci = unique[key]
+            res, hit, prov = _find_mistake_cached_provenance(
+                self.sf, self.sf_path, fen, uci, threshold=threshold,
+                depth=self.depth, skip_lost=skip_lost, engine_factory=factory)
+            prov = {**prov, "stage": "confirmed", "depth": self.depth}
+            if screen is not None:
+                prov["screen_loss"] = screen.get("loss")
+            return key, (res, hit, prov)
+
         def run(key):
             fen, uci = unique[key]
-            return key, _find_mistake_cached_provenance(
-                self.sf, self.sf_path, fen, uci, threshold=threshold,
-                depth=self.depth, skip_lost=skip_lost,
-                engine_factory=self._engine if self.workers > 1 else None)
+            if not self.screening or not hasattr(self.sf, "screen_loss"):
+                return confirm(key)
+            screen, hit, options_hash = _screen_cached(
+                self.sf, fen, uci, screen_depth=self.screen_depth,
+                screen_nodes=self.screen_nodes, engine_factory=factory)
+            with self._lock:
+                self.screened += 1
+            if _is_screen_candidate(screen, self.screen_candidate_loss):
+                with self._lock:
+                    self.confirmed += 1
+                return confirm(key, screen)
+            # 후보 아님: 실수 카드는 만들지 않고, 스크리닝 손실만
+            # stage=screening으로 구분해 남긴다(확정 측정과 섞지 않음).
+            prov = {"stage": "screening", "depth": self.screen_depth, "multipv": 1,
+                    "options_hash": options_hash, "loss": screen["loss"],
+                    "best_san": screen.get("best_san", ""),
+                    "eval_before": screen.get("eval_before"),
+                    "eval_after": screen.get("eval_after"),
+                    "candidates": ([{"san": screen["best_san"], "pawns_white": None,
+                                     "mate": screen.get("mate_before")}]
+                                   if screen.get("best_san") else [])}
+            return key, (None, hit, prov)
 
         results = {}
         # 실제 Stockfish가 아니면(테스트 가짜 엔진) 순차로 돈다.
@@ -1257,6 +1338,10 @@ def _analyze_mistakes_impl(
     workers_cfg = int(cfg_mod.get(cfg, "analysis.workers", 0) or 0)
     workers = workers_cfg if workers_cfg > 0 else engine_mod.default_workers()
     workers = max(1, min(8, workers))
+    screening = bool(cfg_mod.get(cfg, "analysis.screening", True))
+    screen_depth = max(4, min(depth - 1, int(cfg_mod.get(cfg, "analysis.screen_depth", 8) or 8))) if depth > 4 else depth
+    screen_nodes = max(1000, int(cfg_mod.get(cfg, "analysis.screen_nodes", 15000) or 20000))
+    screen_candidate_loss = float(cfg_mod.get(cfg, "analysis.screen_candidate_loss", 0.25) or 0.35)
     pending = order_analysis_queue(db.games_needing_analysis(source), recent_full, old_sample)
 
     if not pending and auto_sync:
@@ -1323,7 +1408,8 @@ def _analyze_mistakes_impl(
     _order = {g["game_id"]: i for i, g in enumerate(pending)}
     groups.sort(key=lambda gr: min(_order.get(g["game_id"], 0) for g in gr["games"]))
 
-    stats = {"games": 0, "mistakes": 0, "problems": 0, "filled": 0}
+    stats = {"games": 0, "mistakes": 0, "problems": 0, "filled": 0,
+             "screened": 0, "confirmed": 0}
     total_games = len(pending)
     processed_ids = set()
     budget_exhausted = False
@@ -1341,9 +1427,14 @@ def _analyze_mistakes_impl(
         with engine_mod.Stockfish(
             sf_path, depth, threads=threads or None, hash_mb=hash_mb
         ) as sf:
-            pool = _EnginePool(sf, sf_path, depth, hash_mb, workers)
+            pool = _EnginePool(sf, sf_path, depth, hash_mb, workers,
+                               screening=screening, screen_depth=screen_depth,
+                               screen_nodes=screen_nodes,
+                               screen_candidate_loss=screen_candidate_loss)
             _note(on_progress,
-                  f"분석 시작 (depth {depth}, 워커 {workers}개 · {total_games}판)")
+                  f"분석 시작 (최근 대국부터 · 스크리닝 depth {screen_depth} → "
+                  f"후보만 depth {depth} 확정, 워커 {workers}개 · {total_games}판 · "
+                  "끝난 판부터 바로 복습 가능)")
             for group in groups:
                 if budget_exhausted:
                     break
@@ -1453,7 +1544,7 @@ def _analyze_mistakes_impl(
                                 "eval_after": res.eval_after if res else prov.get("eval_after"),
                                 "engine_name": getattr(sf, "engine_name", "") or os.path.basename(sf.path),
                                 "engine_version": getattr(sf, "engine_version", "") or "",
-                                "depth": depth, "cache_hit": cache_hit,
+                                "depth": prov.get("depth", depth), "cache_hit": cache_hit,
                                 "multipv": prov.get("multipv", 3),
                                 "options_hash": prov.get("options_hash", ""),
                                 "candidates": prov.get("candidates") or []})
@@ -1519,6 +1610,14 @@ def _analyze_mistakes_impl(
                             pass
                         db.mark_game_analyzed(gid)
                         processed_ids.add(gid)
+                        # 증분 결과: 전체가 끝나기 전에도 끝난 판의 카드는
+                        # 이미 저장돼 있어 바로 복습할 수 있다 (#231).
+                        _count(on_progress, len(processed_ids), total_games,
+                               f"분석 중 {len(processed_ids)}/{total_games} · "
+                               f"실수 {stats['mistakes']}개 · 복습문제 {stats['problems']}개 "
+                               f"(지금부터 복습 가능) · "
+                               + format_eta(time.monotonic() - run_started,
+                                            len(processed_ids), total_games))
                     except InterruptedError:
                         raise
                     except Exception as exc:
@@ -1535,6 +1634,8 @@ def _analyze_mistakes_impl(
             except Exception as exc:
                 _note(on_progress, f"상대 응수 채우기 실패: {exc}")
             finally:
+                stats["screened"] = pool.screened
+                stats["confirmed"] = pool.confirmed
                 pool.close()
     except InterruptedError:
         try:

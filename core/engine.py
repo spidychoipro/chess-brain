@@ -34,10 +34,12 @@ def default_workers() -> int:
     """병렬 분석 워커 수 (#231).
 
     엔진 하나에 스레드를 몰아주는 대신 1스레드 엔진 여러 개를 동시에
-    돌린다. UI/다른 작업 몫으로 CPU 절반만 쓰고 최대 4개로 제한한다.
+    돌린다. 분석은 백그라운드 작업이라 UI 몫으로 코어 1개만 남기고
+    나머지를 쓴다(최대 8개). 450판 분석이 수십 분 걸린다는 불만에
+    CPU 절반 제한을 풀었다.
     """
     cpu = os.cpu_count() or 2
-    return max(1, min(4, cpu // 2))
+    return max(1, min(8, cpu - 1))
 
 
 # -- stockfish 자동 감지 ------------------------------------------------------
@@ -274,6 +276,43 @@ class Stockfish:
         return [{"info": info, "best_san": board.san(info["pv"][0]),
                  "pawns_white": _to_pawns(info["score"])}
                 for info in infos if info.get("pv")]
+
+    def screen_loss(self, board: chess.Board, move: chess.Move,
+                    depth: int = 8, nodes: int = 20000) -> Dict[str, Any]:
+        """2단계 분석의 1단계 스크리닝 (#231).
+
+        MultiPV 1 + 노드 상한으로 빠르게 손실만 추정한다. 여기서 후보로
+        걸린 수만 depth 12 MultiPV 3으로 확정 분석하므로, 실수 카드의
+        품질은 그대로고 전체 시간은 후보 비율만큼으로 줄어든다.
+        반환 loss는 내 관점 폰 단위(양수=손해).
+        """
+        assert self._engine is not None
+        limit = chess.engine.Limit(depth=max(4, depth), nodes=max(1000, nodes))
+        sign = 1.0 if board.turn == chess.WHITE else -1.0
+        info = self._engine.analyse(board, limit)
+        pv = info.get("pv") or []
+        best_san = board.san(pv[0]) if pv else ""
+        eval_before = _to_pawns(info["score"]) * sign
+        mate_before = info["score"].pov(board.turn).mate()
+        after_board = board.copy()
+        after_board.push(move)
+        mate_after = None
+        if after_board.is_checkmate():
+            eval_after = 100.0
+        elif after_board.is_game_over():
+            eval_after = 0.0
+        else:
+            after = self._engine.analyse(after_board, limit)
+            eval_after = _to_pawns(after["score"]) * sign
+            mate_after = after["score"].pov(board.turn).mate()
+        return {
+            "loss": round(max(0.0, eval_before - eval_after), 3),
+            "eval_before": round(eval_before, 3),
+            "eval_after": round(eval_after, 3),
+            "best_san": best_san,
+            "mate_before": mate_before,
+            "mate_after": mate_after,
+        }
 
 
 def find_mistake(

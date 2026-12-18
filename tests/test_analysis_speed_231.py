@@ -32,7 +32,36 @@ class AnalysisSpeed231Test(unittest.TestCase):
         self.assertIn("10분", pipeline.format_eta(60,10,110))
 
     def test_default_workers_capped(self):
-        self.assertGreaterEqual(default_workers(),1); self.assertLessEqual(default_workers(),4)
+        self.assertGreaterEqual(default_workers(),1); self.assertLessEqual(default_workers(),8)
+
+    def test_screening_skips_confirm_for_small_loss(self):
+        confirms={"n":0}
+        def fake_confirm(*a,**k):
+            confirms["n"]+=1; k["on_evaluation"](1.5)
+            if "on_candidates" in k: k["on_candidates"]([{"san":"Nf3","pawns_white":0.3,"mate":None}])
+            return MistakeResult(0.0,-1.5,1.5,"Nf3","e4")
+        class FakeSF:
+            engine_name="Stockfish 17"; engine_version="17"; path="fake"
+            def screen_loss(self, board, move, depth=8, nodes=20000):
+                loss = 1.2 if move.uci()=="e2e4" else 0.05
+                return {"loss":loss,"eval_before":0.3,"eval_after":0.3-loss,
+                        "best_san":"Nf3","mate_before":None,"mate_after":None}
+        pool=pipeline._EnginePool(FakeSF(),"stockfish",12,256,1)
+        with patch.object(pipeline.engine_mod,"find_mistake",fake_confirm):
+            out=pool.compute([(chess.STARTING_FEN,"e2e4"),(chess.STARTING_FEN,"d2d4")],
+                             threshold=.8,skip_lost=True)
+        # 큰 손실만 확정 분석, 작은 손실은 스크리닝으로 끝난다.
+        self.assertEqual(confirms["n"],1)
+        self.assertIsNotNone(out[0][0]); self.assertEqual(out[0][2]["stage"],"confirmed")
+        self.assertIsNone(out[1][0]); self.assertEqual(out[1][2]["stage"],"screening")
+        self.assertEqual(out[1][2]["multipv"],1); self.assertEqual(out[1][2]["depth"],8)
+        self.assertEqual(pool.screened,2); self.assertEqual(pool.confirmed,1)
+
+    def test_screen_candidate_mate_swing(self):
+        self.assertTrue(pipeline._is_screen_candidate(
+            {"loss":0.0,"mate_before":3,"mate_after":None},0.35))
+        self.assertFalse(pipeline._is_screen_candidate(
+            {"loss":0.1,"mate_before":None,"mate_after":None},0.35))
 
     def test_batch_save(self):
         conn=db.connect(); conn.execute("INSERT INTO games(game_id,source) VALUES('g','human')")

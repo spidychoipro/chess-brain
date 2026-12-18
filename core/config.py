@@ -62,7 +62,14 @@ DEFAULTS: Dict[str, Any] = {
         "recent_full_games": 500,
         "old_sample_games": 500,
         "max_minutes_per_run": 60,  # 0이면 제한 없음. 끊긴 나머지는 다음 실행에 재개
-        "workers": 0,  # 0=자동(CPU 절반, 최대 4). 1스레드 엔진 병렬 개수 (#231)
+        "workers": 0,  # 0=자동(CPU-1, 최대 8). 1스레드 엔진 병렬 개수 (#231)
+        # 2단계 분석 (#231): 모든 수를 얕게 스크리닝하고 후보만 depth 12로 확정.
+        # 실수 카드는 확정 결과만으로 만들고, 스크리닝 손실은 provenance에
+        # stage=screening으로 구분해 남긴다(통계에 조용히 섞지 않음).
+        "screening": True,
+        "screen_depth": 8,
+        "screen_nodes": 15000,
+        "screen_candidate_loss": 0.25,  # 이 이상 추정 손실이면 확정 분석
     },
     "mistakes": {
         "loss_threshold": 0.80,  # pawn 단위 손실 임계값
