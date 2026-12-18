@@ -74,6 +74,7 @@ class ReviewPanel(QWidget):
         self.lbl_context = theme.label("", role="muted")
         self.lbl_feedback = theme.label("", role="h2")
         self.lbl_reason = theme.label("", role="muted")
+        self.board.illegalMove.connect(self.lbl_reason.setText)
         for label in (self.lbl_section, self.lbl_prompt, self.lbl_context, self.lbl_feedback, self.lbl_reason):
             label.setWordWrap(True)
         self.btn_reveal = QPushButton("모르겠어요 · 정답과 해설 보기")

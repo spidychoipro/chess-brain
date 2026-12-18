@@ -19,7 +19,9 @@ from PySide6.QtGui import (
     QPen,
     QPolygonF,
 )
-from PySide6.QtWidgets import QMenu, QWidget
+from PySide6.QtWidgets import QMenu, QToolTip, QWidget
+
+from core.rules_explain import explain_illegal_move
 
 # 채워진 글리프(U+265A..)를 흑/백 모두에 쓰고 색만 바꾼다. 윤곽선 글리프보다
 # 굵게 보여서 작은 보드에서도 구분이 잘 된다.
@@ -51,6 +53,7 @@ class ChessBoard(QWidget):
 
     moveMade = Signal(str)       # 정답 판정용: canonical SAN
     movePlayedUci = Signal(str)  # 표시용: UCI (예: e2e4e5? promotion 포함)
+    illegalMove = Signal(str)   # 규칙상 둘 수 없는 수의 설명 (답안 오답과 구분)
     squarePicked = Signal(int)   # 칸 하나 고르기 모드(칸 이름 퀴즈)
     picked = Signal(int, int)    # 칸 두 개 고르기 모드(머릿속 보드)
 
@@ -74,6 +77,7 @@ class ChessBoard(QWidget):
     # -- api ---------------------------------------------------------------
 
     def set_position(self, fen: str, flipped: Optional[bool] = None) -> None:
+        QToolTip.hideText()
         self.board = chess.Board(fen)
         # 내가 둘 차례이므로 그 진영을 아래에 둔다.
         self.flipped = (self.board.turn == chess.BLACK) if flipped is None else flipped
@@ -321,10 +325,20 @@ class ChessBoard(QWidget):
         if self._pick_mode:
             self._on_pick(sq)
             return
-        if self._selected is not None and sq in self._legal_targets:
-            self._try_move(self._selected, sq)
-            return
         piece = self.board.piece_at(sq)
+        if self._selected is not None:
+            if sq == self._selected:
+                self._selected = None
+                self._legal_targets = []
+                self.update()
+                return
+            selected_piece = self.board.piece_at(self._selected)
+            castling_attempt = (selected_piece is not None and selected_piece.piece_type == chess.KING
+                and chess.square_rank(self._selected) == chess.square_rank(sq)
+                and abs(chess.square_file(self._selected) - chess.square_file(sq)) == 2)
+            if piece is None or piece.color != self.board.turn or castling_attempt:
+                self._try_move(self._selected, sq)
+                return
         if piece is not None and piece.color == self.board.turn:
             self._selected = sq
             self._legal_targets = [
@@ -342,6 +356,10 @@ class ChessBoard(QWidget):
             if m.from_square == frm and m.to_square == to
         ]
         if not moves:
+            reason = explain_illegal_move(self.board, chess.Move(frm, to))
+            if reason:
+                QToolTip.showText(self.mapToGlobal(self._sq_rect(to).bottomLeft().toPoint()), reason, self)
+                self.illegalMove.emit(reason)
             return
         if len(moves) > 1:  # 승격: 어떤 기물로 바꿀지 물어본다
             promo = self._ask_promotion(to)
@@ -351,6 +369,8 @@ class ChessBoard(QWidget):
         if not moves:
             return
         move = moves[0]
+        QToolTip.hideText()
+        self.illegalMove.emit("")
         san = self.board.san(move)
         self._selected = None
         self._legal_targets = []
