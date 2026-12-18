@@ -268,6 +268,7 @@ def sync_bot_games(
         "ran": False, "ok": False, "new_games": 0, "games_seen": 0,
         "callbacks": 0, "errors": 0, "pages": 0, "error": "",
         "bot_cooldown": False, "cancelled": False, "complete": False,
+        "listed": 0, "known_games": 0, "failed": 0,
     }
     username = (cfg_mod.get(cfg, "chesscom.username", "") or "").strip()
     if not username or not cfg_mod.get(cfg, "chesscom.auto_fetch", False):
@@ -302,8 +303,9 @@ def sync_bot_games(
                 raise InterruptedError("작업이 중단되었습니다.")
             ids = fetch_bot_page(username, player_id, page, client, page_size)
             result["pages"] += 1
-            result["games_seen"] += len(ids)
             new_ids = [gid for gid in ids if gid not in known]
+            result["games_seen"] += len(ids); result["listed"] += len(ids)
+            result["known_games"] += len(ids) - len(new_ids)
             if on_progress:
                 on_progress(
                     f"봇 대국 확인 중 · {page}페이지 · 새 대국 {len(new_ids)}판")
@@ -319,11 +321,11 @@ def sync_bot_games(
                 except BotSyncBlocked:
                     raise
                 except Exception as exc:  # 한 판 실패가 전체를 막지 않는다
-                    result["errors"] += 1
+                    result["errors"] += 1; result["failed"] += 1
                     result["error"] = f"봇 대국 {gid} 처리 실패: {exc}"
                     continue
                 if int(stats.get("errors") or 0):
-                    result["errors"] += 1
+                    result["errors"] += 1; result["failed"] += 1
                     continue
                 known.add(gid)
                 if int(stats.get("skipped_variant") or 0):
@@ -345,7 +347,9 @@ def sync_bot_games(
               next_page=1 if result["complete"] else page,
               error=result["error"])
         if on_progress:
-            on_progress(f"봇 대국 확인 완료 · 새 대국 {result['new_games']}판")
+            on_progress(f"봇 대국 확인 완료 · 목록 {result['listed']}판 · "
+                            f"이미 있음 {result['known_games']}판 · "
+                            f"새 대국 {result['new_games']}판 · 실패 {result['failed']}판")
     except BotSyncBlocked as exc:
         result["ran"] = True
         result["bot_cooldown"] = True

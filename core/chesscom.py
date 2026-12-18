@@ -469,7 +469,7 @@ def _http_get(url: str, _sleep=time.sleep, _now=time.monotonic) -> bytes:
 
 
 def reconcile_archives(cfg, known_ids, ingest_month, on_progress=None,
-                       is_cancelled=None, opener=None):
+                       is_cancelled=None, opener=None, force_full=False):
     """chess.com 월별 아카이브와 DB 게임 ID를 대조해 누락을 백필한다.
 
     최근 월부터 오래된 월 순으로 진행하고, 월을 끝낼 때마다 체크포인트를
@@ -480,7 +480,9 @@ def reconcile_archives(cfg, known_ids, ingest_month, on_progress=None,
     """
     result = {"ran": False, "ok": False, "months_total": 0, "months_done": 0,
               "missing": 0, "new_games": 0, "problems": 0, "error": "",
-              "cancelled": False, "skipped": ""}
+              "cancelled": False, "skipped": "", "games_listed": 0,
+              "games_known": 0, "games_missing": 0, "failed": 0,
+              "force_full": bool(force_full)}
     username = (cfg_mod.get(cfg, "chesscom.username", "") or "").strip()
     if not username:
         result["skipped"] = "username 없음"
@@ -494,7 +496,7 @@ def reconcile_archives(cfg, known_ids, ingest_month, on_progress=None,
     try:
         archives = json.loads(get(base + "/archives").decode("utf-8")).get("archives") or []
     except Exception as exc:
-        result["error"] = f"아카이브 목록 실패: {exc}"
+        result["error"] = f"아카이브 목록 실패: {exc}"; result["failed"] = 1
         update_sync_state("reconcile", status="failed", username=username,
                           error=result["error"])
         return result
@@ -503,7 +505,7 @@ def reconcile_archives(cfg, known_ids, ingest_month, on_progress=None,
     months = all_months
     # 최근에 전체 대조를 마쳤으면 오래된 달을 매번 다시 받지 않는다 (#213).
     # 최근 2개월과 그때 없던 새 달만 보고, 전체는 30일에 한 번 돈다.
-    if (prev.get("status") == "complete" and prev.get("username") == username
+    if (not force_full and prev.get("status") == "complete" and prev.get("username") == username
             and prev.get("full_completed_at")):
         try:
             age_days = (datetime.now() - datetime.fromisoformat(
@@ -549,7 +551,7 @@ def reconcile_archives(cfg, known_ids, ingest_month, on_progress=None,
             try:
                 payload = json.loads(get(month_url).decode("utf-8"))
             except Exception as exc:
-                result["error"] = f"{label} 아카이브 실패: {exc}"
+                result["error"] = f"{label} 아카이브 실패: {exc}"; result["failed"] += 1
                 update_sync_state("reconcile", status="partial",
                                   done_months=done_months,
                                   missing_total=missing_total,
@@ -565,6 +567,9 @@ def reconcile_archives(cfg, known_ids, ingest_month, on_progress=None,
                 if m:
                     ids.append(m.group(1))
             missing = [i for i in ids if i not in known]
+            result["games_listed"] += len(ids)
+            result["games_known"] += len(ids) - len(missing)
+            result["games_missing"] += len(missing)
             new_here = 0
             if missing:
                 _progress(f"{label} 누락 {len(missing)}판 백필 중…")
@@ -572,7 +577,7 @@ def reconcile_archives(cfg, known_ids, ingest_month, on_progress=None,
                     pgn_text = get(month_url.rstrip("/") + "/pgn").decode(
                         "utf-8", errors="replace")
                 except Exception as exc:
-                    result["error"] = f"{label} PGN 받기 실패: {exc}"
+                    result["error"] = f"{label} PGN 받기 실패: {exc}"; result["failed"] += 1
                     update_sync_state("reconcile", status="partial",
                                       done_months=done_months,
                                       missing_total=missing_total,
@@ -582,7 +587,7 @@ def reconcile_archives(cfg, known_ids, ingest_month, on_progress=None,
                     return result
                 stats = ingest_month(pgn_text, month_url) or {}
                 if int(stats.get("errors") or 0):
-                    result["error"] = f"{label} PGN 처리 오류 {stats.get('errors')}개"
+                    result["error"] = f"{label} PGN 처리 오류 {stats.get('errors')}개"; result["failed"] += 1
                     update_sync_state("reconcile", status="partial",
                                       done_months=done_months,
                                       missing_total=missing_total,
@@ -621,6 +626,8 @@ def reconcile_archives(cfg, known_ids, ingest_month, on_progress=None,
     result["ok"] = True
     result["months_done"] = len(done_set)
     result["missing"] = missing_total
-    _progress(f"과거 대국 대조 완료 · 누락 {missing_total}판 채움",
+    _progress(f"과거 대국 대조 완료 · {len(all_months)}개월 중 {len(months)}개월 · "
+              f"목록 {result['games_listed']}판 · 이미 있음 {result['games_known']}판 · "
+              f"누락 {missing_total}판 채움",
               refresh=bool(result["new_games"]))
     return result

@@ -789,7 +789,10 @@ def _auto_catch_up_impl(
         "fetched": 0, "fetch_ok": True, "skipped_variant": 0, "purged_variant": 0,
         "skipped_files": 0, "reconciled_missing": 0, "months_done": 0,
         "months_total": 0, "full": bool(fetch_all), "bot_new_games": 0,
-        "bot_cooldown": False,
+        "bot_cooldown": False, "full_complete": False,
+        "human_listed": 0, "human_known": 0, "human_missing": 0,
+        "human_failed": 0, "bot_listed": 0, "bot_known": 0,
+        "bot_failed": 0,
     }
     _check_cancelled(is_cancelled)
     auto = bool(cfg_mod.get(cfg, "chesscom.auto_fetch", False)
@@ -811,12 +814,17 @@ def _auto_catch_up_impl(
                 classification_confidence=0.95)
         rec = chesscom_mod.reconcile_archives(
             cfg, db.chesscom_link_ids(), _ingest_month,
-            on_progress=on_progress, is_cancelled=is_cancelled)
+            on_progress=on_progress, is_cancelled=is_cancelled,
+            force_full=fetch_all)
         result["reconciled_missing"] = int(rec.get("missing") or 0)
         result["months_done"] = int(rec.get("months_done") or 0)
         result["months_total"] = int(rec.get("months_total") or 0)
         result["new_games"] += int(rec.get("new_games") or 0)
         result["problems"] += int(rec.get("problems") or 0)
+        result["human_listed"] = int(rec.get("games_listed") or 0)
+        result["human_known"] = int(rec.get("games_known") or 0)
+        result["human_missing"] = int(rec.get("games_missing") or rec.get("missing") or 0)
+        result["human_failed"] = int(rec.get("failed") or 0)
         if rec.get("error"):
             result["warnings"].append(rec["error"])
         return rec
@@ -851,6 +859,9 @@ def _auto_catch_up_impl(
         result["fetched"] += int(bot.get("new_games") or 0)
         result["errors"] += int(bot.get("errors") or 0)
         result["bot_cooldown"] = bool(bot.get("bot_cooldown"))
+        result["bot_listed"] = int(bot.get("listed") or bot.get("games_seen") or 0)
+        result["bot_known"] = int(bot.get("known_games") or 0)
+        result["bot_failed"] = int(bot.get("failed") or bot.get("errors") or 0)
         if bot.get("bot_cooldown"):
             chesscom_mod._record_bot_cooldown(bot.get("error") or "봇 조회 차단")
         elif bot.get("complete"):
@@ -868,7 +879,16 @@ def _auto_catch_up_impl(
     if root:
         _drive_and_local(cfg, result, on_progress, is_cancelled)
     if fetch_all and auto:
-        if rec.get("ok") and bot.get("complete") and not bot.get("errors"):
+        result["full_complete"] = bool(
+            rec.get("ok") and bot.get("complete") and not bot.get("errors")
+            and not bot.get("bot_cooldown"))
+        _note(on_progress,
+              f"전체 확인 {'완료' if result['full_complete'] else '미완료'} · "
+              f"사람 목록 {result['human_listed']}판/이미 있음 {result['human_known']}판/"
+              f"누락 {result['human_missing']}판/실패 {result['human_failed']}판 · "
+              f"봇 목록 {result['bot_listed']}판/이미 있음 {result['bot_known']}판/"
+              f"새 대국 {result['bot_new_games']}판/실패 {result['bot_failed']}판")
+        if result["full_complete"]:
             chesscom_mod.mark_full_fetch()
         else:
             chesscom_mod.update_sync_state(
