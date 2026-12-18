@@ -42,6 +42,59 @@ def _user_settings(cfg: Dict[str, Any]):
     return username, fallback
 
 
+def order_analysis_queue(pending, recent_full_games=500, old_sample_games=500):
+    """대규모 백로그 분석 순서 (#214).
+
+    depth를 낮추면 같은 약점 통계 안에 서로 다른 측정 기준이 섞인다.
+    그래서 오래된 대국도 설정 depth 그대로 분석하되, 최근 대국 전수
+    다음에는 오래된 대국을 소스별로 비례 배분하고 각 소스 안에서
+    시간순으로 고르게 뽑은 층화 표본을 먼저 둔다. 나머지는 그 뒤에
+    최근순으로 남아 다음 실행에서 이어서 분석된다. 표본에 들지 못한
+    대국은 분석 완료로 표시되지 않는다.
+    """
+    pending = list(pending or [])
+    recent_n = max(0, int(recent_full_games or 0))
+    sample_n = max(0, int(old_sample_games or 0))
+    if len(pending) <= recent_n + sample_n or sample_n == 0:
+        return [{**g, "_analysis_tier": "recent" if i < recent_n else "rest"}
+                for i, g in enumerate(pending)]
+    recent, rest = pending[:recent_n], pending[recent_n:]
+    by_source = {}
+    for g in rest:
+        by_source.setdefault(g.get("source") or "", []).append(g)
+    # 소스별 비례 배분(최대 나머지법), 각 소스 안에서는 시간순 균등 간격.
+    quotas = {}
+    remainders = []
+    for source, games in by_source.items():
+        exact = sample_n * len(games) / len(rest)
+        quotas[source] = int(exact)
+        remainders.append((exact - int(exact), source))
+    for _, source in sorted(remainders, reverse=True)[:sample_n - sum(quotas.values())]:
+        quotas[source] += 1
+    sampled_ids = set()
+    sampled = []
+    for source, games in by_source.items():
+        k = min(quotas.get(source, 0), len(games))
+        if not k:
+            continue
+        idx = sorted({(i * len(games)) // k for i in range(k)})
+        # 중복 제거로 모자라면 빈 자리부터 채운다.
+        j = 0
+        while len(idx) < k and j < len(games):
+            if j not in idx:
+                idx.append(j)
+            j += 1
+        for i in sorted(idx)[:k]:
+            sampled.append(games[i])
+            sampled_ids.add(games[i]["game_id"])
+    sampled.sort(key=lambda g: (str(g.get("played_at") or ""), str(g.get("game_id") or "")),
+                 reverse=True)
+    tail = [g for g in rest if g["game_id"] not in sampled_ids]
+    return ([{**g, "_analysis_tier": "recent"} for g in recent]
+            + [{**g, "_analysis_tier": "old_sample"} for g in sampled]
+            + [{**g, "_analysis_tier": "rest"} for g in tail])
+
+
 def _fill_missing_replies_with(sf, on_progress: Progress = None, limit: int = 500) -> int:
     """옛 실수의 '상대 응수'를 채운다(재분석 없이 엔진만 다시 돌림).
 
@@ -894,7 +947,10 @@ def _analyze_mistakes_impl(
         raise ValueError("설정에서 stockfish.exe 경로를 지정하세요.")
 
     username, fallback = _user_settings(cfg)
-    pending = db.games_needing_analysis(source)
+    recent_full = max(0, int(cfg_mod.get(cfg, "analysis.recent_full_games", 500) or 0))
+    old_sample = max(0, int(cfg_mod.get(cfg, "analysis.old_sample_games", 500) or 0))
+    max_minutes = max(0, int(cfg_mod.get(cfg, "analysis.max_minutes_per_run", 60) or 0))
+    pending = order_analysis_queue(db.games_needing_analysis(source), recent_full, old_sample)
 
     if not pending and auto_sync:
         root = cfg_mod.get(cfg, "local.pgn_folder", "") or ""
@@ -906,7 +962,8 @@ def _analyze_mistakes_impl(
                 raise
             except Exception as exc:  # 동기화 실패는 분석 결과를 막지 않는다
                 _note(on_progress, f"로컬 동기화 실패: {exc}")
-            pending = db.games_needing_analysis(source)
+            pending = order_analysis_queue(
+                db.games_needing_analysis(source), recent_full, old_sample)
 
     if not pending:
         counts = db.game_counts(source)
@@ -956,9 +1013,20 @@ def _analyze_mistakes_impl(
                 pass
     for fid, games in legacy_by_file.items():
         groups.append({"file_id": fid, "games": games, "text": None})
+    _order = {g["game_id"]: i for i, g in enumerate(pending)}
+    groups.sort(key=lambda gr: min(_order.get(g["game_id"], 0) for g in gr["games"]))
 
     stats = {"games": 0, "mistakes": 0, "problems": 0, "filled": 0}
     total_games = len(pending)
+    processed_ids = set()
+    budget_exhausted = False
+    run_started = time.monotonic()
+    if total_games > recent_full + old_sample:
+        _note(on_progress,
+              f"대규모 백로그 정책: 최근 {recent_full}판 전수 후 오래된 대국 "
+              f"층화 표본 {old_sample}판 우선 · depth {depth} 유지"
+              + (f" · 이번 실행 최대 {max_minutes}분, 나머지는 다음 실행에 재개"
+                 if max_minutes else ""))
     service = None
     if any(gr["text"] is None and not gr.get("lazy_pgn") and not gr["file_id"].startswith("local:") for gr in groups):
         service = drive.build_service()
@@ -968,6 +1036,8 @@ def _analyze_mistakes_impl(
         ) as sf:
             _note(on_progress, f"분석 시작 (depth {depth}, 스레드 {sf.threads})")
             for group in groups:
+                if budget_exhausted:
+                    break
                 file_id, games = group["file_id"], group["games"]
                 if is_cancelled and is_cancelled():
                     raise InterruptedError("작업이 중단되었습니다.")
@@ -997,6 +1067,10 @@ def _analyze_mistakes_impl(
                 for game in parser.iter_games(text):
                     if is_cancelled and is_cancelled():
                         raise InterruptedError("작업이 중단되었습니다.")
+                    if (max_minutes and processed_ids
+                            and time.monotonic() - run_started >= max_minutes * 60):
+                        budget_exhausted = True
+                        break
                     gid = parser.game_id(game)
                     if gid not in wanted:
                         if (group["text"] is not None or group.get("lazy_pgn")) and len(games) == 1:
@@ -1121,6 +1195,7 @@ def _analyze_mistakes_impl(
                         except Exception:
                             pass
                         db.mark_game_analyzed(gid)
+                        processed_ids.add(gid)
                     except InterruptedError:
                         raise
                     except Exception as exc:
@@ -1128,10 +1203,12 @@ def _analyze_mistakes_impl(
                             db.set_game_analysis_status(gid, "failed", error=str(exc)[:500], finished_at=__import__("time").time_ns() // 1_000_000_000)
                         except Exception:
                             pass
+                        processed_ids.add(gid)
                         _note(on_progress, f"게임 분석 실패, 건너뜀: {gid} ({exc})")
                         continue
             try:
-                stats["filled"] = _fill_missing_replies_with(sf, on_progress)
+                stats["filled"] = (0 if budget_exhausted
+                                   else _fill_missing_replies_with(sf, on_progress))
             except Exception as exc:
                 _note(on_progress, f"상대 응수 채우기 실패: {exc}")
     except InterruptedError:
@@ -1141,12 +1218,21 @@ def _analyze_mistakes_impl(
             pass
         _note(on_progress, "분석이 중단되었습니다. 남은 게임은 다시 실행할 수 있습니다.")
         raise
+    pending_remaining = max(0, len(pending) - len(processed_ids))
+    if budget_exhausted and pending_remaining:
+        _note(on_progress,
+              f"이번 실행 시간 예산({max_minutes}분) 도달: {pending_remaining}판 남음. "
+              "다시 분석을 누르면 이어서 합니다.")
     _note(on_progress, f"완료: 실수 {stats['mistakes']} / 복습문제 {stats['problems']}")
     return {
         **stats,
         "games_total": db.game_counts(source)["total"],
         "pending_before": len(pending),
-        "reason": "",
+        "pending_remaining": pending_remaining,
+        "budget_exhausted": budget_exhausted,
+        "recent_full_games": recent_full,
+        "old_sample_games": old_sample,
+        "reason": "budget" if budget_exhausted and pending_remaining else "",
     }
 
 

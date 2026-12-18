@@ -507,5 +507,8 @@ class MistakesTab(QWidget):
                 "분석할 대국이 없어요. 오늘 화면의 '대국 가져오기'로 PGN을 읽거나 "
                 "설정에서 드라이브 파일을 받아보세요."
             )
+        remaining = int(result.get("pending_remaining", 0) or 0)
+        if remaining:
+            msg += f"\n아직 {remaining}판 남았어요. 다시 분석을 누르면 이어서 합니다."
         self.lbl_stats.setText(msg.replace("\n", " "))
         QTimer.singleShot(4000, self.refresh)

@@ -306,6 +306,16 @@ class SettingsTab(QWidget):
             ),
         )
         sf_form.addRow(theme.label("실수 임계값(loss)", role="muted"), self.sp_threshold)
+        self.sp_recent_full = QSpinBox(); self.sp_recent_full.setRange(0, 100000)
+        self.sp_old_sample = QSpinBox(); self.sp_old_sample.setRange(0, 100000)
+        self.sp_analysis_minutes = QSpinBox(); self.sp_analysis_minutes.setRange(0, 1440)
+        self.sp_analysis_minutes.setSuffix("분 (0=제한 없음)")
+        sf_form.addRow(theme.label("최근 전수 분석 판수", role="muted"), self.sp_recent_full)
+        sf_form.addRow(theme.label("오래된 대국 표본 판수", role="muted"), self.sp_old_sample)
+        sf_form.addRow(theme.label("분석 1회 최대 시간", role="muted"), self.sp_analysis_minutes)
+        sf_form.addRow("", theme.label(
+            "대국이 많을 때 depth를 낮추지 않고 최근 전수 + 오래된 대국 층화 표본부터 분석해요. 나머지는 다음 실행에 이어서 합니다.",
+            role="small"))
 
         self.lbl_sf = collapsible_help(
             "Stockfish는 대국의 실수 분석에 사용해요. 엔진 없이도 기보 연습을 할 수 있어요.\n"
@@ -495,6 +505,10 @@ class SettingsTab(QWidget):
         self._sync_quality(self.sp_depth.value())
         self.sp_minutes.setValue(int(cfg_mod.get(c, "training.session_minutes", 7) or 7))
         self.sp_threshold.setValue(float(cfg_mod.get(c, "mistakes.loss_threshold", 0.80) or 0.80))
+        self.sp_recent_full.setValue(max(0, int(cfg_mod.get(c, "analysis.recent_full_games", 500) or 0)))
+        self.sp_old_sample.setValue(max(0, int(cfg_mod.get(c, "analysis.old_sample_games", 500) or 0)))
+        _am = cfg_mod.get(c, "analysis.max_minutes_per_run", 60)
+        self.sp_analysis_minutes.setValue(60 if _am is None else max(0, int(_am)))
         idx = self.cb_source.findData(cfg_mod.get(c, "training.default_source", "bot"))
         self.cb_source.setCurrentIndex(idx if idx >= 0 else 0)
         idx = self.cb_mode.findData(cfg_mod.get(c, "training.default_mode", "recall"))
@@ -519,6 +533,9 @@ class SettingsTab(QWidget):
         cfg_mod.set_(self.cfg, "stockfish.path", self.in_stockfish.text().strip())
         cfg_mod.set_(self.cfg, "stockfish.depth", int(self.sp_depth.value()))
         cfg_mod.set_(self.cfg, "mistakes.loss_threshold", float(self.sp_threshold.value()))
+        cfg_mod.set_(self.cfg, "analysis.recent_full_games", int(self.sp_recent_full.value()))
+        cfg_mod.set_(self.cfg, "analysis.old_sample_games", int(self.sp_old_sample.value()))
+        cfg_mod.set_(self.cfg, "analysis.max_minutes_per_run", int(self.sp_analysis_minutes.value()))
         cfg_mod.set_(self.cfg, "training.default_source", self.cb_source.currentData())
         cfg_mod.set_(self.cfg, "training.default_mode", self.cb_mode.currentData())
         cfg_mod.set_(self.cfg, "training.session_minutes", self.sp_minutes.value())
