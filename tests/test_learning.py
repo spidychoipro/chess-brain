@@ -319,5 +319,18 @@ class EngineTests(unittest.TestCase):
         self.assertIsNone(engine.find_mistake('', chess.STARTING_FEN, 'd2d4', engine=Fake()))
 
 
+class AttemptGradeTests(unittest.TestCase):
+    def test_retry_lower_than_first_try(self):
+        base = sr.SRState(reps=2, interval=6.0)
+        first = sr.review_state_for_attempt(base, correct=True, attempts=1)
+        retry = sr.review_state_for_attempt(base, correct=True, attempts=3)
+        self.assertEqual(sr.attempt_grade(correct=True, attempts=1), "first_try")
+        self.assertEqual(sr.attempt_grade(correct=True, attempts=3), "retry")
+        self.assertLess(retry.interval, first.interval)
+        self.assertEqual(sr.attempt_grade(correct=True, hint_used=True), "hint")
+        self.assertEqual(sr.attempt_grade(correct=False, revealed=True), "revealed")
+        self.assertEqual(sr.attempt_grade(correct=False), "failed")
+
+
 if __name__ == '__main__':
     unittest.main()
