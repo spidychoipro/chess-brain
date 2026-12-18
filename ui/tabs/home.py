@@ -7,6 +7,7 @@ from PySide6.QtWidgets import QGridLayout, QHBoxLayout, QPushButton, QVBoxLayout
 
 from core import config as cfg_mod
 from core import db
+from core.product import FREE_CORE_NOTICE
 from ui import theme
 
 
@@ -98,19 +99,19 @@ class HomeTab(QWidget):
         setup.addWidget(theme.label("처음 시작하기", role="h2"))
         setup.addWidget(
             theme.label(
-                "아래 세 가지만 준비하면 복습과 분석이 바로 돼요. 끝난 항목은 초록으로 표시됩니다.",
+                "PGN 파일을 가져오면 기보 연습을 바로 시작할 수 있어요. 실수 분석 설정은 선택 사항이에요.",
                 role="muted",
             )
         )
-        self.btn_setup_pgn = QPushButton("폴더 선택")
-        self.btn_setup_sf = QPushButton("찾아보기")
-        self.btn_setup_import = QPushButton("가져오기")
+        self.btn_setup_pgn = QPushButton("PGN 파일 선택")
+        self.btn_setup_sf = QPushButton("분석 설정")
+        self.btn_setup_import = QPushButton("세션 시작")
         for button in (self.btn_setup_pgn, self.btn_setup_sf, self.btn_setup_import):
             button.setProperty("variant", "ghost")
         self._setup_rows = [
-            _step_row("1", "PGN 폴더 지정", self.btn_setup_pgn),
-            _step_row("2", "Stockfish 경로", self.btn_setup_sf),
-            _step_row("3", "대국 가져오기", self.btn_setup_import),
+            _step_row("1", "대국 파일 가져오기", self.btn_setup_pgn),
+            _step_row("2", "실수 분석 설정 (선택)", self.btn_setup_sf),
+            _step_row("3", "오늘 학습 시작", self.btn_setup_import),
         ]
         for row in self._setup_rows:
             setup.addWidget(row)
@@ -123,6 +124,9 @@ class HomeTab(QWidget):
         layout.setContentsMargins(32, 24, 32, 24)
         layout.setSpacing(20)
         layout.addWidget(theme.label("오늘", role="h1"))
+        self.lbl_free = theme.label(FREE_CORE_NOTICE, role="small")
+        self.lbl_free.setWordWrap(True)
+        layout.addWidget(self.lbl_free)
         self.session_card = theme.card()
         session = QVBoxLayout(self.session_card)
         session.setContentsMargins(18, 16, 18, 16)
@@ -145,9 +149,9 @@ class HomeTab(QWidget):
         self.btn_human.clicked.connect(lambda: self.analyze.emit("human"))
         self.btn_bot.clicked.connect(lambda: self.analyze.emit("bot"))
         self.btn_all.clicked.connect(lambda: self.analyze.emit("both"))
-        self.btn_setup_pgn.clicked.connect(lambda: self.openSetup.emit("pgn"))
+        self.btn_setup_pgn.clicked.connect(self.openImport.emit)
         self.btn_setup_sf.clicked.connect(lambda: self.openSetup.emit("stockfish"))
-        self.btn_setup_import.clicked.connect(self.openImport.emit)
+        self.btn_setup_import.clicked.connect(self._start_session)
 
         self.refresh()
 
@@ -169,6 +173,7 @@ class HomeTab(QWidget):
         self._session_kind = "mistake" if mistakes else ("recall" if problems else ("exploration" if exploration else ""))
         count = len(mistakes or problems or exploration)
         self.btn_review.setEnabled(bool(count))
+        self.btn_setup_import.setEnabled(bool(count))
         if count:
             self.lbl_now.setText(f"오늘은 {count}문제를 함께 살펴봐요.")
             reasons = {
@@ -191,7 +196,7 @@ class HomeTab(QWidget):
             theme.set_state(self.lbl_now, "muted")
 
         steps = {
-            "pgn": bool(cfg_mod.get(cfg, "local.pgn_folder", "") or ""),
+            "pgn": games["total"] > 0,
             "stockfish": bool(cfg_mod.get(cfg, "stockfish.path", "") or ""),
             "import": games["total"] > 0,
         }
@@ -201,12 +206,11 @@ class HomeTab(QWidget):
             theme.set_state(row.mark, "success" if is_done else "")
             theme.set_state(row.text_label, "success" if is_done else "")
             row.button.setVisible(not is_done)
-        self.setup_card.setVisible(not all(steps.values()))
+        self.setup_card.setVisible(not games["total"])
 
         if not games["total"]:
             self.lbl_empty.setText(
-                "PGN 폴더가 지정돼 있으면 가져오기만 눌러도 대국이 채워져요. "
-                "경로는 '설정'에서 확인할 수 있어요."
+                "'대국 가져오기'에서 PGN 파일을 골라주세요. 파일을 가져오면 오늘 풀 문제를 준비해드려요."
             )
             self.lbl_empty.show()
             self.empty_icon.show()

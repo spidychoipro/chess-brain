@@ -140,8 +140,8 @@ class MistakesTab(QWidget):
                 "내 수",
                 "추천 수",
                 "응수",
-                "맞음",
-                "틀림",
+                "해결",
+                "다시 연습",
                 "다음 복습",
             ]
         )
@@ -267,7 +267,7 @@ class MistakesTab(QWidget):
         why = f"상대 응수 {reply_san}" if reply_san else "저장된 상대 응수 없음"
         self.lbl_preview.setText(
             f"{grade} · {loss_label(r)} · {why}\n"
-            f"맞음 {r['correct']} · 틀림 {r['wrong']} · 다음 복습 {_fmt_ts(r['due_at'])}"
+            f"해결 {r['correct']} · 다시 연습 {r['wrong']} · 다음 복습 {_fmt_ts(r['due_at'])}"
         )
 
     # -- data ---------------------------------------------------------------
@@ -318,7 +318,7 @@ class MistakesTab(QWidget):
                 item.setTextAlignment(Qt.AlignCenter)
                 item.setToolTip(
                     f"{loss_label(r)}\n내 수 {r['my_san']} · 추천 수 {r['best_san']} · 응수 {r.get('reply_san') or '-'}\n"
-                    f"맞음 {r['correct']} · 틀림 {r['wrong']} · 다음 복습 {_fmt_ts(r['due_at'])}"
+                    f"해결 {r['correct']} · 다시 연습 {r['wrong']} · 다음 복습 {_fmt_ts(r['due_at'])}"
                 )
                 self.table.setItem(i, c, item)
         self._on_row()
@@ -392,7 +392,7 @@ class MistakesTab(QWidget):
             item["practice"] = item["id"] in self._previewed
         if not items:
             self.lbl_stats.setText(
-                "복습할 실수가 없어요. 홈의 '대국 가져오기'로 PGN을 읽고 "
+                "지금 복습할 국면이 없어요. 오늘 화면의 '대국 가져오기'로 PGN을 읽고 "
                 "'사람전 분석'을 눌러보세요."
             )
             return
@@ -483,27 +483,27 @@ class MistakesTab(QWidget):
         if mistakes:
             msg = f"게임 {games}개 분석 완료 — 실수 {mistakes}개 / 복습문제 {problems}개."
             if filled:
-                msg += f"\n옛 실수의 상대 응수 {filled}개도 채웠다."
+                msg += f"\n기존 국면의 상대 응수 {filled}개도 채웠어요."
         elif games:
             msg = (
-                f"게임 {games}개 분석 완료 — 손실 0.8 을 넘는 실수는 없었다.\n"
-                "실수가 너무 적게 잡히면 설정에서 임계값을 낮춰라."
+                f"게임 {games}개를 분석했어요. 현재 기준에 맞는 새 복습 국면은 없어요.\n"
+                "더 작은 손실도 살펴보려면 고급 설정의 실수 임계값을 조정해주세요."
             )
         elif reason == "all_analyzed":
             if filled:
-                msg = f"새로 분석할 게임은 없다. 옛 실수의 상대 응수 {filled}개를 채웠다."
+                msg = f"새로 분석할 대국은 없어요. 기존 국면의 상대 응수 {filled}개를 채웠어요."
             else:
-                msg = "새로 분석할 게임이 없다. 이미 다 분석된 상태다."
+                msg = "가져온 대국을 모두 분석했어요. 오늘 세션에서 복습해보세요."
         elif not result.get("folder_ok", True):
             msg = (
-                "분석할 게임이 없고, 로컬 PGN 폴더도 못 찾았다:\n"
+                "분석할 대국과 로컬 PGN 폴더를 찾지 못했어요:\n"
                 f"{result.get('folder', '') or '(비어 있음)'}\n"
                 "설정에서 실제 폴더를 고르거나, 드라이브 문자(X:)를 쓰려면 "
-                "WinFsp 설치 후 '드라이브 마운트'가 붙어 있어야 한다."
+                "WinFsp를 설치하고 드라이브를 연결해주세요."
             )
         else:
             msg = (
-                "분석할 게임이 없어요. 홈의 '대국 가져오기'로 PGN을 읽거나 "
+                "분석할 대국이 없어요. 오늘 화면의 '대국 가져오기'로 PGN을 읽거나 "
                 "설정에서 드라이브 파일을 받아보세요."
             )
         self.lbl_stats.setText(msg.replace("\n", " "))

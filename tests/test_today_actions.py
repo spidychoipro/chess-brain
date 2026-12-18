@@ -43,6 +43,10 @@ class TodayActionTests(unittest.TestCase):
         self.assertIs(home.btn_import.parentWidget(), home.status_card)
         self.assertFalse(home.btn_review.isEnabled())
         self.assertTrue(home.lbl_reason.text())
+        chosen = []
+        home.openImport.connect(lambda: chosen.append(True))
+        home.btn_setup_pgn.click()
+        self.assertEqual(chosen, [True])
 
     def test_due_mistake_starts_review_with_reason_and_estimate(self):
         db.add_mistake(fen=chess.STARTING_FEN, context_sans="", my_san="a3", best_san="e4",
