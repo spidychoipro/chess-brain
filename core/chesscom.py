@@ -70,11 +70,29 @@ def log_path() -> Path:
     return utils.data_dir() / LOG_NAME
 
 
-def _append_log(line: str) -> None:
-    """도구 출력을 파일에도 남itin다. 로그 실패가 수집을 막으면 안 된다."""
+_LOG_BUFFER: list = []
+_LOG_BUFFER_MAX = 200
+
+
+def _append_log(line: str, flush: bool = False) -> None:
+    """도구 출력을 파일에도 남긴다. 로그 실패가 수집을 막으면 안 된다.
+
+    전체 확인에서는 출력이 수천 줄이라 줄마다 파일을 열면 그 자체가
+    병목이 된다. 모아서 한 번에 쓴다 (#209).
+    """
+    _LOG_BUFFER.append(f"{datetime.now():%Y-%m-%d %H:%M:%S} {line}\n")
+    if flush or len(_LOG_BUFFER) >= _LOG_BUFFER_MAX:
+        _flush_log()
+
+
+def _flush_log() -> None:
+    if not _LOG_BUFFER:
+        return
+    chunk = "".join(_LOG_BUFFER)
+    _LOG_BUFFER.clear()
     try:
         with log_path().open("a", encoding="utf-8") as f:
-            f.write(f"{datetime.now():%Y-%m-%d %H:%M:%S} {line}\n")
+            f.write(chunk)
     except OSError:
         pass
 
@@ -177,9 +195,10 @@ def fetch_recent(
         # "몇 판 봤고 몇 판 남았는지"가 보여야 언제 끝나는지 감이 온다.
         total = 0
         done = 0
+        last_report = 0.0
 
         def _report(line: str) -> None:
-            nonlocal total, done
+            nonlocal total, done, last_report
             if not on_progress:
                 return
             text = line.strip()
@@ -191,6 +210,11 @@ def fetch_recent(
                     total, done = count, 0
             if ".pgn" in text.lower():
                 done += 1
+            # 줄마다 UI로 보내면 전체 확인에서 콜백 자체가 병목이 된다 (#209).
+            now = time.monotonic()
+            if now - last_report < 0.15 and done < total:
+                return
+            last_report = now
             if total:
                 on_progress({"done": min(done, total), "total": total, "message": text})
             else:
@@ -218,6 +242,7 @@ def fetch_recent(
                 _report(line)
 
         code = proc.wait(timeout=max(1, deadline - time.monotonic()))
+        _flush_log()
         output = "\n".join(lines)
         match = _SAVED.search(output)
         result["ran"] = True
@@ -234,6 +259,7 @@ def fetch_recent(
             if on_progress:
                 on_progress(done)
     except InterruptedError:
+        _flush_log()
         if proc is not None and proc.poll() is None:
             jobs.terminate_tree(proc)
         result["cancelled"] = True
@@ -241,6 +267,7 @@ def fetch_recent(
         _append_log("[취소] chess.com 수집 취소")
         raise
     except subprocess.TimeoutExpired:
+        _flush_log()
         if proc is not None:
             jobs.terminate_tree(proc)
         result["error"] = (
@@ -250,6 +277,7 @@ def fetch_recent(
         if on_progress:
             on_progress(result["error"])
     except Exception as exc:
+        _flush_log()
         result["error"] = f"chess.com 수집 실패: {exc}"
         _append_log(f"[실패] {result['error']}")
         if on_progress:

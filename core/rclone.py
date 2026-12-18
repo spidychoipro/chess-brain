@@ -69,7 +69,11 @@ def build_copy_cmd(exe: str, remote: str, dest: str, config: str = "") -> List[s
         remote,
         dest,
         "--include", "*.pgn",
-        "--transfers", "4",
+        # 전체 확인은 파일 목록 읽기가 대부분이다. 재귀 목록을 한 번에
+        # 받고 작은 파일을 더 병렬로 확인/전송한다 (#209).
+        "--fast-list",
+        "--transfers", "8",
+        "--checkers", "16",
         # 자동 확인에서 network가 막혀도 앱이 멈추지 않게 상한을 둔다.
         "--contimeout", "10s",
         "--timeout", "30s",

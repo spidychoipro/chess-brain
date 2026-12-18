@@ -902,6 +902,67 @@ def mark_import_file(file_id: str, signature: str) -> None:
         conn.close()
 
 
+def import_file_signatures() -> Dict[str, str]:
+    """모든 import 지문을 한 번의 연결로 읽는다 (#209 전체 확인 속도)."""
+    conn = connect()
+    try:
+        conn.execute(
+            "CREATE TABLE IF NOT EXISTS import_files "
+            "(file_id TEXT PRIMARY KEY, signature TEXT NOT NULL, processed_at INTEGER NOT NULL)"
+        )
+        return {r["file_id"]: r["signature"] for r in conn.execute(
+            "SELECT file_id, signature FROM import_files")}
+    finally:
+        conn.close()
+
+
+def mark_import_files(marks: Dict[str, str]) -> None:
+    """import 지문을 한 번의 연결/커밋으로 기록한다 (#209)."""
+    if not marks:
+        return
+    conn = connect()
+    try:
+        conn.execute(
+            "CREATE TABLE IF NOT EXISTS import_files "
+            "(file_id TEXT PRIMARY KEY, signature TEXT NOT NULL, processed_at INTEGER NOT NULL)"
+        )
+        ts = now_ts()
+        conn.executemany(
+            "INSERT INTO import_files(file_id, signature, processed_at) VALUES(?,?,?) "
+            "ON CONFLICT(file_id) DO UPDATE SET signature=excluded.signature, "
+            "processed_at=excluded.processed_at",
+            [(fid, sig, ts) for fid, sig in marks.items()],
+        )
+        conn.commit()
+    finally:
+        conn.close()
+
+
+def canonical_game_ids() -> set:
+    """처리 완료+원본 보유 게임 ID 전체를 한 번에 읽는다 (#209)."""
+    conn = connect()
+    try:
+        return {r["game_id"] for r in conn.execute(
+            "SELECT game_id FROM games WHERE processed AND pgn_text != '' "
+            "AND headers_json != ''")}
+    finally:
+        conn.close()
+
+
+def excluded_game_ids() -> set:
+    """변종 제외 게임 ID 전체를 한 번에 읽는다 (#209)."""
+    conn = connect()
+    try:
+        exists = conn.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='excluded_games'"
+        ).fetchone()
+        if not exists:
+            return set()
+        return {r["game_id"] for r in conn.execute("SELECT game_id FROM excluded_games")}
+    finally:
+        conn.close()
+
+
 def game_is_canonical(game_id: str) -> bool:
     """처리 완료 + 원본 PGN/헤더가 있으면 재추출 없이 건너뛸 수 있다."""
     conn = connect()
