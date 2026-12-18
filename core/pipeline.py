@@ -753,9 +753,34 @@ def _auto_catch_up_impl(
             result["warnings"].append(fetch["error"])
         return fetch
 
+    def _reconcile():
+        def _ingest_month(pgn_text, month_url):
+            return ingest_pgn_text(
+                pgn_text, "human", cfg,
+                file_id="chesscom-archive:" + month_url,
+                on_progress=on_progress, is_cancelled=is_cancelled,
+                purge_variants=False)
+        try:
+            rec = chesscom_mod.reconcile_archives(
+                cfg, db.chesscom_link_ids(), _ingest_month,
+                on_progress=on_progress, is_cancelled=is_cancelled)
+        except InterruptedError:
+            raise
+        result["reconciled_missing"] = int(rec.get("missing") or 0)
+        result["months_done"] = int(rec.get("months_done") or 0)
+        result["months_total"] = int(rec.get("months_total") or 0)
+        result["new_games"] += int(rec.get("new_games") or 0)
+        result["problems"] += int(rec.get("problems") or 0)
+        if rec.get("error"):
+            result["warnings"].append(rec["error"])
+        return rec
+
     if not fetch_all:
-        _fetch(False)
+        fetch = _fetch(False)
         _drive_and_local(cfg, result, on_progress, is_cancelled)
+        if fetch.get("bot_cooldown"):
+            # 봇 조회 보류 중에도 사람 대국은 아카이브로 반영한다 (#223).
+            _reconcile()
         return result
 
     # 1) 최근 먼저: 오래된 전체 확인을 기다리지 않고 새 대국부터 반영.
@@ -768,31 +793,14 @@ def _auto_catch_up_impl(
                         "message": "최근 대국 반영 완료 · 과거 대국 대조를 백그라운드에서 계속합니다"})
 
     # 2) 아카이브 월별 ID 대조: 초기 누락(#5·#8 같은 구멍) 백필.
-    def _ingest_month(pgn_text, month_url):
-        return ingest_pgn_text(
-            pgn_text, "human", cfg,
-            file_id="chesscom-archive:" + month_url,
-            on_progress=on_progress, is_cancelled=is_cancelled,
-            purge_variants=False)
-    try:
-        rec = chesscom_mod.reconcile_archives(
-            cfg, db.chesscom_link_ids(), _ingest_month,
-            on_progress=on_progress, is_cancelled=is_cancelled)
-    except InterruptedError:
-        # 이미 채운 달은 DB에 있고 체크포인트도 남았다. 다음에 이어서.
-        raise
-    result["reconciled_missing"] = int(rec.get("missing") or 0)
-    result["months_done"] = int(rec.get("months_done") or 0)
-    result["months_total"] = int(rec.get("months_total") or 0)
-    result["new_games"] += int(rec.get("new_games") or 0)
-    result["problems"] += int(rec.get("problems") or 0)
-    if rec.get("error"):
-        result["warnings"].append(rec["error"])
+    _reconcile()
 
     # 3) 봇 등 아카이브 API에 없는 과거는 외부 도구 --all 로 마저 확인.
     _check_cancelled(is_cancelled)
-    _fetch(True)
-    _drive_and_local(cfg, result, on_progress, is_cancelled)
+    fetch = _fetch(True)
+    # 봇 쿨다운으로 도구가 안 돌았으면 같은 폴더를 또 스캔하지 않는다 (#223).
+    if fetch.get("ran") or fetch.get("new"):
+        _drive_and_local(cfg, result, on_progress, is_cancelled)
     return result
 
 

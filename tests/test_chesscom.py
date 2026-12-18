@@ -43,6 +43,9 @@ class ChesscomFetchTests(unittest.TestCase):
         cfg_mod.set_(self.cfg, 'chesscom.sync_script', str(self.script))
         cfg_mod.set_(self.cfg, 'chesscom.python', 'python-stub')
         cfg_mod.set_(self.cfg, 'chesscom.auto_fetch', True)
+        self.state_patch = patch.object(
+            chesscom, '_sync_state_path', return_value=self.root / 'state.json')
+        self.state_patch.start()
         self.log_patch = patch.object(chesscom, '_append_log')
         self.log_patch.start()
         self.real_mark_full = chesscom.mark_full_fetch
@@ -50,6 +53,7 @@ class ChesscomFetchTests(unittest.TestCase):
         self.mark_patch.start()
 
     def tearDown(self):
+        self.state_patch.stop()
         self.mark_patch.stop()
         self.log_patch.stop()
         self.temp.cleanup()
@@ -128,6 +132,33 @@ class ChesscomFetchTests(unittest.TestCase):
             result = chesscom.fetch_recent(self.cfg)
         self.assertFalse(result['ok'])
         self.assertIn('900초', result['error'])
+
+    def test_bot_http_failure_records_cooldown_and_skips_next_run(self):
+        result, _ = self._run(lines=(
+            '[WARN] 체스닷컴 봇 게임 목록 조회 실패: HTTP 403',
+            '사람 게임: API 에서 86개 확인', '새로 저장 0개'))
+        self.assertTrue(result['bot_cooldown'])
+        self.assertIsNotNone(chesscom.bot_cooldown_until())
+        with patch.object(chesscom.subprocess, 'Popen') as popen:
+            again = chesscom.fetch_recent(self.cfg)
+        popen.assert_not_called()  # 쿨다운 중 도구 재실행 없음 (#223)
+        self.assertTrue(again['ok'])
+        self.assertTrue(again['bot_cooldown'])
+
+    def test_bot_525_also_cools_down(self):
+        result, _ = self._run(lines=(
+            '봇 게임 목록 조회 실패: HTTP 525', '새로 저장 0개'))
+        self.assertTrue(result['bot_cooldown'])
+
+    def test_stalled_tool_is_cut_and_cooled_down(self):
+        fake = FakePopen([])
+        with patch.object(chesscom.subprocess, 'Popen', return_value=fake), \
+             patch.object(chesscom.Queue, 'get', side_effect=Empty), \
+             patch.object(chesscom.time, 'monotonic', side_effect=[0, 200]):
+            result = chesscom.fetch_recent(self.cfg)
+        self.assertTrue(result['bot_cooldown'])
+        self.assertIn('응답이 없어', result['error'])
+        self.assertIsNotNone(chesscom.bot_cooldown_until())
 
     def test_missing_script_reports_error(self):
         cfg_mod.set_(self.cfg, 'chesscom.sync_script', str(self.root / 'none.py'))

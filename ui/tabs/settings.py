@@ -858,12 +858,14 @@ class SettingsTab(QWidget):
         from core import pipeline as pipeline_mod
 
         self._collect()
+        from core import chesscom as chesscom_mod
         self._run(
             self.btn_fetch_now,
             pipeline_mod.auto_catch_up,
             "chess.com에서 받는 중…",
             cfg=self.cfg,
-            fetch_all=True,
+            # 수동 버튼도 전체가 due일 때만 전체로 돈다 (#223).
+            fetch_all=chesscom_mod.should_full_fetch(),
         )
 
     def _open_fetch_log(self) -> None:
