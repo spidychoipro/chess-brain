@@ -11,11 +11,11 @@ from ui import theme
 
 
 def _stat_card(big: str, caption: str) -> QWidget:
-    card = theme.card()
+    card = theme.card(flat=True)
     lay = QVBoxLayout(card)
-    lay.setContentsMargins(18, 16, 18, 16)
+    lay.setContentsMargins(10, 8, 10, 8)
     lay.setSpacing(4)
-    lay.addWidget(theme.label(big, role="big"))
+    lay.addWidget(theme.label(big, role="h2"))
     lay.addWidget(theme.label(caption, role="caption"))
     return card
 
@@ -43,6 +43,7 @@ class HomeTab(QWidget):
     openImport = Signal()
     openSetup = Signal(str)
     analyze = Signal(str)
+    openTraining = Signal(str)
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -50,10 +51,14 @@ class HomeTab(QWidget):
         self.lbl_now = theme.label("", role="h2")
         self.lbl_now.setWordWrap(True)
 
-        self.btn_review = QPushButton("복습 시작")
+        self.lbl_reason = theme.label("", role="muted")
+        self.lbl_reason.setWordWrap(True)
+        self.lbl_time = theme.label("", role="small")
+        self.btn_review = QPushButton("오늘 세션 시작")
         self.btn_review.setProperty("variant", "primary")
         self.btn_review.setToolTip("복습할 시간이 된 실수와 새 실수를 풉니다.")
         self.btn_import = QPushButton("대국 가져오기")
+        self.btn_import.setProperty("variant", "ghost")
         self.btn_import.setToolTip("지정한 PGN 폴더에서 새 대국을 읽습니다.")
         self.btn_human = QPushButton("사람전 분석")
         self.btn_bot = QPushButton("봇전 분석")
@@ -66,7 +71,6 @@ class HomeTab(QWidget):
 
         actions = QHBoxLayout()
         actions.setSpacing(8)
-        actions.addWidget(self.btn_review)
         actions.addWidget(self.btn_import)
         actions.addStretch(1)
         actions.addWidget(self.btn_human)
@@ -79,7 +83,7 @@ class HomeTab(QWidget):
         self.card_today = _stat_card("-", "오늘 푼 항목")
 
         grid = QGridLayout()
-        grid.setSpacing(16)
+        grid.setSpacing(8)
         for column, card in enumerate(
             (self.card_due_m, self.card_due_p, self.card_new, self.card_today)
         ):
@@ -119,15 +123,24 @@ class HomeTab(QWidget):
         layout.setContentsMargins(32, 24, 32, 24)
         layout.setSpacing(20)
         layout.addWidget(theme.label("오늘", role="h1"))
-        layout.addWidget(self.lbl_now)
-        layout.addLayout(actions)
+        self.session_card = theme.card()
+        session = QVBoxLayout(self.session_card)
+        session.setContentsMargins(18, 16, 18, 16)
+        for widget in (self.lbl_now, self.lbl_reason, self.lbl_time, self.btn_review):
+            session.addWidget(widget)
+        layout.addWidget(self.session_card)
+        self.status_card = theme.card(flat=True)
+        status = QVBoxLayout(self.status_card)
+        status.addWidget(theme.label("대국 준비", role="caption"))
+        status.addLayout(actions)
+        layout.addWidget(self.status_card)
         layout.addLayout(grid)
         layout.addWidget(self.setup_card)
         layout.addWidget(self.empty_icon)
         layout.addWidget(self.lbl_empty)
         layout.addStretch(1)
 
-        self.btn_review.clicked.connect(self.openReview.emit)
+        self.btn_review.clicked.connect(self._start_session)
         self.btn_import.clicked.connect(self.openImport.emit)
         self.btn_human.clicked.connect(lambda: self.analyze.emit("human"))
         self.btn_bot.clicked.connect(lambda: self.analyze.emit("bot"))
@@ -149,17 +162,31 @@ class HomeTab(QWidget):
         self._set_number(self.card_new, str(mc["unreviewed"]))
         self._set_number(self.card_today, str(today["total"]))
 
-        if not games["total"]:
+        mistakes = db.mistakes_due(limit=10)
+        problems = [] if mistakes else db.problems_due(limit=10, origin="line", exploration_only=False)
+        exploration = [] if mistakes or problems else db.problems_due(limit=10, exploration_only=True)
+        self._session_kind = "mistake" if mistakes else ("recall" if problems else ("exploration" if exploration else ""))
+        count = len(mistakes or problems or exploration)
+        self.btn_review.setEnabled(bool(count))
+        if count:
+            self.lbl_now.setText(f"오늘은 {count}문제를 함께 살펴봐요.")
+            reasons = {
+                "mistake": "복습할 시간이 된 국면과 새 국면에서 더 나은 수를 찾아봐요.",
+                "recall": "내 대국의 다음 수를 재현하며 기보 읽기를 연습해요.",
+                "exploration": "탐색에서 직접 저장한 해법을 다시 찾아봐요.",
+            }
+            self.lbl_reason.setText(reasons[self._session_kind])
+            self.lbl_time.setText(f"예상 약 {max(1, (count * 40 + 59) // 60)}분 · 문제당 약 40초 기준")
+            theme.set_state(self.lbl_now, "accent")
+        elif not games["total"]:
             self.lbl_now.setText("아직 가져온 대국이 없어요. '대국 가져오기'부터 눌러보세요.")
-            theme.set_state(self.lbl_now, "accent")
-        elif mc["due"]:
-            self.lbl_now.setText(f"복습할 실수 {mc['due']}개가 있어요. '복습 시작'을 눌러보세요.")
-            theme.set_state(self.lbl_now, "accent")
-        elif mc["unreviewed"]:
-            self.lbl_now.setText(f"새 실수 {mc['unreviewed']}개가 쌓였어요. 한 번 풀어보세요.")
+            self.lbl_reason.setText("보유한 PGN 대국을 가져오면 오늘 풀 문제를 준비할 수 있어요.")
+            self.lbl_time.setText("대국을 가져온 뒤 예상 시간을 알려드려요.")
             theme.set_state(self.lbl_now, "accent")
         else:
             self.lbl_now.setText("오늘 할 복습은 없어요. 새 대국을 가져오거나 분석해 보세요.")
+            self.lbl_reason.setText("다음 복습 시간이 되면 오늘 세션을 다시 안내해드려요.")
+            self.lbl_time.setText("지금은 예정된 세션이 없어요.")
             theme.set_state(self.lbl_now, "muted")
 
         steps = {
@@ -195,6 +222,12 @@ class HomeTab(QWidget):
 
     def _set_number(self, card: QWidget, value: str) -> None:
         for child in card.findChildren(QWidget):
-            if child.property("role") == "big":
+            if child.property("role") == "h2":
                 child.setText(value)
                 return
+
+    def _start_session(self) -> None:
+        if self._session_kind == "mistake":
+            self.openReview.emit()
+        elif self._session_kind:
+            self.openTraining.emit(self._session_kind)
