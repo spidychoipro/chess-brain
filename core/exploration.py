@@ -6,9 +6,21 @@ UI와 분리되어 테스트하기 쉽게 유지한다. 원래 구면(start_fen)
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import List, Optional
+from typing import Any, Dict, List, Optional
 
 import chess
+
+PREDICTIONS = ("good", "bad", "unsure")
+PREDICTION_LABELS = {
+    "good": "좋음",
+    "bad": "나쁨",
+    "unsure": "모르겠음",
+}
+_PREDICTION_ALIASES = {
+    "good": "good", "좋음": "good",
+    "bad": "bad", "나쁨": "bad",
+    "unsure": "unsure", "모르겠음": "unsure", "모름": "unsure",
+}
 
 
 def _starting_fen() -> str:
@@ -97,3 +109,54 @@ class ExploreState:
         for u in (moves or []):
             st.push_uci(u)
         return st
+
+
+def normalize_prediction(value: Optional[str]) -> str:
+    if value is None:
+        return "unsure"
+    v = str(value).strip().lower()
+    return _PREDICTION_ALIASES.get(v, "unsure")
+
+
+def build_result_summary(compare: Optional[Dict[str, Any]] = None) -> str:
+    # 탐색 종료 시 비교 결과를 사람이 읽을 짧은 요약으로 남긴다.
+    if not compare:
+        return "비교 결과 없음"
+    parts: List[str] = []
+    best = compare.get("best")
+    original = compare.get("original")
+    alts = compare.get("alternatives") or []
+    if best:
+        parts.append(f"최선 {best.get('san') or best.get('uci')}")
+    if original:
+        parts.append(f"원래 수 {original.get('san') or original.get('uci')}")
+        if best and original.get("uci") != best.get("uci"):
+            parts.append("원래 수는 최선과 다름")
+    if alts:
+        alt = alts[0]
+        parts.append(f"대안 {alt.get('san') or alt.get('uci')}")
+        if best and alt.get("eval") is not None and best.get("eval") is not None:
+            diff = float(best["eval"]) - float(alt["eval"])
+            parts.append(f"최선 대비 {diff:+.2f}")
+    return " · ".join(parts) if parts else "비교 결과 없음"
+
+
+def save_exploration_record(
+    state: "ExploreState",
+    *,
+    prediction: Optional[str] = None,
+    compare: Optional[Dict[str, Any]] = None,
+    game_id: Optional[str] = None,
+    decision_id: Optional[int] = None,
+) -> int:
+    # 예측과 결과 요약을 붙여 explorations 테이블에 저장한다.
+    from core import db
+
+    return db.save_exploration(
+        game_id=game_id,
+        decision_id=decision_id,
+        start_fen=state.start_fen,
+        moves=list(state.moves),
+        prediction=normalize_prediction(prediction),
+        result_summary=build_result_summary(compare),
+    )
