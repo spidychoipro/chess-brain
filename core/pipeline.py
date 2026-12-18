@@ -1302,6 +1302,97 @@ class _EnginePool:
         self._engines = []
 
 
+def _audit_screening_queue(cfg, on_progress=None, is_cancelled=None, *, max_seconds=None):
+    """놓친 실수 감사 (#231): 스크리닝 비후보를 확정 분석한다.
+
+    첫 분석 결과를 막지 않도록 호출 쪽에서 시간 예산을 주고, 남은
+    큐는 DB에 남아 다음 실행에 재개된다. 늦게 찾은 실수는
+    analysis_stage='audit_confirmed'로 구분해 카드로 추가한다.
+    """
+    if not bool(cfg_mod.get(cfg, "analysis.audit_enabled", True)):
+        return {**db.analysis_audit_stats(), "audited": 0, "missed": 0}
+    if max_seconds is None:
+        max_seconds = int(cfg_mod.get(cfg, "analysis.audit_seconds_per_run", 120) or 0)
+    if max_seconds <= 0 or not db.pending_analysis_audit(1):
+        return {**db.analysis_audit_stats(), "audited": 0, "missed": 0}
+    sf_path = engine_mod.resolve_engine_path(cfg_mod.get(cfg, "stockfish.path", ""))
+    if not engine_mod.engine_available(sf_path):
+        return {**db.analysis_audit_stats(), "audited": 0, "missed": 0}
+    depth = max(4, min(16, int(cfg_mod.get(cfg, "stockfish.depth", 12) or 12)))
+    threshold = float(cfg_mod.get(cfg, "mistakes.loss_threshold", 0.80) or 0.80)
+    skip_lost = bool(cfg_mod.get(cfg, "mistakes.skip_lost_positions", True))
+    hash_mb = int(cfg_mod.get(cfg, "stockfish.hash_mb", 256) or 256)
+    workers_cfg = int(cfg_mod.get(cfg, "analysis.workers", 0) or 0)
+    workers = max(1, min(8, workers_cfg or engine_mod.default_workers()))
+    started = time.monotonic(); audited = 0; missed = 0
+    _note(on_progress, "놓친 실수 감사 중 (뒤에서 천천히 확정 분석)...")
+    with engine_mod.Stockfish(sf_path, depth, threads=1, hash_mb=hash_mb) as sf:
+        pool = _EnginePool(sf, sf_path, depth, hash_mb, workers, screening=False)
+        try:
+            while time.monotonic() - started < max_seconds:
+                if is_cancelled and is_cancelled():
+                    raise InterruptedError("작업이 중단되었습니다.")
+                batch = db.pending_analysis_audit(50)
+                if not batch:
+                    break
+                computed = pool.compute(
+                    [(b["fen"], b["played_uci"]) for b in batch],
+                    threshold=threshold, skip_lost=skip_lost)
+                for item, (res, cache_hit, prov) in zip(batch, computed):
+                    loss = res.loss if res else prov.get("loss")
+                    is_missed = res is not None
+                    if res is not None:
+                        raw = {"fen": item["fen"], "ply": item["ply"],
+                               "my_san": res.my_san, "best_san": res.best_san,
+                               "reply_san": res.reply_san, "loss": res.loss,
+                               "mate_before": res.mate_before, "mate_after": res.mate_after,
+                               "best_line": res.best_line, "reply_line": res.reply_line,
+                               "eval_before": res.eval_before}
+                        theme = curriculum.classify(raw)
+                        mid = db.add_mistake(
+                            fen=item["fen"], context_sans=item.get("context_sans") or "",
+                            my_san=res.my_san, best_san=res.best_san,
+                            eval_before=res.eval_before, eval_after=res.eval_after,
+                            loss=res.loss, source_game_id=item["game_id"],
+                            source=item["source"], ply=item["ply"],
+                            reply_san=res.reply_san, accepted_sans=res.accepted_sans,
+                            best_line=res.best_line, reply_line=res.reply_line,
+                            mate_before=res.mate_before, mate_after=res.mate_after,
+                            theme=theme, explanation=curriculum.explain(raw, theme),
+                            analysis_stage="audit_confirmed")
+                        if mid and res.best_san:
+                            db.add_problem(
+                                fen=item["fen"], context_sans=item.get("context_sans") or "",
+                                target_san=res.best_san, source_game_id=item["game_id"],
+                                source=item["source"], ply=item["ply"],
+                                origin="mistake", mistake_id=mid)
+                    # 확정 손실로 의사결정 통계를 교체한다(스크리닝 값과 섞지 않음).
+                    if loss is not None:
+                        dec = db.get_decisions_map(item["game_id"]).get(item["ply"])
+                        db.save_analysis_batch(item["game_id"], [(item["ply"], float(loss))], [{
+                            "decision_id": dec["id"] if dec else None,
+                            "fen": item["fen"], "played_uci": item["played_uci"],
+                            "best_san": res.best_san if res else prov.get("best_san", ""),
+                            "loss": loss,
+                            "eval_before": res.eval_before if res else prov.get("eval_before"),
+                            "eval_after": res.eval_after if res else prov.get("eval_after"),
+                            "engine_name": getattr(sf, "engine_name", "") or "stockfish",
+                            "engine_version": getattr(sf, "engine_version", "") or "",
+                            "depth": depth, "cache_hit": cache_hit, "multipv": 3,
+                            "options_hash": prov.get("options_hash", ""),
+                            "candidates": prov.get("candidates") or []}])
+                    db.complete_analysis_audit(item["id"], loss, is_missed)
+                    audited += 1; missed += 1 if is_missed else 0
+        finally:
+            pool.close()
+    stats = db.analysis_audit_stats()
+    _note(on_progress,
+          f"감사 {audited}수 완료 · 놓친 실수 {missed}개 추가 · "
+          f"감사 대기 {stats['pending']}수")
+    return {**stats, "audited": audited, "missed": missed}
+
+
+
 def _analyze_mistakes_impl(
     cfg: Dict[str, Any],
     source: Optional[str] = "human",
@@ -1368,11 +1459,13 @@ def _analyze_mistakes_impl(
             _note(on_progress, "새로 분석할 게임이 없습니다. (이미 다 분석됨)")
             # 게임은 다 분석돼도 옛 실수의 상대 응수는 아직 비어 있을 수 있다.
             filled = fill_missing_replies(cfg, on_progress)
+            audit = _audit_screening_queue(cfg, on_progress, is_cancelled)
         elif not folder_ok:
             _note(on_progress, f"분석할 게임이 없고 로컬 PGN 폴더도 못 찾음: {root or '(비어 있음)'}")
         else:
             _note(on_progress, "분석할 게임이 없습니다. 먼저 PGN 을 동기화하세요.")
         return {
+            "audit": audit if reason == "all_analyzed" else db.analysis_audit_stats(),
             "games": 0,
             "mistakes": 0,
             "problems": 0,
@@ -1525,6 +1618,7 @@ def _analyze_mistakes_impl(
                             decisions = {}
                         batch_losses = []
                         batch_evals = []
+                        audit_items = []
                         for (ln, move), (res, cache_hit, prov) in zip(prepared, computed):
                             last_options_hash = prov.get("options_hash", "")
                             if cache_hit:
@@ -1548,6 +1642,12 @@ def _analyze_mistakes_impl(
                                 "multipv": prov.get("multipv", 3),
                                 "options_hash": prov.get("options_hash", ""),
                                 "candidates": prov.get("candidates") or []})
+                            if prov.get("stage") == "screening":
+                                audit_items.append({
+                                    "game_id": gid, "ply": ln.ply, "fen": ln.fen_before,
+                                    "played_uci": move.uci(),
+                                    "context_sans": ln.context_sans, "source": gsource,
+                                    "screen_loss": prov.get("loss")})
                             if res is None:
                                 continue
                             item = {
@@ -1592,6 +1692,10 @@ def _analyze_mistakes_impl(
                                 )
                                 if pid:
                                     stats["problems"] += 1
+                        try:
+                            db.enqueue_analysis_audit(audit_items)
+                        except Exception:
+                            pass
                         try:
                             db.save_analysis_batch(gid, batch_losses, batch_evals)
                         except Exception:
@@ -1649,9 +1753,19 @@ def _analyze_mistakes_impl(
         _note(on_progress,
               f"이번 실행 시간 예산({max_minutes}분) 도달: {pending_remaining}판 남음. "
               "다시 분석을 누르면 이어서 합니다.")
+    audit = {"audited": 0, "missed": 0}
+    if not budget_exhausted:
+        try:
+            audit = _audit_screening_queue(cfg, on_progress, is_cancelled)
+            stats["mistakes"] += audit.get("missed", 0)
+        except InterruptedError:
+            raise
+        except Exception as exc:
+            _note(on_progress, f"놓친 실수 감사 실패: {exc}")
     _note(on_progress, f"완료: 실수 {stats['mistakes']} / 복습문제 {stats['problems']}")
     return {
         **stats,
+        "audit": audit,
         "games_total": db.game_counts(source)["total"],
         "pending_before": len(pending),
         "pending_remaining": pending_remaining,

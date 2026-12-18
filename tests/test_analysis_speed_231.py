@@ -85,3 +85,47 @@ class AnalysisSpeed231Test(unittest.TestCase):
         self.assertEqual(len(out),5); self.assertEqual(calls["n"],1)
 
 if __name__=="__main__": unittest.main()
+
+class MissedMistakeAudit231Test(unittest.TestCase):
+    def setUp(self):
+        self.tmp=tempfile.TemporaryDirectory()
+        self.db_patch=patch.object(db,"db_path",lambda: Path(self.tmp.name)/"app.db")
+        self.db_patch.start(); db.init_db(); pipeline._ENGINE_CACHE_MEMORY.clear()
+    def tearDown(self):
+        self.db_patch.stop(); self.tmp.cleanup(); pipeline._ENGINE_CACHE_MEMORY.clear()
+
+    def test_audit_queue_dedupe_and_stats(self):
+        item={"game_id":"g","ply":1,"fen":chess.STARTING_FEN,"played_uci":"e2e4",
+              "context_sans":"1. e4","source":"human","screen_loss":0.2}
+        self.assertEqual(db.enqueue_analysis_audit([item,item]),1)
+        self.assertEqual(db.enqueue_analysis_audit([item]),0)
+        pending=db.pending_analysis_audit()
+        self.assertEqual(len(pending),1); self.assertEqual(pending[0]["context_sans"],"1. e4")
+        stats=db.analysis_audit_stats()
+        self.assertEqual(stats["pending"],1); self.assertTrue(stats["recall_is_lower_bound"])
+
+    def test_audit_adds_late_mistake_once(self):
+        db.enqueue_analysis_audit([{"game_id":"g","ply":1,"fen":chess.STARTING_FEN,
+            "played_uci":"e2e4","context_sans":"1. e4","source":"human","screen_loss":0.2}])
+        class FakeSF:
+            engine_name="Stockfish 17"; engine_version="17"; path="fake"
+            def __enter__(self): return self
+            def __exit__(self,*a): pass
+        def fake_confirm(*a,**k):
+            k["on_evaluation"](1.5)
+            if "on_candidates" in k: k["on_candidates"]([{"san":"Nf3","pawns_white":0.3,"mate":None}])
+            return MistakeResult(0.0,-1.5,1.5,"Nf3","e4")
+        cfg={"analysis":{"audit_enabled":True,"audit_seconds_per_run":60,"workers":1},
+             "stockfish":{"path":"fake","depth":12}}
+        with patch.object(pipeline.engine_mod,"engine_available",lambda p: True), \
+             patch.object(pipeline.engine_mod,"resolve_engine_path",lambda p: "fake"), \
+             patch.object(pipeline.engine_mod,"Stockfish",lambda *a,**k: FakeSF()), \
+             patch.object(pipeline.engine_mod,"find_mistake",fake_confirm):
+            out=pipeline._audit_screening_queue(cfg)
+            out2=pipeline._audit_screening_queue(cfg)
+        self.assertEqual(out["audited"],1); self.assertEqual(out["missed"],1)
+        self.assertEqual(out2["audited"],0)
+        conn=db.connect(); rows=list(conn.execute("SELECT analysis_stage FROM mistakes")); conn.close()
+        self.assertEqual([r[0] for r in rows],["audit_confirmed"])
+        stats=db.analysis_audit_stats()
+        self.assertEqual(stats["pending"],0); self.assertEqual(stats["missed"],1)

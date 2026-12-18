@@ -263,6 +263,25 @@ CREATE UNIQUE INDEX IF NOT EXISTS uq_mistakes_sig
     ON mistakes(fen, COALESCE(source_game_id,''), COALESCE(my_san,''), COALESCE(ply,0));
 CREATE UNIQUE INDEX IF NOT EXISTS uq_problems_sig
     ON problems(fen, target_san, source);
+
+CREATE TABLE IF NOT EXISTS analysis_audit_queue (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    game_id TEXT NOT NULL,
+    ply INTEGER NOT NULL,
+    fen TEXT NOT NULL,
+    played_uci TEXT NOT NULL,
+    context_sans_json TEXT DEFAULT '[]',
+    source TEXT NOT NULL CHECK(source IN ('bot','human')),
+    screen_loss REAL,
+    status TEXT NOT NULL DEFAULT 'pending',
+    confirmed_loss REAL,
+    missed INTEGER DEFAULT 0,
+    created_at INTEGER NOT NULL,
+    audited_at INTEGER,
+    UNIQUE(game_id, ply)
+);
+CREATE INDEX IF NOT EXISTS idx_analysis_audit_pending
+    ON analysis_audit_queue(status, screen_loss DESC);
 """
 
 
@@ -572,6 +591,15 @@ def _migrate(conn: sqlite3.Connection) -> None:
     conn.execute("CREATE INDEX IF NOT EXISTS idx_games_analysis_queue ON games(analysis_status, analyzed, played_at DESC)")
     conn.execute("CREATE INDEX IF NOT EXISTS idx_decisions_created ON decisions(created_at)")
     conn.execute("CREATE INDEX IF NOT EXISTS idx_decisions_unscanned ON decisions(opportunity_scanned, created_at DESC)")
+    # #231 missed-mistake audit queue (existing DBs)
+    conn.execute("""CREATE TABLE IF NOT EXISTS analysis_audit_queue (
+        id INTEGER PRIMARY KEY AUTOINCREMENT, game_id TEXT NOT NULL, ply INTEGER NOT NULL,
+        fen TEXT NOT NULL, played_uci TEXT NOT NULL, context_sans_json TEXT DEFAULT '[]',
+        source TEXT NOT NULL CHECK(source IN ('bot','human')), screen_loss REAL,
+        status TEXT NOT NULL DEFAULT 'pending', confirmed_loss REAL, missed INTEGER DEFAULT 0,
+        created_at INTEGER NOT NULL, audited_at INTEGER, UNIQUE(game_id, ply))""")
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_analysis_audit_pending ON analysis_audit_queue(status, screen_loss DESC)")
+    _ensure_columns(conn, "mistakes", {"analysis_stage": "TEXT DEFAULT 'confirmed'"})
     conn.execute("CREATE INDEX IF NOT EXISTS idx_decision_labels_type_key ON decision_labels(label_type, label_key, decision_id)")
     gcols4 = {r["name"] for r in conn.execute("PRAGMA table_info(games)")}
     for name, definition in {
@@ -1618,6 +1646,7 @@ def add_mistake(
     mate_after: Optional[int] = None,
     theme: str = "",
     explanation: str = "",
+    analysis_stage: str = "confirmed",
 ) -> int:
     """Insert a mistake, or return the id of the existing identical one."""
     # 최선수를 그대로 둔 수는 실수가 아니다(가짜 실수 방지).
@@ -1644,8 +1673,8 @@ def add_mistake(
                 fen, context_sans, my_san, best_san, reply_san, eval_before,
                 eval_after, loss, source_game_id, source, ply,
                 ease, interval, reps, lapses, due_at, reviewed_at,
-                theme, explanation, created_at, excluded
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 2.5, 0.0, 0, 0, 0, 0, ?, ?, ?, ?)
+                theme, explanation, created_at, excluded, analysis_stage
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 2.5, 0.0, 0, 0, 0, 0, ?, ?, ?, ?, ?)
             """,
             (
                 fen,
@@ -1663,6 +1692,7 @@ def add_mistake(
                 explanation or "",
                 now_ts(),
                 excluded,
+                analysis_stage or "confirmed",
             ),
         )
         mid = cur.lastrowid
@@ -2372,6 +2402,75 @@ def save_analysis_batch(game_id: str, losses, evaluations) -> None:
                  options_hash=excluded.options_hash, candidates_json=excluded.candidates_json,
                  created_at=excluded.created_at""", rows)
         conn.commit()
+    finally:
+        conn.close()
+
+
+def enqueue_analysis_audit(items) -> int:
+    """스크리닝 비후보를 감사 큐에 넣는다 (#231). 중복은 무시."""
+    if not items:
+        return 0
+    conn = connect()
+    try:
+        cur = conn.executemany(
+            """INSERT OR IGNORE INTO analysis_audit_queue
+               (game_id,ply,fen,played_uci,context_sans_json,source,screen_loss,created_at)
+               VALUES (?,?,?,?,?,?,?,?)""",
+            [(i["game_id"], int(i["ply"]), i["fen"], i["played_uci"],
+              json.dumps(i.get("context_sans") or [], ensure_ascii=False),
+              i["source"], i.get("screen_loss"), now_ts()) for i in items])
+        conn.commit()
+        return max(0, cur.rowcount or 0)
+    finally:
+        conn.close()
+
+
+def pending_analysis_audit(limit=100):
+    """감사 대기열. 스크리닝 손실이 큰(놓쳤을 가능성이 높은) 순."""
+    conn = connect()
+    try:
+        rows = [_row_to_dict(r) for r in conn.execute(
+            """SELECT * FROM analysis_audit_queue WHERE status='pending'
+               ORDER BY COALESCE(screen_loss,0) DESC, id LIMIT ?""", (int(limit),))]
+        for r in rows:
+            try:
+                r["context_sans"] = json.loads(r.get("context_sans_json") or "[]")
+            except (ValueError, TypeError):
+                r["context_sans"] = ""
+        return rows
+    finally:
+        conn.close()
+
+
+def complete_analysis_audit(audit_id, confirmed_loss, missed) -> None:
+    conn = connect()
+    try:
+        conn.execute(
+            """UPDATE analysis_audit_queue SET status='done', confirmed_loss=?,
+               missed=?, audited_at=? WHERE id=?""",
+            (confirmed_loss, 1 if missed else 0, now_ts(), int(audit_id)))
+        conn.commit()
+    finally:
+        conn.close()
+
+
+def analysis_audit_stats() -> Dict[str, Any]:
+    """스크리닝 감사 지표: 대기/감사완료/놓친 실수/재현율 하한."""
+    conn = connect()
+    try:
+        row = conn.execute(
+            """SELECT SUM(status='pending') pending, SUM(status='done') audited,
+                      SUM(missed) missed FROM analysis_audit_queue""").fetchone()
+        confirmed = conn.execute(
+            "SELECT COUNT(*) c FROM mistakes WHERE COALESCE(analysis_stage,'confirmed')='confirmed'"
+        ).fetchone()["c"]
+        pending = int(row["pending"] or 0); audited = int(row["audited"] or 0)
+        missed = int(row["missed"] or 0)
+        denom = confirmed + missed
+        return {"pending": pending, "audited": audited, "missed": missed,
+                "confirmed_mistakes": int(confirmed),
+                "screening_recall": (confirmed / denom if denom else None),
+                "recall_is_lower_bound": pending > 0}
     finally:
         conn.close()
 
