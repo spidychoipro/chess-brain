@@ -58,7 +58,7 @@ class StatsTab(QWidget):
         layout = QVBoxLayout(self)
         layout.setContentsMargins(24, 20, 24, 20)
         layout.setSpacing(14)
-        layout.addWidget(theme.label("기록/통계", role="h1"))
+        layout.addWidget(theme.label("성장", role="h1"))
         layout.addLayout(toolbar)
         layout.addWidget(summary)
         layout.addWidget(theme.label("패턴별 기회 대비 결과", role="h2"))

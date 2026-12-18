@@ -169,7 +169,7 @@ class MistakesTab(QWidget):
         layout = QVBoxLayout(self)
         layout.setContentsMargins(32, 24, 32, 24)
         layout.setSpacing(20)
-        layout.addWidget(theme.label("내 실수", role="h1"))
+        layout.addWidget(theme.label("내 대국", role="h1"))
         layout.addWidget(
             theme.label(
                 "내 대국에서 놓친 수를 확인하고, 복습할 시간이 된 실수부터 다시 풀어보세요.",

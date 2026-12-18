@@ -118,7 +118,7 @@ class HomeTab(QWidget):
         layout = QVBoxLayout(self)
         layout.setContentsMargins(32, 24, 32, 24)
         layout.setSpacing(20)
-        layout.addWidget(theme.label("홈", role="h1"))
+        layout.addWidget(theme.label("오늘", role="h1"))
         layout.addWidget(self.lbl_now)
         layout.addLayout(actions)
         layout.addLayout(grid)
