@@ -75,7 +75,8 @@ def explain_king_safety(board: chess.Board, move: chess.Move) -> str | None:
     if not attackers:
         return None
     square = chess.square_name(king)
-    if board.is_pinned(color, move.from_square):
+    if (board.is_pinned(color, move.from_square)
+            and move.to_square not in board.pin(color, move.from_square)):
         piece = _piece_name(board, move.from_square)
         return f"{piece}은 뒤의 킹 {square}을 가리는 핀에 걸려 있습니다. 움직이면 {attackers}의 체크에 노출됩니다."
     if board.piece_type_at(move.from_square) == chess.KING:
@@ -85,8 +86,60 @@ def explain_king_safety(board: chess.Board, move: chess.Move) -> str | None:
     return f"이 수를 두면 킹 {square}이 {attackers}의 체크에 노출됩니다."
 
 
+def explain_en_passant(board: chess.Board, move: chess.Move) -> str | None:
+    piece = board.piece_at(move.from_square)
+    if piece != chess.Piece(chess.PAWN, board.turn):
+        return None
+    start_rank = 4 if board.turn == chess.WHITE else 3
+    direction = 1 if board.turn == chess.WHITE else -1
+    if (chess.square_rank(move.from_square) != start_rank
+            or chess.square_rank(move.to_square) != start_rank + direction
+            or abs(chess.square_file(move.to_square) - chess.square_file(move.from_square)) != 1
+            or board.piece_at(move.to_square)):
+        return None
+    adjacent = chess.square(chess.square_file(move.to_square), start_rank)
+    if board.piece_at(adjacent) != chess.Piece(chess.PAWN, not board.turn):
+        return None
+    if board.ep_square != move.to_square:
+        return f"지금은 {chess.square_name(move.to_square)} 칸으로 앙파상할 권리가 없습니다. 상대 폰이 두 칸 전진한 바로 다음 수에만 가능합니다."
+    reason = explain_king_safety(board, move)
+    if reason:
+        return "앙파상할 수 없습니다. " + reason
+    return None
+
+
+def explain_blocked_move(board: chess.Board, move: chess.Move) -> str | None:
+    if not move or move.drop or move.from_square == move.to_square:
+        return None
+    piece = board.piece_at(move.from_square)
+    if piece is None:
+        return f"{chess.square_name(move.from_square)} 칸에는 움직일 기물이 없습니다."
+    if piece.color != board.turn:
+        color = "백" if board.turn == chess.WHITE else "흑"
+        return f"지금은 {color} 차례입니다. 상대 기물을 움직일 수 없습니다."
+    target = board.piece_at(move.to_square)
+    if target is not None and target.color == piece.color:
+        return f"도착 칸 {chess.square_name(move.to_square)}에 자기 기물({_piece_name(board, move.to_square)})이 있습니다."
+    dx = chess.square_file(move.to_square) - chess.square_file(move.from_square)
+    dy = chess.square_rank(move.to_square) - chess.square_rank(move.from_square)
+    sliding = ((piece.piece_type in (chess.ROOK, chess.QUEEN) and (dx == 0 or dy == 0))
+        or (piece.piece_type in (chess.BISHOP, chess.QUEEN) and abs(dx) == abs(dy)))
+    pawn_forward = piece.piece_type == chess.PAWN and dx == 0 and dy in (
+        (1, 2) if piece.color == chess.WHITE else (-1, -2))
+    if sliding or pawn_forward:
+        blockers = chess.SquareSet(chess.between(move.from_square, move.to_square) & board.occupied)
+        if blockers:
+            square = min(blockers, key=lambda s: chess.square_distance(move.from_square, s))
+            return f"이동 경로가 {_piece_name(board, square)} 때문에 막혀 있습니다. 기물을 뛰어넘을 수 없습니다."
+    if pawn_forward and target:
+        return f"폰의 전진 칸 {chess.square_name(move.to_square)}에 {_piece_name(board, move.to_square)}이 있습니다. 폰은 앞으로 기물을 잡을 수 없습니다."
+    return None
+
+
 def explain_illegal_move(board: chess.Board, move: chess.Move) -> str:
     """Legal moves have no error; unhandled reasons use an honest fallback."""
     if move in board.legal_moves:
         return ""
-    return explain_castling(board, move) or explain_king_safety(board, move) or UNKNOWN_REASON
+    return (explain_castling(board, move) or explain_en_passant(board, move)
+            or explain_blocked_move(board, move) or explain_king_safety(board, move)
+            or UNKNOWN_REASON)

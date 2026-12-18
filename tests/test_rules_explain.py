@@ -109,6 +109,71 @@ class KingSafetyExplanationTests(unittest.TestCase):
         text = explain_illegal_move(board, chess.Move.from_uci("e1f1"))
         self.assertIn("흑 룩 a1", text)
 
+    def test_pinned_piece_staying_on_ray_does_not_resolve_other_check(self):
+        board = chess.Board("k3r3/8/8/8/8/8/2n1R3/4K3 w - - 0 1")
+        text = explain_illegal_move(board, chess.Move.from_uci("e2e3"))
+        self.assertIn("체크를 해소하지 못합니다", text)
+        self.assertIn("흑 나이트 c2", text)
+        self.assertNotIn("핀에 걸려", text)
+
+
+class BasicMoveExplanationTests(unittest.TestCase):
+    def test_slider_cannot_jump_either_color_piece(self):
+        for fen, uci, blocker in (
+            (chess.STARTING_FEN, "c1h6", "백 폰 d2"),
+            ("4k3/8/8/8/8/8/p7/R3K3 w - - 0 1", "a1a8", "흑 폰 a2"),
+            ("r3k3/8/8/8/p7/8/8/4K3 b - - 0 1", "a8a1", "흑 폰 a4"),
+        ):
+            text = explain_illegal_move(chess.Board(fen), chess.Move.from_uci(uci))
+            self.assertIn("경로", text)
+            self.assertIn(blocker, text)
+
+    def test_own_piece_on_destination(self):
+        text = explain_illegal_move(chess.Board(), chess.Move.from_uci("b1d2"))
+        self.assertIn("자기 기물", text)
+        self.assertIn("백 폰 d2", text)
+
+    def test_knight_can_jump(self):
+        self.assertEqual(explain_illegal_move(chess.Board(), chess.Move.from_uci("b1c3")), "")
+
+    def test_pawn_double_push_blocked(self):
+        board = chess.Board("4k3/8/8/8/8/4n3/4P3/4K3 w - - 0 1")
+        self.assertIn("흑 나이트 e3", explain_illegal_move(board, chess.Move.from_uci("e2e4")))
+
+    def test_pawn_cannot_capture_forward(self):
+        board = chess.Board("4k3/8/8/8/8/4n3/4P3/4K3 w - - 0 1")
+        self.assertIn("앞으로 기물을 잡을 수 없습니다", explain_illegal_move(board, chess.Move.from_uci("e2e3")))
+
+    def test_bad_piece_geometry_uses_fallback(self):
+        for uci in ("e2e5", "b1b3", "c1b3"):
+            self.assertEqual(explain_illegal_move(chess.Board(), chess.Move.from_uci(uci)), UNKNOWN_REASON)
+
+    def test_expired_en_passant_does_not_invent_move_history(self):
+        board = chess.Board("4k3/8/8/3pP3/8/8/8/4K3 w - - 0 1")
+        text = explain_illegal_move(board, chess.Move.from_uci("e5d6"))
+        self.assertIn("앙파상할 권리가 없습니다", text)
+        self.assertIn("d6", text)
+
+    def test_en_passant_that_unmasks_horizontal_check(self):
+        board = chess.Board("4k3/8/8/r4pPK/8/8/8/8 w - f6 0 1")
+        move = chess.Move.from_uci("g5f6")
+        self.assertTrue(board.is_pseudo_legal(move))
+        self.assertNotIn(move, board.legal_moves)
+        before = board.fen()
+        text = explain_illegal_move(board, move)
+        self.assertIn("앙파상", text)
+        self.assertIn("킹 h5", text)
+        self.assertIn("흑 룩 a5", text)
+        self.assertEqual(board.fen(), before)
+
+    def test_legal_en_passant_and_promotion_are_not_blocked(self):
+        for fen, uci in (
+            ("4k3/8/8/3pP3/8/8/8/4K3 w - d6 0 1", "e5d6"),
+            ("4k3/8/8/8/3Pp3/8/8/4K3 b - d3 0 1", "e4d3"),
+            ("4k3/P7/8/8/8/8/8/4K3 w - - 0 1", "a7a8q"),
+        ):
+            self.assertEqual(explain_illegal_move(chess.Board(fen), chess.Move.from_uci(uci)), "")
+
 
 if __name__ == "__main__":
     unittest.main()
