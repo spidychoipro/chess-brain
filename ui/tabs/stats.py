@@ -89,6 +89,7 @@ class StatsTab(QWidget):
             self.lbl_tip.setText(
                 "큰 손실 비율은 '기회가 있었던 판' 중 크게 틀린 비율입니다. "
                 "표본이 적으면 판단 보류로 표시합니다."
+                "\n" + curriculum.opportunity_strength_line(result)
             )
         else:
             self.lbl_tip.setText(

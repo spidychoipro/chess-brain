@@ -482,6 +482,8 @@ def weakness_vs_opportunity(
             "loss_n": 0,
             "recent": 0,
             "prior": 0,
+            "recent_measured": 0, "prior_measured": 0,
+            "recent_big_losses": 0, "prior_big_losses": 0,
         })
         g["opportunities"] += 1
         raw_loss = rec.get("loss")
@@ -494,23 +496,34 @@ def weakness_vs_opportunity(
         ts = int(rec.get("created_at") or 0)
         if ts >= now - span:
             g["recent"] += 1
+            if raw_loss is not None:
+                g["recent_measured"] += 1
+                g["recent_big_losses"] += int(float(raw_loss) >= BIG_LOSS_THRESHOLD)
         elif ts >= now - 2 * span:
             g["prior"] += 1
+            if raw_loss is not None:
+                g["prior_measured"] += 1
+                g["prior_big_losses"] += int(float(raw_loss) >= BIG_LOSS_THRESHOLD)
 
     patterns: List[Dict[str, Any]] = []
     for g in groups.values():
         n = g["opportunities"]
         g["label"] = OPPORTUNITY_LABELS.get(g["pattern"], g["pattern"])
-        g["error_rate"] = round(g["big_losses"] / n, 2) if n else 0.0
-        g["avg_loss"] = round(g["loss_sum"] / g["loss_n"], 2) if g["loss_n"] else 0.0
-        g["sample"] = sample_band(n)
+        g["measured"] = g["loss_n"]
+        g["unmeasured"] = n - g["loss_n"]
+        g["error_rate"] = round(g["big_losses"] / g["loss_n"], 2) if g["loss_n"] else None
+        g["avg_loss"] = round(g["loss_sum"] / g["loss_n"], 2) if g["loss_n"] else None
+        g["sample"] = sample_band(g["loss_n"])
+        for period in ("recent", "prior"):
+            count = g[f"{period}_measured"]
+            g[f"{period}_error_rate"] = g[f"{period}_big_losses"] / count if count else None
         g.pop("loss_sum")
         g.pop("loss_n")
         patterns.append(g)
 
-    patterns.sort(key=lambda x: (-x["error_rate"], -x["opportunities"]))
-    strong = sorted(patterns, key=lambda x: (x["error_rate"], -x["opportunities"]))
-    trusted = lambda p: p["sample"] != "관찰 중"
+    patterns.sort(key=lambda x: (-(x["error_rate"] if x["error_rate"] is not None else -1), -x["opportunities"]))
+    strong = sorted(patterns, key=lambda x: (x["error_rate"] if x["error_rate"] is not None else 2, -x["opportunities"]))
+    trusted = lambda p: p["sample"] != "관찰 중" and not p["unmeasured"]
     return {
         "patterns": patterns,
         "weak": [p for p in patterns if trusted(p)][:3],
@@ -522,7 +535,8 @@ def opportunity_weakness_stats(
     weeks: int = 4, source: Optional[str] = None
 ) -> Dict[str, Any]:
     """decision_labels의 기회와 같은 의사결정의 손실을 묶어 집계한다."""
-    where = ["dl.label_type='opportunity'"]
+    # A missed capture is an outcome, never the denominator for capture chances.
+    where = ["dl.label_type='opportunity'", "dl.label_key<>'missed_capture'"]
     params: List[Any] = []
     if source in ("bot", "human"):
         where.append("d.source=?")
@@ -532,8 +546,8 @@ def opportunity_weakness_stats(
         rows = conn.execute(
             f"""
             SELECT dl.label_key AS pattern,
-                   m.loss AS loss,
-                   COALESCE(dl.created_at, 0) AS created_at
+                   COALESCE(d.engine_loss, m.loss) AS loss,
+                   COALESCE(d.created_at, dl.created_at, 0) AS created_at
             FROM decision_labels dl
             JOIN decisions d ON d.id = dl.decision_id
             LEFT JOIN mistakes m
@@ -563,15 +577,15 @@ def opportunity_rows(result: Dict[str, Any]) -> List[List[str]]:
     """기회 대비 통계 화면의 표 한 줄들. 표본이 적으면 오류율을 단정하지 않는다."""
     rows: List[List[str]] = []
     for p in result.get("patterns", []):
-        rate = f"{round(p['error_rate'] * 100)}%"
-        if p["sample"] == "관찰 중" or p["sample"] == "패턴 후보":
+        rate = f"{round(p['error_rate'] * 100)}%" if p["error_rate"] is not None else "미측정"
+        if p["sample"] == "관찰 중" or p["sample"] == "패턴 후보" or p.get("unmeasured"):
             rate = "판단 보류"
         rows.append([
             p["label"],
             str(p["opportunities"]),
             rate,
-            f"{p['avg_loss']:.1f}",
-            p["sample"],
+            f"{p['avg_loss']:.1f}" if p["avg_loss"] is not None else "미측정",
+            p["sample"] + (f" · 미측정 {p['unmeasured']}회" if p.get("unmeasured") else ""),
         ])
     return rows
 
@@ -583,13 +597,37 @@ def opportunity_summary_line(result: Dict[str, Any]) -> str:
         return "아직 기회 기록이 쌓이지 않았습니다. 실수를 분석하면 패턴별 기회가 표시됩니다."
     weak = result.get("weak", [])
     top = weak[0] if weak else patterns[0]
-    if top["sample"] != "안정":
+    if top["sample"] != "안정" or top.get("unmeasured"):
         return (
             f"{top['label']} 관찰 중 · 기회 {top['opportunities']}회, "
             f"큰 손실 {top['big_losses']}회 · 아직 판단하기 이릅니다."
+            + (f" 손실 미측정 {top['unmeasured']}회." if top.get("unmeasured") else "")
         )
+    if top["error_rate"] == 0:
+        return f"측정된 기회 {top['opportunities']}회 중 큰 손실 0회 · 유지할 패턴입니다."
     return (
         f"기회 대비 가장 취약한 패턴: {top['label']} · "
         f"기회 {top['opportunities']}회 중 큰 손실 {top['big_losses']}회"
         f"({round(top['error_rate'] * 100)}%) · 평균 손실 {top['avg_loss']:.1f}"
     )
+
+
+def opportunity_strength_line(result: Dict[str, Any]) -> str:
+    candidates = [p for p in result.get("strong", [])
+                  if p["sample"] == "안정" and p["error_rate"] <= 0.1]
+    if not candidates:
+        return "강점 후보는 측정된 기회가 충분히 쌓인 뒤 표시합니다."
+    return "강점 후보: " + " · ".join(
+        f"{p['label']} {p['opportunities']}회 중 큰 손실 {p['big_losses']}회" for p in candidates)
+
+
+def opportunity_period_line(pattern: Dict[str, Any]) -> str:
+    parts = []
+    for key, title in (("prior", "직전 4주"), ("recent", "최근 4주")):
+        n = pattern[f"{key}_measured"]
+        rate = pattern[f"{key}_error_rate"]
+        text = f"{title} 미측정" if rate is None else f"{title} {pattern[f'{key}_big_losses']}/{n}회 ({rate:.0%})"
+        if n < 10:
+            text += " · 표본 부족"
+        parts.append(text)
+    return f"{pattern['label']}: " + " → ".join(parts)

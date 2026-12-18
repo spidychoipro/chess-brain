@@ -129,21 +129,14 @@ class CurriculumTab(QWidget):
         self.lbl_note.setText(
             f"최근 4주 기회 {recent}회 · 직전 4주 {prior}회. "
             "큰 손실 비율은 기회가 있었던 판 중 크게 틀린 비율입니다."
+            "\n" + curriculum.opportunity_strength_line(result)
         )
 
         lines = []
         for p in self._opportunity_rows:
             if p["prior"] == 0 and p["recent"] == 0:
                 continue
-            if p["sample"] != "안정":
-                state = "표본 부족"
-            elif p["prior"] > p["recent"]:
-                state = "줄음"
-            elif p["prior"] < p["recent"]:
-                state = "늘음"
-            else:
-                state = "변화 없음"
-            lines.append(f"{p['label']}: {p['prior']}회 → {p['recent']}회 ({state})")
+            lines.append(curriculum.opportunity_period_line(p))
         self.lbl_report.setText(
             "\n".join(lines) if lines else
             "새 기회 기록이 쌓이면 직전 4주와 비교해 보여줍니다."

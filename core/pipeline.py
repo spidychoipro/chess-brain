@@ -133,13 +133,14 @@ def ingest_pgn_text(
                 pgn_text=pgn_one,
                 headers=headers,
             )
-            lines = parser.extract_user_lines(
+            decision_lines = parser.extract_user_lines(
                 game,
                 source=source,
                 username=username,
                 fallback_color=fallback,
-                min_ply=2,
+                min_ply=1,
             )
+            lines = [ln for ln in decision_lines if ln.ply >= 2]
             side_map = {chess.WHITE: "white", chess.BLACK: "black"}
             decisions = [
                 {
@@ -150,13 +151,15 @@ def ingest_pgn_text(
                     "source": ln.source,
                     "created_at": __import__("time").time_ns() // 1_000_000_000 if False else None,
                 }
-                for ln in lines
+                for ln in decision_lines
             ]
             # use now_ts for created_at
             from core.utils import now_ts as _now_ts
             for d in decisions:
                 d["created_at"] = _now_ts()
             db.replace_decisions(gid, decisions)
+            from core import opportunities
+            opportunities.backfill_decision_labels(gid)
             if db.is_game_processed(gid):
                 continue
             stats["new_games"] += 1
@@ -659,6 +662,7 @@ def analyze_mistakes(
                                 depth=depth,
                                 engine=sf,
                                 skip_lost=skip_lost,
+                                on_evaluation=lambda loss: db.save_decision_loss(gid, ln.ply, loss),
                             )
                             if res is None:
                                 continue
