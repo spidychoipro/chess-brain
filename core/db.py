@@ -305,6 +305,10 @@ def _migrate(conn: sqlite3.Connection) -> None:
     conn.execute("CREATE INDEX IF NOT EXISTS idx_explorations_game ON explorations(game_id)")
     conn.execute("CREATE INDEX IF NOT EXISTS idx_explorations_decision ON explorations(decision_id)")
 
+    pcols = {r["name"] for r in conn.execute("PRAGMA table_info(problems)")}
+    if "exploration_id" not in pcols:
+        conn.execute("ALTER TABLE problems ADD COLUMN exploration_id INTEGER REFERENCES explorations(id)")
+
     conn.execute(
         """
         CREATE TABLE IF NOT EXISTS engine_cache (
@@ -1068,6 +1072,7 @@ def add_problem(
     ply: int,
     origin: str,
     mistake_id: Optional[int] = None,
+    exploration_id: Optional[int] = None,
 ) -> int:
     conn = connect()
     try:
@@ -1097,6 +1102,11 @@ def add_problem(
                 (fen, target_san, source),
             ).fetchone()
             pid = row["id"] if row else 0
+        if exploration_id is not None:
+            conn.execute(
+                "UPDATE problems SET exploration_id=COALESCE(exploration_id, ?) WHERE id=?",
+                (exploration_id, pid),
+            )
         conn.commit()
         return int(pid)
     finally:
@@ -1156,11 +1166,14 @@ def problems_due(
     only_wrong: bool = False,
     soft: bool = False,
     origin: Optional[str] = None,
+    exploration_only: Optional[bool] = None,
 ) -> List[Dict[str, Any]]:
     """`soft=True` keeps next-move recall flowing (due + origin only)."""
     now = now_ts()
     where = ["enabled=1"]
     params: List[Any] = []
+    if exploration_only is not None:
+        where.append("exploration_id IS NOT NULL" if exploration_only else "exploration_id IS NULL")
     if origin in ("line", "mistake"):
         where.append("origin=?")
         params.append(origin)
