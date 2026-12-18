@@ -54,7 +54,40 @@ try {
     Pop-Location
 }
 
+
+# Stockfish 검증 기록/라이선스가 없으면 fetch-stockfish.ps1 을 자동 실행한다.
+# 빌드 다 하고 마지막에 멈추지 않도록 PyInstaller 전에 미리 준비한다.
+function Test-StockfishVerified {
+    $engineSrc = "engines\stockfish"
+    if (-not (Test-Path $engineSrc)) { return $false }
+    $marker = Get-ChildItem $engineSrc -Filter ".verified-sf_19-*" -ErrorAction SilentlyContinue | Select-Object -First 1
+    return [bool]($marker -and (Test-Path (Join-Path $engineSrc "Copying.txt")))
+}
+
+function Ensure-Stockfish {
+    if (Test-StockfishVerified) {
+        Write-Host "== 검증된 Stockfish 있음 — fetch 건너뜀 =="
+        return
+    }
+    Write-Host "== Stockfish 검증 기록/라이선스 없음 — fetch-stockfish.ps1 자동 실행 =="
+    Write-Host "   처음 한 번만 다운로드합니다. 잠시 기다려 주세요..."
+    & powershell -ExecutionPolicy Bypass -File .\fetch-stockfish.ps1
+    if ($LASTEXITCODE -ne 0) {
+        throw "Stockfish 자동 가져오기 실패 — 인터넷 연결을 확인하거나, 수동으로 실행하세요: .\fetch-stockfish.ps1"
+    }
+    if (-not (Test-StockfishVerified)) {
+        throw "Stockfish 자동 가져오기 후에도 검증 기록/라이선스 없음 — 수동으로 확인하세요: .\fetch-stockfish.ps1"
+    }
+    Write-Host "== Stockfish 준비 완료 =="
+}
+
 Push-Location (Split-Path -Parent $MyInvocation.MyCommand.Path)
+try {
+    Ensure-Stockfish
+} catch {
+    Pop-Location
+    throw
+}
 
 $out = "dist\chess-brain"
 $backupRoot = Join-Path (Get-Location).Path "backups"
@@ -103,13 +136,13 @@ try {
     $engineSrc = "engines\stockfish"
     if (Test-Path $engineSrc) {
         $marker = Get-ChildItem $engineSrc -Filter ".verified-sf_19-*" -ErrorAction SilentlyContinue | Select-Object -First 1
-        if (-not $marker -or -not (Test-Path (Join-Path $engineSrc "Copying.txt"))) { throw "Stockfish 검증 기록/라이선스 없음 — fetch-stockfish.ps1 을 먼저 실행하세요." }
+        if (-not $marker -or -not (Test-Path (Join-Path $engineSrc "Copying.txt"))) { throw "Stockfish 검증 기록/라이선스 없음 — 자동 가져오기 후에도 확인되지 않았습니다." }
         $engineDst = Join-Path $out "engines\stockfish"
         New-Item -ItemType Directory -Force -Path $engineDst | Out-Null
         Copy-Item (Join-Path $engineSrc "*") $engineDst -Recurse -Force
         Write-Host "== 포터블 Stockfish 동봉 =="
     } else {
-        throw "engines\stockfish 없음 — fetch-stockfish.ps1 실행 후 빌드하세요."
+        throw "engines\stockfish 없음 — 자동 가져오기 후에도 확인되지 않았습니다."
     }
 
     # -- 빌드 후: 백업한 설정/DB 복원 (셀프테스트보다 먼저) -------------------
