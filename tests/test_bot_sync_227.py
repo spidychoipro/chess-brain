@@ -2,6 +2,7 @@
 import os
 os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
 import unittest
+import urllib.error
 
 import chess
 
@@ -41,11 +42,13 @@ class FakeClient:
     def __init__(self, pages, games, blocked=False):
         self.pages, self.games, self.blocked = pages, games, blocked
         self.callback_ids, self.page_calls = [], []
+        self.last_payload = None
 
-    def request(self, method, url, payload=None):
+    def request(self, method, url, payload=None, stage=''):
         return b'<div data-user-uuid="uuid-1"></div>'
 
-    def post_json(self, url, payload):
+    def post_json(self, url, payload, stage=''):
+        self.last_payload = payload
         if self.blocked:
             raise bot_sync.BotSyncBlocked('봇 대국 조회 HTTP 403', status=403)
         page = payload['criteria']['page']
@@ -55,7 +58,7 @@ class FakeClient:
         return {'hydratedGames': [{'game': {'legacyId': gid}}
                                   for gid in self.pages.get(page, [])]}
 
-    def get_json(self, url):
+    def get_json(self, url, stage=''):
         gid = url.rsplit('/', 1)[-1]
         self.callback_ids.append(gid)
         return self.games[gid]
@@ -154,6 +157,33 @@ class SyncTests(unittest.TestCase):
             CFG, set(), self._ingest(seen), client=client, page_size=2)
         self.assertEqual([gid for gid, _ in seen], ['1'])
         self.assertEqual(result['errors'], 1)
+
+
+
+class Http401Tests(unittest.TestCase):
+    def _client_raising(self, code, captured):
+        def opener(req, timeout=20):
+            captured.update(req.headers)
+            raise urllib.error.HTTPError(req.full_url, code, 'x', {}, None)
+        return bot_sync.HttpClient(opener=opener, sleep=lambda *_: None)
+
+    def test_401_is_blocked_with_stage_and_honest_ua(self):
+        for stage in ('프로필 조회', '봇 목록 조회', '봇 대국 정보 조회'):
+            headers = {}
+            client = self._client_raising(401, headers)
+            with self.assertRaises(bot_sync.BotSyncBlocked) as ctx:
+                client.request('GET', 'https://www.chess.com/x', stage=stage)
+            self.assertEqual(ctx.exception.status, 401)
+            self.assertIn(stage, str(ctx.exception))
+            self.assertIn('401', str(ctx.exception))
+            self.assertTrue(headers['User-agent'].startswith('Mozilla/5.0 (compatible; chess-brain;'))
+
+    def test_criteria_has_no_username_field(self):
+        client = FakeClient({1: ['1']}, {'1': payload(['e2e4'])})
+        bot_sync.sync_bot_games(CFG, set(), lambda pgn, gid: {'new_games': 1}, client=client)
+        self.assertNotIn('username', client.last_payload['criteria'])
+        self.assertEqual(set(client.last_payload['criteria']),
+                         {'playerId', 'isVsComputer', 'isVsCoach', 'page', 'pageSize'})
 
 
 if __name__ == '__main__':

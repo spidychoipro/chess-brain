@@ -6,7 +6,7 @@
 3) 이미 아는 ID는 건너뛰고 새 ID만 callback JSON을 순차 조회해
 4) ``moveList``(TCN, 한 수당 2자)를 자체 디코더로 풀어 PGN을 만든다.
 
-403/429/525는 우회하지 않고 즉시 멈춰 호출자가 쿨다운으로 넘긴다(#223).
+401/403/429/525는 우회하지 않고 즉시 멈춰 호출자가 쿨다운으로 넘긴다(#223).
 요청은 병렬로 쏘지 않으며 최소 간격을 지킨다.
 """
 from __future__ import annotations
@@ -29,12 +29,13 @@ ARCHIVE_RPC_URL = (
 )
 CALLBACK_URL = "https://www.chess.com/computer/callback/game/{id}"
 MEMBER_URL = "https://www.chess.com/member/{username}"
-USER_AGENT = "chess-brain (local chess coach; bot game sync)"
+USER_AGENT = ("Mozilla/5.0 (compatible; chess-brain; "
+              "+https://github.com/spidychoipro/chess-brain)")
 MIN_INTERVAL_SECONDS = 0.25
 PAGE_SIZE = 100
 RECENT_MAX_PAGES = 50       # 최근 모드 stall 상한(목록만 5000판)
 FULL_MAX_PAGES = 10000      # 대규모 계정도 상한 2000판에 묶지 않는다
-BLOCKED_STATUSES = (403, 429, 525)
+BLOCKED_STATUSES = (401, 403, 429, 525)
 RETRY_STATUSES = (500, 502, 503, 504)
 
 # TCN: 칸 하나를 한 글자로 적는다. 64칸 뒤의 글자는 프로모션 기물+파일을
@@ -55,7 +56,7 @@ class BotSyncError(RuntimeError):
 
 
 class BotSyncBlocked(BotSyncError):
-    """403/429/525 — 우회하지 않고 쿨다운으로 넘겨야 한다."""
+    """401/403/429/525 — 우회하지 않고 쿨다운으로 넘겨야 한다."""
 
 
 def decode_tcn(move_list: str, initial_fen: Optional[str] = None) -> List[chess.Move]:
@@ -160,7 +161,8 @@ class HttpClient:
         self._now = now
         self._last_at = 0.0
 
-    def request(self, method: str, url: str, payload: Any = None) -> bytes:
+    def request(self, method: str, url: str, payload: Any = None,
+                stage: str = "봇 대국 조회") -> bytes:
         body = None
         headers = {"User-Agent": USER_AGENT, "Accept": "application/json"}
         if payload is not None:
@@ -183,27 +185,30 @@ class HttpClient:
             except urllib.error.HTTPError as exc:
                 if exc.code in BLOCKED_STATUSES:
                     raise BotSyncBlocked(
-                        f"봇 대국 조회 HTTP {exc.code}", status=exc.code) from exc
+                        f"{stage} HTTP {exc.code}", status=exc.code) from exc
                 if exc.code not in RETRY_STATUSES or attempt == 2:
                     raise BotSyncError(
-                        f"봇 대국 조회 HTTP {exc.code}", status=exc.code) from exc
+                        f"{stage} HTTP {exc.code}", status=exc.code) from exc
             except urllib.error.URLError as exc:
                 if attempt == 2:
-                    raise BotSyncError(f"봇 대국 조회 연결 실패: {exc.reason}") from exc
+                    raise BotSyncError(f"{stage} 연결 실패: {exc.reason}") from exc
             self._sleep(delay)
             delay *= 2
-        raise BotSyncError("봇 대국 조회 실패")  # pragma: no cover
+        raise BotSyncError(f"{stage} 실패")  # pragma: no cover
 
-    def get_json(self, url: str) -> Dict[str, Any]:
-        return json.loads(self.request("GET", url).decode("utf-8"))
+    def get_json(self, url: str, stage: str = "봇 대국 조회") -> Dict[str, Any]:
+        return json.loads(self.request("GET", url, stage=stage).decode("utf-8"))
 
-    def post_json(self, url: str, payload: Any) -> Dict[str, Any]:
-        return json.loads(self.request("POST", url, payload).decode("utf-8"))
+    def post_json(self, url: str, payload: Any,
+                  stage: str = "봇 대국 조회") -> Dict[str, Any]:
+        return json.loads(
+            self.request("POST", url, payload, stage=stage).decode("utf-8"))
 
 
 def fetch_player_uuid(username: str, client: HttpClient) -> str:
     url = MEMBER_URL.format(username=urllib.parse.quote(username.lower()))
-    html = client.request("GET", url).decode("utf-8", errors="replace")
+    html = client.request("GET", url, stage="프로필 조회").decode(
+        "utf-8", errors="replace")
     match = re.search(r'data-user-uuid="([^"]+)"', html)
     if not match:
         raise BotSyncError("프로필에서 player uuid를 찾지 못했습니다")
@@ -227,7 +232,6 @@ def fetch_bot_page(username: str, player_id: str, page: int,
                    client: HttpClient, page_size: int = PAGE_SIZE) -> List[str]:
     payload = {
         "criteria": {
-            "username": username,
             "playerId": player_id,
             "isVsComputer": True,
             "isVsCoach": False,
@@ -236,7 +240,7 @@ def fetch_bot_page(username: str, player_id: str, page: int,
         },
         "fieldMask": "game,botMetadata",
     }
-    data = client.post_json(ARCHIVE_RPC_URL, payload)
+    data = client.post_json(ARCHIVE_RPC_URL, payload, stage="봇 목록 조회")
     entries = (data.get("hydratedGames") or data.get("games")
                or data.get("items") or [])
     return [gid for gid in (_game_id(e) for e in entries) if gid]
@@ -309,7 +313,8 @@ def sync_bot_games(
                 result["callbacks"] += 1
                 try:
                     pgn = callback_to_pgn(
-                        client.get_json(CALLBACK_URL.format(id=gid)), gid)
+                        client.get_json(CALLBACK_URL.format(id=gid),
+                                        stage="봇 대국 정보 조회"), gid)
                     stats = ingest(pgn, gid) or {}
                 except BotSyncBlocked:
                     raise
