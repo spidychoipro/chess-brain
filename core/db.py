@@ -160,6 +160,19 @@ CREATE INDEX IF NOT EXISTS idx_decision_labels_decision ON decision_labels(decis
 CREATE UNIQUE INDEX IF NOT EXISTS uq_decision_labels_key
     ON decision_labels(decision_id, label_type, label_key);
 
+CREATE TABLE IF NOT EXISTS explorations (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    game_id TEXT,
+    decision_id INTEGER,
+    start_fen TEXT NOT NULL,
+    moves_json TEXT DEFAULT '[]',
+    prediction TEXT DEFAULT '',
+    result_summary TEXT DEFAULT '',
+    created_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_explorations_game ON explorations(game_id);
+CREATE INDEX IF NOT EXISTS idx_explorations_decision ON explorations(decision_id);
+
 CREATE INDEX IF NOT EXISTS idx_mistakes_source ON mistakes(source);
 CREATE INDEX IF NOT EXISTS idx_mistakes_due_at ON mistakes(due_at);
 CREATE INDEX IF NOT EXISTS idx_mistakes_analyzed ON mistakes(analyzed);
@@ -273,6 +286,24 @@ def _migrate(conn: sqlite3.Connection) -> None:
         "CREATE UNIQUE INDEX IF NOT EXISTS uq_decision_labels_key "
         "ON decision_labels(decision_id, label_type, label_key)"
     )
+
+    # explorations table (what-if branches)
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS explorations (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            game_id TEXT,
+            decision_id INTEGER,
+            start_fen TEXT NOT NULL,
+            moves_json TEXT DEFAULT '[]',
+            prediction TEXT DEFAULT '',
+            result_summary TEXT DEFAULT '',
+            created_at INTEGER NOT NULL
+        )
+        """
+    )
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_explorations_game ON explorations(game_id)")
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_explorations_decision ON explorations(decision_id)")
 
     conn.execute(
         """
@@ -1259,6 +1290,94 @@ def _record_review(conn, kind, table, item_id, state, first_try):
         conn.execute("INSERT INTO review_events(item_type,item_id,source,grade,first_try,reviewed_at) "
                      "VALUES(?,?,?,?,?,?)", (kind, item_id, row["source"],
                      1 if state.streak == 0 else 2, int(first_try), state.reviewed_at))
+
+
+def save_exploration(
+    *,
+    game_id: Optional[str] = None,
+    decision_id: Optional[int] = None,
+    start_fen: str,
+    moves: Optional[List[str]] = None,
+    prediction: str = "",
+    result_summary: str = "",
+    created_at: Optional[int] = None,
+) -> int:
+    """what-if 탐색 분기를 저장한다. game/decision 연결은 선택(nullable)이다."""
+    conn = connect()
+    try:
+        cur = conn.execute(
+            """
+            INSERT INTO explorations(game_id, decision_id, start_fen, moves_json, prediction, result_summary, created_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                game_id,
+                int(decision_id) if decision_id is not None else None,
+                start_fen,
+                json.dumps(moves or [], ensure_ascii=False),
+                prediction or "",
+                result_summary or "",
+                int(created_at or now_ts()),
+            ),
+        )
+        conn.commit()
+        return int(cur.lastrowid)
+    finally:
+        conn.close()
+
+
+def get_exploration(exploration_id: int) -> Optional[Dict[str, Any]]:
+    conn = connect()
+    try:
+        row = conn.execute(
+            "SELECT * FROM explorations WHERE id=?",
+            (int(exploration_id),),
+        ).fetchone()
+        if not row:
+            return None
+        d = _row_to_dict(row)
+        try:
+            d["moves"] = json.loads(d.get("moves_json") or "[]")
+        except Exception:
+            d["moves"] = []
+        return d
+    finally:
+        conn.close()
+
+
+def list_explorations(
+    *,
+    game_id: Optional[str] = None,
+    decision_id: Optional[int] = None,
+    limit: int = 200,
+) -> List[Dict[str, Any]]:
+    where = []
+    params: List[Any] = []
+    if game_id is not None:
+        where.append("game_id=?")
+        params.append(game_id)
+    if decision_id is not None:
+        where.append("decision_id=?")
+        params.append(int(decision_id))
+    clause = " WHERE " + " AND ".join(where) if where else ""
+    params.append(int(limit))
+    conn = connect()
+    try:
+        rows = conn.execute(
+            f"SELECT * FROM explorations{clause} ORDER BY created_at DESC, id DESC LIMIT ?",
+            (*params,),
+        ).fetchall()
+        out = []
+        for row in rows:
+            d = _row_to_dict(row)
+            try:
+                d["moves"] = json.loads(d.get("moves_json") or "[]")
+            except Exception:
+                d["moves"] = []
+            out.append(d)
+        return out
+    finally:
+        conn.close()
 
 
 def recent_review_stats(source=None, days=30):
