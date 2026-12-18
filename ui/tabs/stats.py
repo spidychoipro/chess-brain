@@ -26,6 +26,7 @@ class StatsTab(QWidget):
         self.cb_source.addItem("전체", "both")
 
         self.lbl_acc = theme.label("", role="big")
+        self.lbl_acc.setWordWrap(True)
         self.lbl_acc_caption = theme.label("기회 대비 큰 손실 비율", role="caption")
 
         summary = theme.card()

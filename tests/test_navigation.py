@@ -6,6 +6,7 @@ from pathlib import Path
 from unittest.mock import patch
 from PySide6.QtWidgets import QApplication
 from core import db
+from core import curriculum
 from ui.main import MainWindow, PAGES
 
 APP = QApplication.instance() or QApplication([])
@@ -51,6 +52,10 @@ class NavigationTests(unittest.TestCase):
         self.window._navigate("settings")
         APP.processEvents()
         self.assertEqual(self.window._page("settings").basic_scroll.horizontalScrollBar().maximum(), 0)
+        for key in ("explore", "stats"):
+            self.window._navigate(key)
+            APP.processEvents()
+            self.assertEqual(self.window.width(), 1080)
 
     def test_today_review_and_setup_signals_route_to_existing_screens(self):
         home = self.window._page("home").home
@@ -64,6 +69,40 @@ class NavigationTests(unittest.TestCase):
             home.openSetup.emit("pgn")
             focus.assert_called_once_with("pgn")
         self.assertIs(self.window.stack.currentWidget(), settings)
+
+    def test_empty_explore_routes_to_import_without_technical_setup(self):
+        with patch.object(self.window, "_goto_import") as importing:
+            page = self.window._page("explore")
+            page.btn_prepare.click()
+            importing.assert_called_once()
+        self.assertIn("PGN", page.lbl_empty.text())
+
+    def test_existing_games_route_explore_and_growth_back_to_games(self):
+        db.upsert_game("g", "human", pgn_text="", headers={})
+        for key in ("explore", "stats"):
+            page = self.window._page(key)
+            self.window._navigate(key)
+            page.btn_prepare.click()
+            self.assertIs(self.window.stack.currentWidget(), self.window._page("mistakes"))
+        self.assertIn("모으고", self.window._page("stats").lbl_empty.text())
+
+    def test_growth_preparation_disappears_when_measured_records_exist(self):
+        result = curriculum.weakness_vs_opportunity([{"pattern": "fork", "loss": 0.3}])
+        with patch("core.curriculum.opportunity_weakness_stats", return_value=result):
+            page = self.window._page("stats")
+            page.refresh()
+        self.assertTrue(page.empty_card.isHidden())
+
+    def test_invalid_route_and_nav_index_preserve_current_page(self):
+        before = self.window.stack.currentWidget()
+        title = self.window.windowTitle()
+        self.assertFalse(self.window._navigate("missing"))
+        self.window._on_nav(-1)
+        self.window._on_nav(99)
+        self.assertIs(self.window.stack.currentWidget(), before)
+        self.assertEqual(self.window.windowTitle(), title)
+        with self.assertRaises(ValueError):
+            self.window._page("missing")
 
 
 if __name__ == "__main__":

@@ -161,6 +161,8 @@ class MainWindow(QMainWindow):
     # -- pages (lazy) -------------------------------------------------------
 
     def _page(self, key: str) -> QWidget:
+        if key not in {k for _, k in PAGES} | {"training", "curriculum"}:
+            raise ValueError(f"알 수 없는 화면: {key}")
         if key == "training":
             return self._page("home").training
         if key == "curriculum":
@@ -171,16 +173,22 @@ class MainWindow(QMainWindow):
             self.stack.addWidget(page)
             if key == "settings":
                 page.config_saved.connect(self._refresh_all)
+            if key in ("explore", "stats"):
+                page.openImport.connect(self._goto_import)
+                page.openGames.connect(lambda: self._navigate("mistakes"))
         return self._pages[key]
 
     # -- behavior -----------------------------------------------------------
 
     def _navigate(self, key):
         destination = {"training": "home", "curriculum": "stats"}.get(key, key)
+        if destination not in {k for _, k in PAGES}:
+            return False
         self.nav.setCurrentRow(next(i for i, (_, k) in enumerate(PAGES) if k == destination))
         page = self._page(destination)
         if hasattr(page, "tabs"):
             page.tabs.setCurrentIndex(1 if key in ("training", "curriculum") else 0)
+        return True
 
     def _goto_review(self) -> None:
         self._navigate("mistakes")
@@ -267,6 +275,8 @@ class MainWindow(QMainWindow):
         animation.start()
 
     def _on_nav(self, index: int) -> None:
+        if not 0 <= index < len(PAGES):
+            return
         for i, (_, key) in enumerate(PAGES):
             color = "#ffffff" if i == index else theme.MUTED
             self.nav.item(i).setIcon(theme.icon(ICON_KEYS[key], color))
