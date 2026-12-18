@@ -48,6 +48,22 @@ def _timing():
     return log
 
 
+def _crash_log(exc: BaseException) -> None:
+    """GUI 빌드는 콘솔이 없어 시작 예외가 조용히 사라진다. 파일로 남긴다 (#219)."""
+    import tempfile
+    import traceback
+    from datetime import datetime
+    from pathlib import Path
+
+    try:
+        path = Path(tempfile.gettempdir()) / "chess_brain_crash.txt"
+        with path.open("a", encoding="utf-8") as f:
+            f.write(f"\n=== {datetime.now().isoformat()} ===\n")
+            f.write("".join(traceback.format_exception(exc)))
+    except Exception:
+        pass
+
+
 def _drive_ready() -> bool:
     """Whether the Google Drive client libs made it into this build."""
     try:
@@ -122,6 +138,14 @@ def _selftest() -> int:
 
 
 def main() -> int:
+    try:
+        return _main()
+    except Exception as exc:
+        _crash_log(exc)
+        return 1
+
+
+def _main() -> int:
     if "--selftest" in sys.argv:
         return _selftest()
 
@@ -145,6 +169,9 @@ def main() -> int:
 
     _set_app_identity()
     app = QApplication(sys.argv)
+    sys.excepthook = lambda _t, exc, _tb: _crash_log(exc)
+    if log:
+        log("app-created")
     app.setApplicationName("chess-brain")
     app.setWindowIcon(theme.icon("logo", theme.ACCENT))
     theme.apply(app)

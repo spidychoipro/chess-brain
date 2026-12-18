@@ -114,6 +114,7 @@ class SettingsSectionTests(unittest.TestCase):
             db.add_problem(fen=chess.STARTING_FEN, context_sans="", target_san=san,
                 source_game_id="g", source="human", ply=1, origin="line")
         home = HomeTab()
+        home.refresh()
         self.widgets.append(home)
         self.assertIn("1문제", home.lbl_now.text())
         self.assertEqual(config.session_problem_limit(cfg), 1)
