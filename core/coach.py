@@ -212,7 +212,13 @@ def maia_findability_experiment(records):
       "conclusion":"positive" if positive else "not_positive",
       "message":"찾기 어려운 국면에서 큰 손실이 더 잦아 난이도 보정 후보입니다." if positive else "findability가 실제 오류를 충분히 설명하지 못했습니다."}
 
-def difficulty_adjustment(findability=None):
-    if findability is None: return {"enabled":False,"factor":1.0,"label":"모델 기준 찾기 쉬운 정도: 미측정"}
+def difficulty_adjustment(findability=None, experiment_conclusion=None):
+    # Gate (#193): Maia 보정은 #131 실험이 positive일 때만 켠다.
+    # findability 값이 있어도 게이트를 통과하지 못하면 비활성 폴백을 유지한다.
+    if findability is None:
+        return {"enabled":False,"factor":1.0,"label":"모델 기준 찾기 쉬운 정도: 미측정"}
     f=max(0.0,min(1.0,float(findability)))
+    if experiment_conclusion != "positive":
+        return {"enabled":False,"factor":1.0,
+                "label":f"모델 기준 찾기 쉬운 정도: {f:.0%} (실험 게이트 미통과로 보정 비활성)"}
     return {"enabled":True,"factor":round(1.2-0.4*f,3),"label":f"모델 기준 찾기 쉬운 정도: {f:.0%}"}
