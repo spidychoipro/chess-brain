@@ -162,10 +162,14 @@ class MainWindow(QMainWindow):
         from core import chesscom as chesscom_mod
 
         full_due = chesscom_mod.should_full_fetch()
+        # 앱은 즉시 쓸 수 있고, 동기화는 백그라운드 워커에서 단계별로 돈다.
+        # 전체 확인이 필요하면 최근 대국 먼저 반영한 뒤 과거를 대조한다.
         QTimer.singleShot(700, lambda: self._auto_catch_up(fetch_all=full_due))
         self._sync_timer = QTimer(self)
         self._sync_timer.setInterval(10 * 60 * 1000)
-        self._sync_timer.timeout.connect(lambda: self._auto_catch_up(fetch_all=False))
+        # 부분 진행이 남아 있으면 주기 확인에서도 이어서 재개한다 (#211).
+        self._sync_timer.timeout.connect(
+            lambda: self._auto_catch_up(fetch_all=chesscom_mod.should_full_fetch()))
         self._sync_timer.start()
 
     # -- pages (lazy) -------------------------------------------------------
@@ -326,7 +330,7 @@ class MainWindow(QMainWindow):
             return
         if self._auto_worker is not None and self._auto_worker.isRunning():
             return
-        self.lbl_sync.setText("대국 확인 중… (준비)")
+        self.lbl_sync.setText("백그라운드 동기화 중… 앱은 그대로 쓸 수 있어요")
         self._auto_start = time.monotonic()
         self.progress.setRange(0, 0)
         self.progress.setVisible(True)
@@ -337,6 +341,7 @@ class MainWindow(QMainWindow):
         )
         self._auto_worker = worker
         worker.done.connect(self._on_auto_caught_up)
+        worker.refreshed.connect(self._refresh_all)
         worker.message.connect(self._on_auto_message)
         worker.progressed.connect(self._on_auto_progress)
         worker.failed.connect(self._on_auto_failed)
@@ -378,7 +383,7 @@ class MainWindow(QMainWindow):
         self.progress.setVisible(False)
         self.btn_cancel.setVisible(False)
         if _state == "cancelled":
-            self.lbl_sync.setText("대국 확인 취소됨")
+            self.lbl_sync.setText("동기화 취소됨 · 진행분은 저장돼 다음에 이어서 합니다")
 
     def _on_auto_failed(self, message: str) -> None:
         self.progress.setVisible(False)

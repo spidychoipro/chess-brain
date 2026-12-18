@@ -11,6 +11,7 @@
 """
 from __future__ import annotations
 
+import json
 import os
 import re
 import shutil
@@ -30,6 +31,7 @@ _SAVED = re.compile(r"새로\s*저장\s*(\d+)\s*개")
 _EXE = re.compile(r'"([^"]+\.exe)"', re.IGNORECASE)
 LOG_NAME = "chesscom-sync.log"
 LAST_FULL_NAME = "last-full-fetch.txt"
+SYNC_STATE_NAME = "chesscom-sync-state.json"
 FULL_INTERVAL_SECONDS = 6 * 3600  # 전체 훑기는 6시간에 한 번이면 충분하다.
 
 
@@ -37,8 +39,55 @@ def _last_full_path() -> Path:
     return utils.data_dir() / LAST_FULL_NAME
 
 
+def _sync_state_path() -> Path:
+    return utils.data_dir() / SYNC_STATE_NAME
+
+
+def load_sync_state() -> Dict[str, Any]:
+    """부분 진행 기록. 없거나 깨졌으면 빈 상태(완료로 간주하지 않음)."""
+    try:
+        data = json.loads(_sync_state_path().read_text(encoding="utf-8"))
+        return data if isinstance(data, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def save_sync_state(state: Dict[str, Any]) -> None:
+    """원자적으로 저장해 종료/취소 순간에도 부분 진행이 남게 한다 (#211)."""
+    try:
+        path = _sync_state_path()
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = path.with_suffix(".tmp")
+        tmp.write_text(json.dumps(state, ensure_ascii=False, indent=1), encoding="utf-8")
+        os.replace(tmp, path)
+    except OSError:
+        pass
+
+
+def update_sync_state(section: str, **fields: Any) -> Dict[str, Any]:
+    state = load_sync_state()
+    cur = state.get(section) if isinstance(state.get(section), dict) else {}
+    cur.update(fields)
+    cur["updated_at"] = datetime.now().isoformat(timespec="seconds")
+    state[section] = cur
+    save_sync_state(state)
+    return state
+
+
+def _incomplete(section: Any) -> bool:
+    return isinstance(section, dict) and section.get("status") in (
+        "running", "cancelled", "failed", "partial")
+
+
 def should_full_fetch() -> bool:
-    """마지막 전체 수집이 오래됐거나 기록이 없으면 켤 때 전체를 훑는다."""
+    """마지막 전체 수집이 오래됐거나, 부분 진행이 남아 있으면 재개한다.
+
+    취소·실패·종료로 끝나지 못한 전체 확인/아카이브 대조는 완료 기록이
+    없으므로 다음 실행에서 이어서 한다 (#211). 자동 동기화는 끄지 않는다.
+    """
+    state = load_sync_state()
+    if _incomplete(state.get("reconcile")) or _incomplete(state.get("full")):
+        return True
     try:
         raw = _last_full_path().read_text(encoding="utf-8").strip()
         last = datetime.fromisoformat(raw)
@@ -49,6 +98,8 @@ def should_full_fetch() -> bool:
 
 def mark_full_fetch() -> None:
     """전체 수집이 끝났을 때만 기록한다. 실패하면 다음에 다시 시도한다."""
+    update_sync_state("full", status="complete", error="",
+                      completed_at=datetime.now().isoformat(timespec="seconds"))
     try:
         path = _last_full_path()
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -159,6 +210,10 @@ def fetch_recent(
     if on_progress:
         on_progress(banner)
     _append_log(f"===== {banner} =====")
+    if full:
+        # 부분 진행을 남긴다: 취소·종료해도 완료로 기록되지 않고 재개된다.
+        update_sync_state("full", status="running", error="", done=0, total=0,
+                          started_at=datetime.now().isoformat(timespec="seconds"))
 
     proc = None
     lines: list[str] = []
@@ -216,7 +271,8 @@ def fetch_recent(
                 return
             last_report = now
             if total:
-                on_progress({"done": min(done, total), "total": total, "message": text})
+                on_progress({"done": min(done, total), "total": total, "message": text,
+                             "phase": "full" if full else "recent"})
             else:
                 on_progress(text)
 
@@ -250,6 +306,8 @@ def fetch_recent(
         result["new"] = int(match.group(1)) if match else 0
         if code != 0:
             result["error"] = output.strip()[-300:] or f"종료 코드 {code}"
+            if full:
+                update_sync_state("full", status="failed", error=result["error"])
             _append_log(f"[실패] {result['error']}")
         else:
             done = f"chess.com PGN {result['new']}개 저장"
@@ -264,6 +322,8 @@ def fetch_recent(
             jobs.terminate_tree(proc)
         result["cancelled"] = True
         result["error"] = "chess.com 수집이 취소됐어요."
+        if full:
+            update_sync_state("full", status="cancelled", error=result["error"])
         _append_log("[취소] chess.com 수집 취소")
         raise
     except subprocess.TimeoutExpired:
@@ -273,6 +333,8 @@ def fetch_recent(
         result["error"] = (
             f"chess.com 수집이 {timeout}초 안에 안 끝났어요. 다음 번에 다시 시도합니다."
         )
+        if full:
+            update_sync_state("full", status="partial", error=result["error"])
         _append_log(f"[실패] {result['error']}")
         if on_progress:
             on_progress(result["error"])
@@ -282,4 +344,156 @@ def fetch_recent(
         _append_log(f"[실패] {result['error']}")
         if on_progress:
             on_progress(result["error"])
+    return result
+
+
+# ---- 아카이브 대조: 초기 대국 누락까지 ID로 찾기 (#211) ----
+_ARCHIVE_ID = re.compile(r"chess\.com/game/(?:live|daily)/(\d+)")
+
+
+def _http_get(url: str) -> bytes:
+    import urllib.request
+    req = urllib.request.Request(
+        url, headers={"User-Agent": "chess-brain (local chess coach)"})
+    with urllib.request.urlopen(req, timeout=30) as resp:  # noqa: S310 - 고정 API
+        return resp.read()
+
+
+def reconcile_archives(cfg, known_ids, ingest_month, on_progress=None,
+                       is_cancelled=None, opener=None):
+    """chess.com 월별 아카이브와 DB 게임 ID를 대조해 누락을 백필한다.
+
+    최근 월부터 오래된 월 순으로 진행하고, 월을 끝낼 때마다 체크포인트를
+    저장한다. 취소·실패·종료 후에는 끝난 월을 건너뛰고 이어서 한다.
+    2년·5000판 계정에서 첫 달의 #5·#8 같은 초기 누락도, 그 달 차례가
+    오면 ID 대조로 발견해 그 달 PGN만 받아 채운다. 표준(rules=chess)만
+    대상으로 하며 변종은 들이지 않는다.
+    """
+    result = {"ran": False, "ok": False, "months_total": 0, "months_done": 0,
+              "missing": 0, "new_games": 0, "problems": 0, "error": "",
+              "cancelled": False, "skipped": ""}
+    username = (cfg_mod.get(cfg, "chesscom.username", "") or "").strip()
+    if not username:
+        result["skipped"] = "username 없음"
+        return result
+    if not cfg_mod.get(cfg, "chesscom.auto_fetch", False):
+        result["skipped"] = "auto_fetch 꺼짐"
+        return result
+    get = opener or _http_get
+    known = set(known_ids or set())
+    base = f"https://api.chess.com/pub/player/{username}/games"
+    try:
+        archives = json.loads(get(base + "/archives").decode("utf-8")).get("archives") or []
+    except Exception as exc:
+        result["error"] = f"아카이브 목록 실패: {exc}"
+        update_sync_state("reconcile", status="failed", username=username,
+                          error=result["error"])
+        return result
+    months = list(reversed([str(u) for u in archives]))  # 최근 -> 오래된 순
+    result["ran"] = True
+    result["months_total"] = len(months)
+    prev = load_sync_state().get("reconcile") or {}
+    resume = (
+        _incomplete(prev) and prev.get("username") == username
+        and set(prev.get("months") or []) == set(months)
+    )
+    done_months = list(prev.get("done_months") or []) if resume else []
+    done_set = set(done_months)
+    missing_total = int(prev.get("missing_total") or 0) if resume else 0
+    update_sync_state(
+        "reconcile", status="running", username=username, months=months,
+        done_months=done_months, months_total=len(months),
+        missing_total=missing_total, error="",
+        started_at=(prev.get("started_at") if resume else
+                    datetime.now().isoformat(timespec="seconds")))
+
+    def _progress(message, refresh=False):
+        if on_progress:
+            on_progress({"done": len(done_set), "total": len(months),
+                         "message": message, "phase": "reconcile",
+                         "refresh": bool(refresh)})
+
+    _progress(f"과거 대국 대조 중 · {len(done_set)}/{len(months)}개월"
+              + (" (이어서)" if resume and done_set else ""))
+    try:
+        for month_url in months:
+            if month_url in done_set:
+                continue
+            if is_cancelled and is_cancelled():
+                raise InterruptedError("작업이 중단되었습니다.")
+            label = "/".join(month_url.rstrip("/").split("/")[-2:])
+            try:
+                payload = json.loads(get(month_url).decode("utf-8"))
+            except Exception as exc:
+                result["error"] = f"{label} 아카이브 실패: {exc}"
+                update_sync_state("reconcile", status="partial",
+                                  done_months=done_months,
+                                  missing_total=missing_total,
+                                  error=result["error"])
+                result["months_done"] = len(done_set)
+                result["missing"] = missing_total
+                return result
+            ids = []
+            for game in payload.get("games") or []:
+                if str(game.get("rules") or "chess") != "chess":
+                    continue  # 변종 제외 (#188)
+                m = _ARCHIVE_ID.search(str(game.get("url") or ""))
+                if m:
+                    ids.append(m.group(1))
+            missing = [i for i in ids if i not in known]
+            new_here = 0
+            if missing:
+                _progress(f"{label} 누락 {len(missing)}판 백필 중…")
+                try:
+                    pgn_text = get(month_url.rstrip("/") + "/pgn").decode(
+                        "utf-8", errors="replace")
+                except Exception as exc:
+                    result["error"] = f"{label} PGN 받기 실패: {exc}"
+                    update_sync_state("reconcile", status="partial",
+                                      done_months=done_months,
+                                      missing_total=missing_total,
+                                      error=result["error"])
+                    result["months_done"] = len(done_set)
+                    result["missing"] = missing_total
+                    return result
+                stats = ingest_month(pgn_text, month_url) or {}
+                if int(stats.get("errors") or 0):
+                    result["error"] = f"{label} PGN 처리 오류 {stats.get('errors')}개"
+                    update_sync_state("reconcile", status="partial",
+                                      done_months=done_months,
+                                      missing_total=missing_total,
+                                      error=result["error"])
+                    result["months_done"] = len(done_set)
+                    result["missing"] = missing_total
+                    return result
+                new_here = int(stats.get("new_games") or 0)
+                result["new_games"] += new_here
+                result["problems"] += int(stats.get("problems") or 0)
+                missing_total += len(missing)
+            known.update(ids)
+            done_months.append(month_url)
+            done_set.add(month_url)
+            # 월 단위 체크포인트: 여기서 죽어도 이 달은 다시 안 한다.
+            update_sync_state("reconcile", status="running",
+                              done_months=done_months,
+                              missing_total=missing_total, error="")
+            _progress(f"과거 대국 대조 {len(done_set)}/{len(months)}개월 · {label}"
+                      + (f" · 누락 {len(missing)}판 채움" if missing else ""),
+                      refresh=bool(new_here))
+    except InterruptedError:
+        update_sync_state("reconcile", status="cancelled",
+                          done_months=done_months, missing_total=missing_total,
+                          error="취소됨 — 다음 실행에서 이어서 합니다")
+        result["cancelled"] = True
+        result["months_done"] = len(done_set)
+        result["missing"] = missing_total
+        raise
+    update_sync_state("reconcile", status="complete", done_months=done_months,
+                      missing_total=missing_total, error="",
+                      completed_at=datetime.now().isoformat(timespec="seconds"))
+    result["ok"] = True
+    result["months_done"] = len(done_set)
+    result["missing"] = missing_total
+    _progress(f"과거 대국 대조 완료 · 누락 {missing_total}판 채움",
+              refresh=bool(result["new_games"]))
     return result

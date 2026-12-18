@@ -362,7 +362,7 @@ def import_local_file(
     )
 
 
-def sync_local_folder(
+def _sync_local_folder_impl(
     cfg: Dict[str, Any],
     on_progress: Progress = None,
     is_cancelled=None,
@@ -473,6 +473,13 @@ def sync_local_folder(
     elapsed = time.monotonic() - started
     _note(on_progress, f"동기화 완료 ({elapsed:.1f}초, 변경 없는 파일 {total['skipped_files']}개 건너뜀): {total}")
     return total
+
+
+
+def sync_local_folder(cfg, on_progress=None, is_cancelled=None):
+    """동기화 잠금 하에 로컬 스캔 (자동 동기화와 중복 실행 방지, #211)."""
+    with jobs.named_job("sync", "로컬 동기화"):
+        return _sync_local_folder_impl(cfg, on_progress, is_cancelled=is_cancelled)
 
 
 def sync_drive(cfg: Dict[str, Any], on_progress: Progress = None, is_cancelled=None) -> Dict[str, int]:
@@ -597,82 +604,42 @@ def pull_rclone_to_local(cfg: Dict[str, Any], on_progress: Progress = None, is_c
     return sync_local_folder(cfg, on_progress, is_cancelled=is_cancelled)
 
 
-def _auto_catch_up_impl(
-    cfg: Dict[str, Any], on_progress: Progress = None, fetch_all: bool = False,
-    is_cancelled=None,
-) -> Dict[str, Any]:
-    """앱을 켜지 않은 사이 쌓인 대국을 자동으로 따라잡는다.
-
-    순서: chess.com 에서 새 PGN 받기 → 마운트 경로가 죽었으면 다시 붙이고 →
-    rclone 으로 드라이브의 새 PGN을 로컬 폴더에 받고 → 로컬 폴더를 스캔한다.
-    ``fetch_all=True`` 면 아직 안 받은 과거 게임 전부를 훑는다(5개월치 300판도
-    여기서 처리). 실패해도 예외 대신 ``warnings`` 에 담고 로컬 스캔은 계속한다.
-    """
-    from core import chesscom as chesscom_mod
+def _drive_and_local(cfg, result, on_progress, is_cancelled):
+    """rclone/마운트 확인 후 로컬 폴더 스캔. 폴더 없으면 False."""
     from core import rclone as rclone_mod
-
-    db.init_db()
     root = (cfg_mod.get(cfg, "local.pgn_folder", "") or "").strip()
-    result: Dict[str, Any] = {
-        "files": 0, "games": 0, "new_games": 0, "problems": 0, "skipped": 0,
-        "errors": 0, "pulled": False, "mounted": False, "warnings": [],
-        "fetched": 0, "fetch_ok": True, "skipped_variant": 0, "purged_variant": 0,
-        "skipped_files": 0,
-    }
-    _check_cancelled(is_cancelled)
-    _t0 = time.monotonic()
-    if not root:
-        result["warnings"].append("로컬 PGN 폴더가 지정되지 않아 자동 가져오기를 건너뛰었어요.")
-        return result
-
-    # chess.com 은 게임 수와 무관하게 달 단위 API 한 번으로 받는다.
-    # 도구가 로컬/드라이브에 PGN 을 저장하면 아래 스캔이 그대로 읽는다.
-    fetch = chesscom_mod.fetch_recent(cfg, on_progress, full=fetch_all, is_cancelled=is_cancelled)
-    _note(on_progress, f"chess.com 확인 {time.monotonic()-_t0:.1f}초")
-    _check_cancelled(is_cancelled)
-    result["fetched"] = int(fetch.get("new", 0) or 0)
-    result["fetch_ok"] = bool(fetch.get("ok"))
-    if fetch.get("error"):
-        result["warnings"].append(fetch["error"])
-
     exe = rclone_mod.find_binary(cfg)
     remote = rclone_mod.get_remote(cfg)
     mount_point = rclone_mod.normalize_mount_point(rclone_mod.get_mount_point(cfg))
     is_mount_path = bool(mount_point) and (
         os.path.normcase(os.path.abspath(root))
-        == os.path.normcase(os.path.abspath(mount_point))
-    )
+        == os.path.normcase(os.path.abspath(mount_point)))
     if remote and exe and is_mount_path and not os.path.isdir(root):
         try:
             mount_drive(cfg, on_progress)
             result["mounted"] = True
         except Exception as exc:
             result["warnings"].append(f"드라이브 다시 붙이기 실패: {exc}")
-
     if not os.path.isdir(root):
         result["warnings"].append(f"로컬 PGN 폴더를 찾을 수 없어요: {root}")
-        return result
-
+        return False
     if remote and exe and not is_mount_path:
         try:
             _note(on_progress, f"드라이브에서 새 대국 확인: {remote}")
             _t1 = time.monotonic()
             code = rclone_mod.run_copy(
                 exe, remote, root, config=rclone_mod.get_config(cfg),
-                on_line=lambda m: _note(on_progress, m), is_cancelled=is_cancelled,
-            )
+                on_line=lambda m: _note(on_progress, m), is_cancelled=is_cancelled)
             _note(on_progress, f"드라이브 확인 {time.monotonic()-_t1:.1f}초")
             if code == 0:
                 result["pulled"] = True
             else:
                 result["warnings"].append(
-                    f"드라이브에서 받기 실패(code {code}). 로컬 파일로 계속합니다."
-                )
+                    f"드라이브에서 받기 실패(code {code}). 로컬 파일로 계속합니다.")
         except InterruptedError:
             raise
         except Exception as exc:
             result["warnings"].append(f"드라이브 확인 실패: {exc}. 로컬 파일로 계속합니다.")
-
     _check_cancelled(is_cancelled)
     try:
         stats = sync_local_folder(cfg, on_progress, is_cancelled=is_cancelled)
@@ -680,13 +647,99 @@ def _auto_catch_up_impl(
         raise
     except Exception as exc:
         result["warnings"].append(f"로컬 동기화 실패: {exc}")
-        return result
-    for key in ("files", "games", "new_games", "problems", "skipped", "skipped_variant", "purged_variant", "skipped_files", "errors"):
-        result[key] = stats.get(key, 0)
-    if result["errors"]:
+        return True
+    for key in ("files", "games", "problems", "skipped", "skipped_variant",
+                "purged_variant", "skipped_files", "errors"):
+        result[key] = result.get(key, 0) + stats.get(key, 0)
+    result["new_games"] = result.get("new_games", 0) + stats.get("new_games", 0)
+    if stats.get("errors"):
         result["warnings"].append(
-            f"읽지 못한 게임 {result['errors']}개가 있어요. 로그에서 이유를 확인하세요."
-        )
+            f"읽지 못한 게임 {stats['errors']}개가 있어요. 로그에서 이유를 확인하세요.")
+    return True
+
+
+def _auto_catch_up_impl(
+    cfg: Dict[str, Any], on_progress: Progress = None, fetch_all: bool = False,
+    is_cancelled=None,
+) -> Dict[str, Any]:
+    """자동 따라잡기. 자동 동기화는 유지하되 앱 사용을 막지 않는다 (#211).
+
+    전체 확인이 필요하면 단계로 나눈다:
+    1) 최근 7일 먼저 받아 로컬에 반영 (앱은 이미 쓸 수 있는 상태)
+    2) chess.com 월별 아카이브를 최근->오래된 순으로 ID 대조해 초기
+       대국 누락까지 백필 (월 단위 체크포인트, 재개 가능)
+    3) 외부 도구 --all 로 봇 등 나머지 과거 전부 확인 후 로컬 재스캔
+    각 단계는 백그라운드 워커에서 돌고, 분석과는 잠금을 공유하지 않는다.
+    취소하면 부분 진행이 기록돼 다음 실행에서 이어진다.
+    """
+    from core import chesscom as chesscom_mod
+
+    db.init_db()
+    root = (cfg_mod.get(cfg, "local.pgn_folder", "") or "").strip()
+    result: Dict[str, Any] = {
+        "files": 0, "games": 0, "new_games": 0, "problems": 0, "skipped": 0,
+        "errors": 0, "pulled": False, "mounted": False, "warnings": [],
+        "fetched": 0, "fetch_ok": True, "skipped_variant": 0, "purged_variant": 0,
+        "skipped_files": 0, "reconciled_missing": 0, "months_done": 0,
+        "months_total": 0, "full": bool(fetch_all),
+    }
+    _check_cancelled(is_cancelled)
+    if not root:
+        result["warnings"].append("로컬 PGN 폴더가 지정되지 않아 자동 가져오기를 건너뛰었어요.")
+        return result
+
+    def _fetch(full):
+        _t0 = time.monotonic()
+        fetch = chesscom_mod.fetch_recent(
+            cfg, on_progress, full=full, is_cancelled=is_cancelled)
+        _note(on_progress, f"chess.com 확인 {time.monotonic()-_t0:.1f}초")
+        _check_cancelled(is_cancelled)
+        result["fetched"] += int(fetch.get("new", 0) or 0)
+        result["fetch_ok"] = bool(fetch.get("ok")) and result["fetch_ok"]
+        if fetch.get("error"):
+            result["warnings"].append(fetch["error"])
+        return fetch
+
+    if not fetch_all:
+        _fetch(False)
+        _drive_and_local(cfg, result, on_progress, is_cancelled)
+        return result
+
+    # 1) 최근 먼저: 오래된 전체 확인을 기다리지 않고 새 대국부터 반영.
+    _note(on_progress, {"done": 0, "total": 0, "phase": "recent",
+                        "message": "최근 대국 먼저 확인 중… (앱은 그대로 쓸 수 있어요)"})
+    _fetch(False)
+    if not _drive_and_local(cfg, result, on_progress, is_cancelled):
+        return result
+    _note(on_progress, {"done": 0, "total": 0, "phase": "recent", "refresh": True,
+                        "message": "최근 대국 반영 완료 · 과거 대국 대조를 백그라운드에서 계속합니다"})
+
+    # 2) 아카이브 월별 ID 대조: 초기 누락(#5·#8 같은 구멍) 백필.
+    def _ingest_month(pgn_text, month_url):
+        return ingest_pgn_text(
+            pgn_text, "human", cfg,
+            file_id="chesscom-archive:" + month_url,
+            on_progress=on_progress, is_cancelled=is_cancelled,
+            purge_variants=False)
+    try:
+        rec = chesscom_mod.reconcile_archives(
+            cfg, db.chesscom_link_ids(), _ingest_month,
+            on_progress=on_progress, is_cancelled=is_cancelled)
+    except InterruptedError:
+        # 이미 채운 달은 DB에 있고 체크포인트도 남았다. 다음에 이어서.
+        raise
+    result["reconciled_missing"] = int(rec.get("missing") or 0)
+    result["months_done"] = int(rec.get("months_done") or 0)
+    result["months_total"] = int(rec.get("months_total") or 0)
+    result["new_games"] += int(rec.get("new_games") or 0)
+    result["problems"] += int(rec.get("problems") or 0)
+    if rec.get("error"):
+        result["warnings"].append(rec["error"])
+
+    # 3) 봇 등 아카이브 API에 없는 과거는 외부 도구 --all 로 마저 확인.
+    _check_cancelled(is_cancelled)
+    _fetch(True)
+    _drive_and_local(cfg, result, on_progress, is_cancelled)
     return result
 
 
@@ -1102,9 +1155,10 @@ def _analyze_mistakes_impl(
 
 
 def auto_catch_up(*args, **kwargs):
-    with jobs.global_job("가져오기"):
+    # 동기화 잠금만 잡는다: 백그라운드 전체 확인 중에도 분석 가능 (#211).
+    with jobs.named_job("sync", "가져오기"):
         return _auto_catch_up_impl(*args, **kwargs)
 
 def analyze_mistakes(*args, **kwargs):
-    with jobs.global_job("분석"):
+    with jobs.named_job("analysis", "분석"):
         return _analyze_mistakes_impl(*args, **kwargs)
