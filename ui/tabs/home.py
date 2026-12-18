@@ -6,7 +6,7 @@ from PySide6.QtCore import Signal
 from PySide6.QtWidgets import QGridLayout, QHBoxLayout, QPushButton, QVBoxLayout, QWidget
 
 from core import config as cfg_mod
-from core import db
+from core import coach, db
 from core.product import FREE_CORE_NOTICE
 from ui import theme
 
@@ -55,6 +55,9 @@ class HomeTab(QWidget):
         self.lbl_reason = theme.label("", role="muted")
         self.lbl_reason.setWordWrap(True)
         self.lbl_time = theme.label("", role="small")
+        self.lbl_personal = theme.label("", role="small")
+        self.lbl_personal.setWordWrap(True)
+        self._session_items = []
         self.btn_review = QPushButton("오늘 세션 시작")
         self.btn_review.setProperty("variant", "primary")
         self.btn_review.setToolTip("복습할 시간이 된 실수와 새 실수를 풉니다.")
@@ -130,7 +133,7 @@ class HomeTab(QWidget):
         self.session_card = theme.card()
         session = QVBoxLayout(self.session_card)
         session.setContentsMargins(18, 16, 18, 16)
-        for widget in (self.lbl_now, self.lbl_reason, self.lbl_time, self.btn_review):
+        for widget in (self.lbl_now, self.lbl_reason, self.lbl_time, self.lbl_personal, self.btn_review):
             session.addWidget(widget)
         layout.addWidget(self.session_card)
         self.status_card = theme.card(flat=True)
@@ -167,22 +170,19 @@ class HomeTab(QWidget):
         self._set_number(self.card_today, str(today["total"]))
 
         limit = cfg_mod.session_problem_limit(cfg)
-        mistakes = db.mistakes_due(limit=limit)
-        problems = [] if mistakes else db.problems_due(limit=limit, origin="line", exploration_only=False)
-        exploration = [] if mistakes or problems else db.problems_due(limit=limit, exploration_only=True)
-        self._session_kind = "mistake" if mistakes else ("recall" if problems else ("exploration" if exploration else ""))
-        count = len(mistakes or problems or exploration)
+        session = coach.compose_today_session(limit=limit, minutes=12)
+        self._session_items = session["items"]
+        self._session_kind = "today" if self._session_items else ""
+        count = len(self._session_items)
+        personal = coach.personalization_summary()
+        self.lbl_personal.setText("\n".join(personal))
+        self.lbl_personal.setVisible(bool(personal))
         self.btn_review.setEnabled(bool(count))
         self.btn_setup_import.setEnabled(bool(count))
         if count:
             self.lbl_now.setText(f"오늘은 {count}문제를 함께 살펴봐요.")
-            reasons = {
-                "mistake": "복습할 시간이 된 국면과 새 국면에서 더 나은 수를 찾아봐요.",
-                "recall": "내 대국의 다음 수를 재현하며 기보 읽기를 연습해요.",
-                "exploration": "탐색에서 직접 저장한 해법을 다시 찾아봐요.",
-            }
-            self.lbl_reason.setText(reasons[self._session_kind])
-            self.lbl_time.setText(f"예상 약 {max(1, (count * 40 + 59) // 60)}분 · 문제당 약 40초 기준")
+            self.lbl_reason.setText(" · ".join(session["reasons"]) or "약점·간격 반복·탐색 주제·강점을 섞은 오늘 세션이에요.")
+            self.lbl_time.setText(f"예상 약 {session['estimated_minutes']}분 · 문제당 약 {coach.SECONDS_PER_PROBLEM}초 기준")
             theme.set_state(self.lbl_now, "accent")
         elif not games["total"]:
             self.lbl_now.setText("아직 가져온 대국이 없어요. '대국 가져오기'부터 눌러보세요.")
@@ -232,7 +232,15 @@ class HomeTab(QWidget):
                 return
 
     def _start_session(self) -> None:
-        if self._session_kind == "mistake":
-            self.openReview.emit()
-        elif self._session_kind:
-            self.openTraining.emit(self._session_kind)
+        if not self._session_items:
+            return
+        from ui.widgets import ReviewDialog
+
+        cfg = cfg_mod.load_config()
+        dialog = ReviewDialog(
+            list(self._session_items), "mistake",
+            wrong_due_seconds=int(cfg_mod.get(cfg, "sr.wrong_due_seconds", 600) or 600),
+            title="오늘 세션", parent=self,
+        )
+        dialog.exec()
+        self.refresh()

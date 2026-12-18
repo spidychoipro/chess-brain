@@ -357,11 +357,13 @@ class ReviewPanel(QWidget):
         )
         self.lbl_section.setText(f"{source} · {position.fullmove_number}수째 · {turn_text}\n{mode}")
         self.lbl_context.setText("이전 기보\n" + (item.get("context_sans") or "시작 국면"))
+        if item.get("session_reason"):
+            self.lbl_context.setText(self.lbl_context.text() + "\n오늘 세션: " + str(item["session_reason"]))
         self.lbl_prompt.setText("이 국면에서 더 좋은 수를 찾아보세요")
-        if self.item_type == "problem" and item.get("exploration_id"):
+        if self._type(item) == "problem" and item.get("exploration_id"):
             self.lbl_prompt.setText("탐색에서 저장한 수를 다시 찾아보세요")
             self.lbl_context.setText(self.lbl_context.text() + "\n직접 지정한 해법입니다. 엔진 최선수로 검증된 수는 아닙니다.")
-        elif self.item_type == "problem" and item.get("origin") == "line":
+        elif self._type(item) == "problem" and item.get("origin") == "line":
             self.lbl_prompt.setText("실제 대국에서 둔 수를 재현하세요")
             self.lbl_context.setText(self.lbl_context.text() + "\n좋은 수를 찾는 게 아니라 기보를 외우는 연습입니다.")
         if item["id"] in self._exposed:
@@ -380,15 +382,18 @@ class ReviewPanel(QWidget):
     def _is_practice(self, item):
         return self.practice or item.get("practice", False)
 
+    def _type(self, item):
+        return item.get("item_type") or self.item_type
+
     def _target(self, item):
-        return item.get("best_san", "") if self.item_type == "mistake" else item.get("target_san", "")
+        return item.get("best_san", "") if self._type(item) == "mistake" else item.get("target_san", "")
 
     def _remember_uci(self, uci):
         self._last_uci = uci
 
     def _accepted(self, item):
         targets = [self._target(item)]
-        if self.item_type == "mistake":
+        if self._type(item) == "mistake":
             try:
                 targets += json.loads(item.get("accepted_sans") or "[]")
             except (ValueError, TypeError):
@@ -452,15 +457,15 @@ class ReviewPanel(QWidget):
         self.lbl_reason.setText(reason)
         self.btn_next.setText("세션 결과 보기" if len(self.queue) == 1 else "다음 문제 →")
         self.btn_next.show()
-        self.replay.setVisible(self.item_type == "mistake" and bool(self._target(self.queue[0])))
+        self.replay.setVisible(self._type(self.queue[0]) == "mistake" and bool(self._target(self.queue[0])))
         self.btn_previous.setEnabled(False)
         self.btn_step.setEnabled(False)
         self.lbl_replay.setText("변형을 선택하면 한 수씩 비교할 수 있습니다.")
 
     def _reason_text(self, item):
-        if self.item_type == "problem" and item.get("exploration_id"):
+        if self._type(item) == "problem" and item.get("exploration_id"):
             return "탐색에서 직접 지정한 해법입니다. 엔진 최선수로 검증된 수는 아닙니다."
-        if self.item_type != "mistake":
+        if self._type(item) != "mistake":
             return "실제 기보의 지정 수를 재현하는 연습입니다." if item.get("origin") == "line" else "실수 분석에서 찾은 추천 수입니다."
         text = f"내 수 {item.get('my_san') or '?'}"
         if item.get("loss") is not None:
@@ -491,7 +496,7 @@ class ReviewPanel(QWidget):
             decision_id=None,
             source=item.get("source") or "human",
             ply=int(item.get("ply") or 0),
-            mistake_id=item.get("id") if self.item_type == "mistake" else item.get("mistake_id"),
+            mistake_id=item.get("id") if self._type(item) == "mistake" else item.get("mistake_id"),
             context_sans=item.get("context_sans") or "",
             original_san=item.get("my_san") or "",
             parent=self,
@@ -555,10 +560,10 @@ class ReviewPanel(QWidget):
         state = sr_mod.review_state_for_attempt(db.row_to_sr(item), correct=correct, attempts=attempts,
                                                 hint_used=hint_used, revealed=revealed,
                                                 wrong_due_seconds=self.wrong_due_seconds)
-        update = db.update_mistake_sr if self.item_type == "mistake" else db.update_problem_sr
+        update = db.update_mistake_sr if self._type(item) == "mistake" else db.update_problem_sr
         update(item["id"], state, first_try=(grade_name == "first_try"))
         try:
-            db.save_training_attempt(item_type=self.item_type, item_id=item["id"], attempts=attempts,
+            db.save_training_attempt(item_type=self._type(item), item_id=item["id"], attempts=attempts,
                                      hint_used=hint_used, revealed=revealed,
                                      candidate_san=candidate_san, grade=grade_name)
         except Exception:
@@ -568,7 +573,7 @@ class ReviewPanel(QWidget):
 
     def _apply(self, item, grade, first_try=False):
         state = sr_mod.review_state(db.row_to_sr(item), grade, self.wrong_due_seconds)
-        update = db.update_mistake_sr if self.item_type == "mistake" else db.update_problem_sr
+        update = db.update_mistake_sr if self._type(item) == "mistake" else db.update_problem_sr
         update(item["id"], state, first_try=first_try)
         item.update(vars(state))
 

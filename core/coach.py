@@ -6,6 +6,7 @@ import chess
 from core import curriculum, db
 from core.utils import now_ts
 BIG_LOSS = curriculum.BIG_LOSS_THRESHOLD
+SECONDS_PER_PROBLEM = 72  # 10문제 ≈ 12분 (#122 의도). 홈 표시도 이 값을 쓴다.
 CHECKLISTS = {
  "hanging":"수를 두기 전, 내 기물이 공짜로 잡히는지 확인하기",
  "fork":"상대 나이트·퀸이 두 기물을 동시에 노리는지 확인하기",
@@ -22,26 +23,36 @@ CHECKLISTS = {
 def _label(k): return curriculum.THEMES.get(k, curriculum.OPPORTUNITY_LABELS.get(k,k or "전술"))
 
 def compose_today_session(limit=10, minutes=12, source=None):
-    cap=min(max(1,int(limit or 10)),max(1,int(minutes or 12)*60//72))
+    cap=min(max(1,int(limit or 10)),max(1,int(minutes or 12)*60//SECONDS_PER_PROBLEM))
     topics=exploration_topics(limit=3); strengths=strength_training_plan(limit=2,source=source)
     picked=[]; seen=set()
     def add(rows,kind,reason):
         for row in rows:
             key=(kind,row.get("id"),row.get("fen"))
             if key in seen or len(picked)>=cap: continue
-            seen.add(key); item=dict(row); item.update(session_kind=kind,session_reason=reason,estimated_seconds=72); picked.append(item)
+            seen.add(key); item=dict(row); item.update(session_kind=kind,session_reason=reason,estimated_seconds=SECONDS_PER_PROBLEM,item_type="mistake" if row.get("best_san") else "problem"); picked.append(item)
     for t in topics[:1]: add(curriculum.recommend(limit=2,source=source,focus=t.get("theme")),"exploration",t["reason"])
     add(curriculum.recommend(limit=cap,source=source),"weakness","기회 대비 약점 패턴 우선")
     add(db.mistakes_due(limit=cap,source=source),"spaced","간격 반복 복습 예정")
     for p in strengths[:1]: add(curriculum.recommend(limit=1,source=source,focus=p.get("theme")),"strength",p["reason"])
     add(db.problems_due(limit=cap,source=source),"recall","실제 기보 수 재현")
+    # 변형/대조: 검증 통과한 것만, 원본 일정에 영향 없는 연습으로 섞는다.
+    base=next((i for i in picked if i.get("item_type")=="mistake"),None)
+    if base is not None and cap>=3:
+        for gen in generated_problems(base):
+            if gen.get("generated_kind") in ("variant","contrast"):
+                gen.update(session_kind=gen["generated_kind"],session_reason=gen["generated_reason"],
+                           estimated_seconds=SECONDS_PER_PROBLEM,item_type="mistake",practice=True)
+                picked.append(gen)
+        picked=picked[:cap]
     counts=Counter(i["session_kind"] for i in picked); reasons=[]
     if counts.get("weakness"): reasons.append(f"약점 패턴 {counts['weakness']}문제")
     if counts.get("spaced"): reasons.append(f"간격 반복 {counts['spaced']}문제")
     if counts.get("exploration"): reasons.append("탐색에서 궁금했던 유형 포함")
     if counts.get("strength"): reasons.append("강점 유지 문제 소량 포함")
+    if counts.get("variant") or counts.get("contrast"): reasons.append("검증된 변형/대조 문제 포함")
     if not picked: reasons.append("아직 복습할 실제 국면이 없습니다. 대국을 가져와 분석하면 세션이 구성됩니다.")
-    return {"items":picked,"count":len(picked),"limit":cap,"estimated_minutes":round(len(picked)*72/60,1),
+    return {"items":picked,"count":len(picked),"limit":cap,"estimated_minutes":round(len(picked)*SECONDS_PER_PROBLEM/60,1),
             "reasons":reasons,"missing":[] if picked else ["변형/대조 문제는 원본 문제가 있을 때 생성합니다."],
             "topics":topics,"strengths":strengths}
 
@@ -57,6 +68,33 @@ def session_feedback(results):
             "next_action":checklist[0],"summary":" · ".join(clues) if clues else "이번 세션에서는 큰 단서 누락이 없었습니다."}
 
 def _valid(b): return b.is_valid() and not b.is_game_over()
+def _target_san(item): return item.get("best_san") or item.get("target_san") or ""
+def _target_legal(board,item):
+    san=_target_san(item)
+    if not san: return False
+    try: board.parse_san(san); return True
+    except Exception: return False
+def _pattern_present(board,theme):
+    side=board.turn; enemy=not side
+    if theme=="hanging": return any(p.color==side and p.piece_type not in (chess.PAWN,chess.KING) and board.is_attacked_by(enemy,sq) for sq,p in board.piece_map().items())
+    if theme=="fork": return bool(curriculum._fork_squares(board,side))
+    if theme=="back_rank": return curriculum._back_rank_risk(board,side)
+    if theme=="pin": return bool(curriculum._pin_set(board,side))
+    if theme in ("missed_capture","capture"):
+        return any(board.is_capture(m) and (board.piece_at(m.to_square) and board.piece_at(m.to_square).piece_type!=chess.PAWN) for m in board.legal_moves)
+    if theme in ("missed_mate","mate_in_one"):
+        for m in board.legal_moves:
+            b=board.copy(stack=False); b.push(m)
+            if b.is_checkmate(): return True
+        return False
+    if theme in ("allowed_mate","in_check"): return board.is_check()
+    return None
+def _generated_ok(original_board,cand,item,kind):
+    if not _valid(cand) or not _target_legal(cand,item): return False
+    theme=item.get("theme") or ""
+    before=_pattern_present(original_board,theme); after=_pattern_present(cand,theme)
+    if before is None or after is None: return True
+    return after if kind=="variant" else (not after if before else True)
 def generate_variant_problem(item):
     original=dict(item)
     try: board=chess.Board(item["fen"])
@@ -70,7 +108,7 @@ def generate_variant_problem(item):
             dest=chess.square(nf,nr)
             if board.piece_at(dest) is not None or (piece.piece_type==chess.PAWN and nr in (0,7)): continue
             cand=board.copy(stack=False); cand.remove_piece_at(sq); cand.set_piece_at(dest,piece); cand.clear_stack()
-            if _valid(cand): return {**original,"fen":cand.fen(),"generated_kind":"variant","generated_reason":f"{chess.square_name(sq)} 기물을 {chess.square_name(dest)}로 옮긴 변형"}
+            if _generated_ok(board,cand,item,"variant"): return {**original,"fen":cand.fen(),"generated_kind":"variant","generated_reason":f"{chess.square_name(sq)} 기물을 {chess.square_name(dest)}로 옮긴 변형"}
     return {**original,"generated_kind":"fallback","generated_reason":"합법 변형을 만들지 못해 원래 문제 사용"}
 def generate_contrast_problem(item):
     original=dict(item)
@@ -80,7 +118,7 @@ def generate_contrast_problem(item):
     cands=sorted(((curriculum.PIECE_VALUE[p.piece_type],sq) for sq,p in board.piece_map().items() if p.color==enemy and p.piece_type not in(chess.KING,chess.PAWN)),reverse=True)
     for _,sq in cands:
         cand=board.copy(stack=False); cand.remove_piece_at(sq); cand.clear_stack()
-        if _valid(cand): return {**original,"fen":cand.fen(),"generated_kind":"contrast","generated_reason":f"상대 {chess.square_name(sq)} 공격 기물을 제거한 대조 국면"}
+        if _generated_ok(board,cand,item,"contrast"): return {**original,"fen":cand.fen(),"generated_kind":"contrast","generated_reason":f"상대 {chess.square_name(sq)} 공격 기물을 제거한 대조 국면"}
     return {**original,"generated_kind":"fallback","generated_reason":"합법 대조 국면을 만들지 못해 원래 문제 사용"}
 def generated_problems(item): return [generate_variant_problem(item),generate_contrast_problem(item)]
 
@@ -222,3 +260,22 @@ def difficulty_adjustment(findability=None, experiment_conclusion=None):
         return {"enabled":False,"factor":1.0,
                 "label":f"모델 기준 찾기 쉬운 정도: {f:.0%} (실험 게이트 미통과로 보정 비활성)"}
     return {"enabled":True,"factor":round(1.2-0.4*f,3),"label":f"모델 기준 찾기 쉬운 정도: {f:.0%}"}
+
+
+def personalization_summary(source=None):
+    """오늘/성장 화면 표시용 개인화 근거 줄들. 표본이 없으면 없다고 말한다."""
+    lines=[]
+    openings=[o for o in opening_personalization(source=source,limit=3) if o.get("measured")]
+    for o in openings[:1]:
+        lines.append(f"오프닝 개인화: {o['opening']} 기회 {o['opportunities']}회 중 큰 손실 {o['big_losses']}회 ({o['sample']})")
+    end=endgame_curriculum(source=source)
+    if end["opportunities"]:
+        lines.append(f"엔드게임: 기회 {end['opportunities']}회 · {end['checklist']}")
+    time_rx=time_management_prescription()
+    if time_rx["needed"]:
+        lines.append(f"시간 관리: {time_rx['prescription']}")
+    for plan in strength_training_plan(limit=1,source=source):
+        lines.append(f"강점 유지: {plan['reason']} (기회 {plan['opportunities']}회 근거)")
+    for topic in exploration_topics(limit=1):
+        lines.append(f"탐색 주제: {topic['reason']} ({topic['count']}회)")
+    return lines

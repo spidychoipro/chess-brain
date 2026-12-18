@@ -16,6 +16,19 @@ class CoachWorkflowTests(unittest.TestCase):
         for i in range(3): self.add_mistake(i)
         s=coach.compose_today_session(limit=10,minutes=12,source='human')
         self.assertGreaterEqual(s['count'],1); self.assertLessEqual(s['count'],10); self.assertTrue(s['reasons'])
+    def test_generated_validates_target_and_pattern(self):
+        # 정답이 불법이 되는 변형/대조는 출제하지 않고 fallback
+        item={'fen':'4k3/8/8/3q4/8/4P3/8/3RK3 w - - 0 1','best_san':'Rxd5','theme':'missed_capture'}
+        for g in coach.generated_problems(item):
+            if g['generated_kind'] in ('variant','contrast'):
+                chess.Board(g['fen']).parse_san('Rxd5')  # 합법이어야 함
+            self.assertIn(g['generated_kind'],('variant','contrast','fallback'))
+        # 오늘 세션에 검증된 생성 문제가 연습으로 섞이고 개인화 요약이 나온다
+        for i in range(3): self.add_mistake(i)
+        s=coach.compose_today_session(limit=10,minutes=12,source='human')
+        self.assertTrue(all(i.get('item_type') in ('mistake','problem') for i in s['items']))
+        self.assertEqual(coach.SECONDS_PER_PROBLEM,72)
+        self.assertIsInstance(coach.personalization_summary(),list)
     def test_feedback(self):
         fb=coach.session_feedback([{'theme':'hanging','grade':'revealed','revealed':True}])
         self.assertIn('공짜',fb['checklist'][0])
