@@ -145,6 +145,21 @@ def _is_chesscom_game(headers) -> bool:
     return bool(values.get("link")) or "/game/" in values.get("site", "").lower()
 
 
+def classify_chesscom_link(headers) -> str:
+    """공식 전체 다운로드 PGN을 Link 근거로 분류한다 (#227).
+
+    ``game/computer``는 봇, ``game/live``·``game/daily``는 사람이다.
+    그 밖의 링크/링크 없음은 추측하지 않고 unknown으로 둔다 (#225).
+    """
+    values = {str(k).lower(): str(v or "") for k, v in dict(headers).items()}
+    link = (values.get("link") or values.get("site") or "").lower()
+    if "/game/computer/" in link:
+        return "bot"
+    if "/game/live/" in link or "/game/daily/" in link:
+        return "human"
+    return "unknown"
+
+
 def _remember_excluded(game, reason: str = "", gid: str = "", legacy: str = "") -> None:
     """Chess.com 링크가 있는 변종은 헤더가 바뀌어도 다시 들이지 않는다."""
     try:
@@ -249,7 +264,10 @@ def ingest_pgn_text(
             known_excluded = set()
     # #225: 분류는 가져오는 시점 근거로 박제한다. 불명확하면 unknown이며
     # human으로 기본값을 넣지 않는다 (분석 버킷 source는 기존 동작 유지).
-    if opponent_type not in ("bot", "human", "unknown"):
+    # opponent_type="auto_link": 공식 전체 다운로드처럼 한 파일에 봇/사람이
+    # 섞인 경우 게임마다 Link로 분류한다 (#227).
+    auto_link = opponent_type == "auto_link"
+    if not auto_link and opponent_type not in ("bot", "human", "unknown"):
         opponent_type = source if source in ("bot", "human") else "unknown"
     if not classification_source:
         classification_source = "ingest:source-arg"
@@ -260,25 +278,33 @@ def ingest_pgn_text(
     except Exception:
         known_classifications = {}
 
+    def _effective(headers):
+        if auto_link:
+            kind = classify_chesscom_link(headers)
+            return kind, kind
+        return opponent_type, source
+
     def _record_classification(gid, headers):
+        kind, _src = _effective(headers)
         existing = known_classifications.get(gid)
         if existing in ("bot", "human"):
             return  # 명시 분류는 불변 (#225)
-        if existing == "unknown" and opponent_type == "unknown":
+        if existing == "unknown" and kind == "unknown":
             return
         try:
             if db.record_game_classification(
-                gid, opponent_type, classification_source,
+                gid, kind, classification_source,
                 opponent_name=_opponent_name(headers, username),
                 # opponent_id: PGN 헤더에는 상대 계정 ID가 없어 비워 둔다.
-                confidence=classification_confidence,
+                confidence=0.0 if kind == "unknown" else classification_confidence,
             ):
-                known_classifications[gid] = opponent_type
+                known_classifications[gid] = kind
         except Exception:
             pass
 
     stats = {"games": 0, "new_games": 0, "lines": 0, "problems": 0,
-             "skipped": 0, "skipped_variant": 0, "purged_variant": 0, "errors": 0}
+             "skipped": 0, "skipped_variant": 0, "purged_variant": 0, "errors": 0,
+             "bot_games": 0, "human_games": 0, "unknown_games": 0}
     if purge_variants:
         stats["purged_variant"] = purge_existing_variant_games(on_progress)
 
@@ -306,6 +332,7 @@ def ingest_pgn_text(
                 and _headers_match_user(headers_only, username)
             ):
                 stats["games"] += 1
+                stats[_effective(headers_only)[0] + "_games"] += 1
                 _record_classification(fast_gid, headers_only)
                 continue
             stream.seek(pos)
@@ -349,6 +376,8 @@ def ingest_pgn_text(
             _note(on_progress, f"잘못된 PGN 건너뜀: {game.errors[0]}")
             continue
         stats["games"] += 1
+        _kind, eff_source = _effective(game.headers)
+        stats[_kind + "_games"] += 1
         try:
             # Validate ownership before marking a game processed.
             color = parser.user_color(game, username, fallback)
@@ -358,7 +387,7 @@ def ingest_pgn_text(
             # 추출은 한 번만 하고 마이그레이션/결정/문제에 재사용한다 (#203).
             decision_lines = parser.extract_user_lines(
                 game,
-                source=source,
+                source=eff_source,
                 username=username,
                 fallback_color=fallback,
                 min_ply=1,
@@ -376,7 +405,7 @@ def ingest_pgn_text(
                 pgn_one = ""
             db.upsert_game(
                 gid,
-                source,
+                eff_source,
                 file_id,
                 modified_time,
                 pgn_text=pgn_one,
@@ -418,7 +447,7 @@ def ingest_pgn_text(
                     "context_sans": ln.context_sans,
                     "target_san": ln.san,
                     "source_game_id": gid,
-                    "source": source,
+                    "source": eff_source,
                     "ply": ln.ply,
                     "origin": "line",
                 }
@@ -829,9 +858,57 @@ def _auto_catch_up_impl(
             result["warnings"].append(rec["error"])
         return rec
 
+    def _history_fallback(reason, full=False):
+        """봇 목록이 막히면 공식 전체 다운로드로 우회한다 (#227).
+
+        브라우저를 여는 동작이라 설정에서 허용한 경우에만 자동 실행한다.
+        수동 버튼은 설정과 무관하게 언제든 쓸 수 있다.
+        """
+        if not cfg_mod.get(cfg, "chesscom.history_download_fallback", False):
+            return None
+        from core import history_download
+        # 전체 다운로드를 자동 동기화마다 반복하지 않는다. 최근 모드에서는
+        # 6시간 안에 완료했거나 로그인 대기가 최근이면 브라우저를 다시 열지 않는다.
+        if not full:
+            state = history_download.load_state()
+            try:
+                from datetime import datetime as _dt
+                age = (_dt.now() - _dt.fromisoformat(
+                    str(state.get("updated_at") or ""))).total_seconds()
+            except ValueError:
+                age = None
+            if age is not None and (
+                    (state.get("status") == "complete" and age < 6 * 3600)
+                    or (state.get("status") == "needs_login" and age < 3600)):
+                return {"ok": False, "complete": False, "bot_cooldown": True,
+                        "history_download": True,
+                        "error": state.get("error", "")}
+        _note(on_progress,
+              f"봇 목록 조회가 막혀 공식 전체 다운로드로 전환합니다: {reason}")
+        hist = history_download.download_all_history(
+            cfg, on_progress=on_progress, is_cancelled=is_cancelled)
+        result["new_games"] += int(hist.get("new_games") or 0)
+        result["bot_new_games"] += int(hist.get("bot_games") or 0)
+        result["problems"] += int(hist.get("problems") or 0)
+        result["errors"] += int(hist.get("errors") or 0)
+        result["bot_listed"] = int(hist.get("games") or 0)
+        result["bot_failed"] = int(hist.get("errors") or 0)
+        if hist.get("complete"):
+            result["bot_cooldown"] = False
+            chesscom_mod.update_sync_state("bot", status="ok", error="", until="")
+            return {"ok": True, "complete": True, "errors": hist.get("errors", 0),
+                    "bot_cooldown": False, "history_download": True}
+        if hist.get("error"):
+            result["warnings"].append(hist["error"])
+        return {"ok": False, "complete": False, "bot_cooldown": True,
+                "history_download": True, "error": hist.get("error", "")}
+
     def _bot(full):
         until = chesscom_mod.bot_cooldown_until()
         if until is not None:
+            fallback = _history_fallback(f"쿨다운 중 ({until:%H:%M}까지)", full=full)
+            if fallback is not None:
+                return fallback
             result["bot_cooldown"] = True
             _note(on_progress,
                   f"봇 대국 조회 보류 중 ({until:%H:%M} 이후 재시도) · 사람 대국만 확인합니다")
@@ -864,6 +941,9 @@ def _auto_catch_up_impl(
         result["bot_failed"] = int(bot.get("failed") or bot.get("errors") or 0)
         if bot.get("bot_cooldown"):
             chesscom_mod._record_bot_cooldown(bot.get("error") or "봇 조회 차단")
+            fallback = _history_fallback(bot.get("error") or "봇 조회 차단", full=full)
+            if fallback is not None:
+                return fallback
         elif bot.get("complete"):
             chesscom_mod.update_sync_state("bot", status="ok", error="", until="")
         if bot.get("error"):
@@ -1341,6 +1421,16 @@ def auto_catch_up(*args, **kwargs):
     # 동기화 잠금만 잡는다: 백그라운드 전체 확인 중에도 분석 가능 (#211).
     with jobs.named_job("sync", "가져오기"):
         return _auto_catch_up_impl(*args, **kwargs)
+
+
+def download_all_history(cfg, on_progress=None, is_cancelled=None):
+    """공식 Game History 전체 다운로드 (#227). 동기화 잠금을 공유한다."""
+    from core import history_download
+    db.init_db()
+    purge_existing_variant_games(on_progress)
+    with jobs.named_job("sync", "가져오기"):
+        return history_download.download_all_history(
+            cfg, on_progress=on_progress, is_cancelled=is_cancelled)
 
 def analyze_mistakes(*args, **kwargs):
     with jobs.named_job("analysis", "분석"):

@@ -11,6 +11,11 @@ data/*.sqlite3
 data/*.log
 data/notation_progress.json
 data/backups/
+data/chesscom-browser-profile/
+data/chesscom-downloads/
+data/history-download-state.json
+data/history-download-diagnostic.*
+data/chesscom-sync-state.json
 backups/
 config/config.json
 config/token.json
