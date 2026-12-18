@@ -48,6 +48,11 @@ class CoachWorkflowTests(unittest.TestCase):
         rows=[{'findability':0.1,'loss':3}]*20+[{'findability':0.9,'loss':0}]*20
         self.assertEqual(coach.maia_findability_experiment(rows)['conclusion'],'positive')
         self.assertFalse(coach.difficulty_adjustment(None)['enabled'])
+        # 게이트 미통과면 findability가 있어도 보정 비활성 (#193)
+        self.assertFalse(coach.difficulty_adjustment(0.2)['enabled'])
+        self.assertEqual(coach.difficulty_adjustment(0.2)['factor'],1.0)
+        self.assertFalse(coach.difficulty_adjustment(0.2,'insufficient')['enabled'])
+        self.assertTrue(coach.difficulty_adjustment(0.2,'positive')['enabled'])
     def test_backup_redacts_and_restores(self):
         (self.root/'config').mkdir(exist_ok=True); (self.root/'data').mkdir(exist_ok=True)
         (self.root/'config'/'config.json').write_text(json.dumps({'google_drive':{'api_key':'secret-value'}}),encoding='utf-8')
