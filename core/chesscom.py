@@ -19,7 +19,7 @@ import subprocess
 import sys
 import threading
 import time
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 from queue import Empty, Queue
 from typing import Any, Dict, Optional
@@ -39,6 +39,15 @@ FULL_INTERVAL_SECONDS = 6 * 3600  # 전체 훑기는 6시간에 한 번이면 �
 ARCHIVE_MIN_INTERVAL_SECONDS = 0.25
 ARCHIVE_FULL_RECONCILE_DAYS = 30
 ARCHIVE_RECENT_MONTHS = 2
+# #223 봇 조회 fail-fast: 2026-12-19 실사용에서 봇 목록 HTTP 525/403 실패를
+# 외부 도구가 분 단위로 재시도해 최근 7일 동기화가 600초대 걸렸다(사람
+# 86개 확인은 즉시, 저장 0개). 봇 실패를 감지하면 쿨다운을 기록해 반복
+# 동기화가 같은 실패를 다시 오래 붙잡지 않게 하고, 쿨다운이 끝나면 자동
+# 재시도해 봇 대국 backfill은 유지한다(영구히 버리지 않음).
+BOT_COOLDOWN_SECONDS = 6 * 3600
+BOT_STALL_SECONDS_RECENT = 120  # 최근 모드 무출력 상한
+BOT_STALL_SECONDS_FULL = 300    # 전체 모드는 몰아서 받는 구간이 길 수 있다
+_BOT_HTTP_FAIL = re.compile(r"봇[^\n]*HTTP\s*(403|525)|HTTP\s*(403|525)[^\n]*봇")
 
 
 def _last_full_path() -> Path:
@@ -78,6 +87,25 @@ def update_sync_state(section: str, **fields: Any) -> Dict[str, Any]:
     state[section] = cur
     save_sync_state(state)
     return state
+
+
+def bot_cooldown_until() -> Optional[datetime]:
+    """봇 조회 쿨다운 종료 시각. 없거나 지났으면 None (#223)."""
+    bot = load_sync_state().get("bot")
+    if not isinstance(bot, dict) or bot.get("status") != "cooldown":
+        return None
+    try:
+        until = datetime.fromisoformat(str(bot.get("until") or ""))
+    except ValueError:
+        return None
+    return until if until > datetime.now() else None
+
+
+def _record_bot_cooldown(reason: str) -> datetime:
+    until = datetime.now() + timedelta(seconds=BOT_COOLDOWN_SECONDS)
+    update_sync_state("bot", status="cooldown", error=reason,
+                      until=until.isoformat(timespec="seconds"))
+    return until
 
 
 def _incomplete(section: Any) -> bool:
@@ -186,9 +214,22 @@ def fetch_recent(
     """
     result: Dict[str, Any] = {
         "ran": False, "ok": False, "new": 0, "error": "", "full": bool(full),
-        "cancelled": False
+        "cancelled": False, "bot_cooldown": False
     }
     if not cfg_mod.get(cfg, "chesscom.auto_fetch", False):
+        return result
+
+    until = bot_cooldown_until()
+    if until is not None:
+        # 봇 조회가 막힌 동안 외부 도구를 다시 돌리지 않는다. 사람 대국은
+        # 호출자(pipeline)가 아카이브 대조로 반영하고, 봇은 쿨다운 뒤
+        # 자동 재시도된다 (#223).
+        result["ok"] = True
+        result["bot_cooldown"] = True
+        msg = f"봇 대국 조회 보류 중 ({until:%H:%M} 이후 재시도) · 사람 대국만 확인합니다"
+        _append_log(f"[보류] {msg}")
+        if on_progress:
+            on_progress(msg)
         return result
 
     script = script_path(cfg)
@@ -203,7 +244,7 @@ def fetch_recent(
     # --all 은 사람+봇 과거 전부를 뜻한다. --all-humans 는 봇을 최근 7일로
     # 제한했기 때문에 봇 게임을 많이 둔 사용자는 예전 대국을 영원히 못 받았다.
     # 도구가 브라우저는 한 번만 띄우고 몰아서 받으므로 전체 모드도 쓸 만하다.
-    cmd = [python, script] + (["--all"] if full else [])
+    cmd = [python, "-u", script] + (["--all"] if full else [])  # -u: 실시간 감지 (#223)
     # 제일 느린 건 드라이브 파일 목록 읽기(20~40초)였다. 도구가 로컬 파일과
     # processed 만으로 중복을 판단하도록 해서 3분의 2 정도를 줄인다.
     if cfg_mod.get(cfg, "chesscom.skip_drive_list", True):
@@ -226,6 +267,7 @@ def fetch_recent(
     try:
         env = dict(os.environ)
         env["PYTHONIOENCODING"] = "utf-8"
+        env["PYTHONUNBUFFERED"] = "1"
         proc = subprocess.Popen(
             cmd,
             cwd=str(Path(script).parent),
@@ -283,14 +325,24 @@ def fetch_recent(
                 on_progress(text)
 
         deadline = time.monotonic() + timeout
+        stall_limit = BOT_STALL_SECONDS_FULL if full else BOT_STALL_SECONDS_RECENT
+        last_output = deadline - timeout
+        bot_failed = ""
         while True:
             try:
                 line = queue.get(timeout=0.5)
             except Empty:
                 if is_cancelled and is_cancelled():
                     raise InterruptedError("작업이 중단되었습니다.")
-                if time.monotonic() > deadline:
+                now = time.monotonic()
+                if now > deadline:
                     raise subprocess.TimeoutExpired(cmd, timeout)
+                if now - last_output > stall_limit:
+                    # 무출력 stall 상한 (#223): 봇 조회 재시도에 붙잡힌
+                    # 도구를 끊고 쿨다운으로 넘긴다. 이미 저장된 파일은
+                    # 호출자의 로컬 스캔이 반영한다.
+                    raise TimeoutError(
+                        f"수집 도구가 {stall_limit}초 동안 응답이 없어 중단했어요")
                 if proc.poll() is not None and queue.empty():
                     break
                 continue
@@ -299,6 +351,9 @@ def fetch_recent(
             if line is None:
                 break
             if line.strip():
+                last_output = time.monotonic()
+                if _BOT_HTTP_FAIL.search(line):
+                    bot_failed = line.strip()[-200:]
                 lines.append(line)
                 _append_log(line)
                 _report(line)
@@ -310,6 +365,11 @@ def fetch_recent(
         result["ran"] = True
         result["ok"] = code == 0
         result["new"] = int(match.group(1)) if match else 0
+        if bot_failed or _BOT_HTTP_FAIL.search(output):
+            _record_bot_cooldown(bot_failed or "봇 조회 HTTP 403/525")
+            result["bot_cooldown"] = True
+        elif code == 0:
+            update_sync_state("bot", status="ok", error="", until="")
         if code != 0:
             result["error"] = output.strip()[-300:] or f"종료 코드 {code}"
             if full:
@@ -332,6 +392,19 @@ def fetch_recent(
             update_sync_state("full", status="cancelled", error=result["error"])
         _append_log("[취소] chess.com 수집 취소")
         raise
+    except TimeoutError as exc:
+        _flush_log()
+        if proc is not None:
+            jobs.terminate_tree(proc)
+        _record_bot_cooldown(str(exc))
+        result["ran"] = True
+        result["bot_cooldown"] = True
+        result["error"] = f"{exc}. 봇 대국은 나중에 다시 시도합니다."
+        if full:
+            update_sync_state("full", status="partial", error=result["error"])
+        _append_log(f"[보류] {result['error']}")
+        if on_progress:
+            on_progress(result["error"])
     except subprocess.TimeoutExpired:
         _flush_log()
         if proc is not None:
