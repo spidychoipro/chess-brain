@@ -383,9 +383,10 @@ class MistakesTab(QWidget):
         self.refresh()
 
     def _review(self) -> None:
+        cfg = self._cfg()
         source = self.cb_source.currentData()
         src = None if source == "both" else source
-        items = db.mistakes_due(limit=10, source=src,
+        items = db.mistakes_due(limit=cfg_mod.session_problem_limit(cfg), source=src,
             only_wrong=self.cb_only_wrong.isChecked(), grade=self.cb_grade.currentData())
         for item in items:
             item["practice"] = item["id"] in self._previewed

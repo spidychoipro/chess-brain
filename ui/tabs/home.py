@@ -162,9 +162,10 @@ class HomeTab(QWidget):
         self._set_number(self.card_new, str(mc["unreviewed"]))
         self._set_number(self.card_today, str(today["total"]))
 
-        mistakes = db.mistakes_due(limit=10)
-        problems = [] if mistakes else db.problems_due(limit=10, origin="line", exploration_only=False)
-        exploration = [] if mistakes or problems else db.problems_due(limit=10, exploration_only=True)
+        limit = cfg_mod.session_problem_limit(cfg)
+        mistakes = db.mistakes_due(limit=limit)
+        problems = [] if mistakes else db.problems_due(limit=limit, origin="line", exploration_only=False)
+        exploration = [] if mistakes or problems else db.problems_due(limit=limit, exploration_only=True)
         self._session_kind = "mistake" if mistakes else ("recall" if problems else ("exploration" if exploration else ""))
         count = len(mistakes or problems or exploration)
         self.btn_review.setEnabled(bool(count))
