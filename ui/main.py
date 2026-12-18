@@ -393,6 +393,11 @@ class MainWindow(QMainWindow):
             self.lbl_sync.setText(f"chess.com PGN {fetched}개 받음 · 이미 있는 대국")
         else:
             self.lbl_sync.setText("새 대국 없음 · 최신 상태")
+        excluded = int(result.get("skipped_variant", 0) or 0) + int(
+            result.get("purged_variant", 0) or 0
+        )
+        if excluded:
+            self.lbl_sync.setText(self.lbl_sync.text() + f" · 변종 제외 {excluded}개")
         warnings = result.get("warnings") or []
         if warnings:
             self.lbl_sync.setText(self.lbl_sync.text() + " · " + str(warnings[0]))

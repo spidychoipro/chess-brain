@@ -6,7 +6,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from core import db, pipeline, utils
+from core import db, parser, pipeline, utils
 
 
 def pgn(moves='1. e4 e5 2. Nf3 Nc6', variant=None, extra=''):
@@ -63,6 +63,66 @@ class VariantCancelTests(unittest.TestCase):
             pipeline.ingest_pgn_text(text, 'human', self.cfg())
         self.assertEqual(db.game_counts('human')['total'], 1)
         stats = pipeline.ingest_pgn_text(text, 'human', self.cfg())
+        self.assertEqual(stats['skipped_variant'], 1)
+        self.assertEqual(db.game_counts('human')['total'], 0)
+
+    def test_standard_header_cannot_mask_other_variant_headers(self):
+        cases = [
+            '[Variant "Standard"]\n[Rules "atomic"]\n',
+            '[Variant "Standard"]\n[GameType "kingofthehill"]\n',
+            '[Variant "Standard, Crazyhouse"]\n',
+            '[Event "Live Chess - Chess960"]\n[Variant "Standard"]\n',
+            '[Rules "threecheck"]\n',
+        ]
+        for extra in cases:
+            game = next(parser.iter_games(pgn(extra=extra)))
+            self.assertFalse(parser.is_standard_game(game), extra)
+        game = next(parser.iter_games(pgn(extra='[Variant "Standard"]\n[Rules "chess"]\n')))
+        self.assertTrue(parser.is_standard_game(game))
+
+    def test_same_placement_but_nonstandard_fen_state_skipped(self):
+        board = 'rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR'
+        for fen in (f'{board} b KQkq - 0 1', f'{board} w - - 0 1',
+                    f'{board} w KQkq - 1 1', f'{board} w KQkq e3 0 1'):
+            game = next(parser.iter_games(pgn(extra=f'[SetUp "1"]\n[FEN "{fen}"]\n')))
+            self.assertFalse(parser.is_standard_game(game), fen)
+
+    def test_existing_variant_purged_without_reimport_and_no_orphans(self):
+        text = pgn(variant='Atomic', extra='[Link "https://www.chess.com/game/live/123"]\n')
+        with patch.object(pipeline.parser, 'is_standard_game', return_value=True):
+            pipeline.ingest_pgn_text(text, 'human', self.cfg())
+        conn = db.connect()
+        try:
+            gid = conn.execute('SELECT game_id FROM games').fetchone()['game_id']
+            did = conn.execute('SELECT id FROM decisions WHERE game_id=?', (gid,)).fetchone()['id']
+            conn.execute("INSERT INTO decision_labels(decision_id,label_type,label_key,created_at) VALUES(?,?,?,1)", (did, 'x', 'y'))
+            mid = conn.execute(
+                "INSERT INTO mistakes(fen,my_san,best_san,source_game_id,source,ply) VALUES(?,?,?,?,?,?)",
+                ('fen', 'e4', 'd4', gid, 'human', 1)).lastrowid
+            pid = conn.execute(
+                "INSERT INTO problems(fen,target_san,source_game_id,source,ply,origin,mistake_id) VALUES(?,?,?,?,?,?,?)",
+                ('fen', 'd4', gid, 'human', 1, 'mistake', mid)).lastrowid
+            conn.execute("INSERT INTO review_events(item_type,item_id,source,grade,first_try,reviewed_at) VALUES('problem',?,'human',1,1,1)", (pid,))
+            conn.execute("INSERT INTO review_events(item_type,item_id,source,grade,first_try,reviewed_at) VALUES('mistake',?,'human',1,1,1)", (mid,))
+            conn.execute("INSERT INTO training_attempts(item_type,item_id,problem_id,mistake_id,created_at) VALUES('problem',?,?,?,1)", (pid, pid, mid))
+            conn.execute("INSERT INTO engine_evaluations(game_id,decision_id,fen,created_at) VALUES(?,?,?,1)", (gid, did, 'fen'))
+            conn.execute("INSERT INTO explorations(game_id,decision_id,start_fen,created_at) VALUES(?,?,?,1)", (gid, did, 'fen'))
+            conn.commit()
+        finally:
+            conn.close()
+
+        self.assertEqual(pipeline.purge_existing_variant_games(), 1)
+        conn = db.connect()
+        try:
+            for table in ('games', 'decisions', 'decision_labels', 'mistakes', 'problems',
+                          'review_events', 'training_attempts', 'engine_evaluations',
+                          'explorations'):
+                self.assertEqual(conn.execute(f'SELECT COUNT(*) c FROM {table}').fetchone()['c'], 0, table)
+        finally:
+            conn.close()
+        # 헤더가 표준으로 바뀌어 다시 와도 Chess.com 링크 기준 제외 목록이 막는다.
+        stats = pipeline.ingest_pgn_text(
+            pgn(extra='[Link "https://www.chess.com/game/live/123"]\n'), 'human', self.cfg())
         self.assertEqual(stats['skipped_variant'], 1)
         self.assertEqual(db.game_counts('human')['total'], 0)
 

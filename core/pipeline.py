@@ -87,6 +87,56 @@ def fill_missing_replies(cfg: Dict[str, Any], on_progress: Progress = None) -> i
         return _fill_missing_replies_with(sf, on_progress)
 
 
+def _is_chesscom_game(headers) -> bool:
+    values = {str(k).lower(): str(v or "") for k, v in dict(headers).items()}
+    return bool(values.get("link")) or "/game/" in values.get("site", "").lower()
+
+
+def _remember_excluded(game, reason: str = "") -> None:
+    """Chess.com 링크가 있는 변종은 헤더가 바뀌어도 다시 들이지 않는다."""
+    try:
+        if _is_chesscom_game(game.headers):
+            db.mark_excluded_game(parser.game_id(game), reason)
+            db.mark_excluded_game(parser.legacy_game_id(game), reason)
+    except Exception:
+        pass
+
+
+def purge_existing_variant_games(on_progress: Progress = None) -> int:
+    """원본 파일이 사라진 기존 변종도 DB에서 일괄 정리한다 (#188)."""
+    db.init_db()
+    purged = 0
+    for row in db.list_games_for_variant_audit():
+        headers = {}
+        try:
+            headers = json.loads(row.get("headers_json") or "{}")
+        except Exception:
+            headers = {}
+        variant = not parser.is_standard_headers(headers) if headers else False
+        game = None
+        pgn_text = row.get("pgn_text") or ""
+        if pgn_text:
+            try:
+                game = next(parser.iter_games(pgn_text), None)
+            except Exception:
+                game = None
+            if game is not None and not parser.is_standard_game(game):
+                variant = True
+        if not variant:
+            continue
+        reason = ""
+        if game is not None:
+            reason = parser.variant_name(game)
+            _remember_excluded(game, reason)
+        elif _is_chesscom_game(headers):
+            db.mark_excluded_game(row["game_id"], reason)
+        if db.delete_game_cascade(row["game_id"]):
+            purged += 1
+    if purged:
+        _note(on_progress, f"기존 변종 대국 {purged}개 정리")
+    return purged
+
+
 def ingest_pgn_text(
     pgn_text: str,
     source: str,
@@ -100,7 +150,8 @@ def ingest_pgn_text(
     db.init_db()
     username, fallback = _user_settings(cfg)
     stats = {"games": 0, "new_games": 0, "lines": 0, "problems": 0,
-             "skipped": 0, "skipped_variant": 0, "errors": 0}
+             "skipped": 0, "skipped_variant": 0, "purged_variant": 0, "errors": 0}
+    stats["purged_variant"] = purge_existing_variant_games(on_progress)
 
     # 한 게임이 깨졌다고 파일 전체(그리고 뒤의 모든 파일)가 멈추면 안 된다.
     # 게임마다 에러를 격리해서 건너뛰고 나머지는 계속 읽는다.
@@ -115,13 +166,23 @@ def ingest_pgn_text(
             break
         if game is None:
             break
-        if not parser.is_standard_game(game):
+        excluded = False
+        try:
+            excluded = db.is_excluded_game(parser.game_id(game)) or db.is_excluded_game(
+                parser.legacy_game_id(game)
+            )
+        except Exception:
+            excluded = False
+        if excluded or not parser.is_standard_game(game):
             stats["games"] += 1
             stats["skipped_variant"] += 1
+            _remember_excluded(game, parser.variant_name(game))
             # 예전에 들어간 변종이면 파생 데이터까지 정리한다.
             try:
-                db.delete_game_cascade(parser.game_id(game))
-                db.delete_game_cascade(parser.legacy_game_id(game))
+                if db.delete_game_cascade(parser.game_id(game)):
+                    stats["purged_variant"] += 1
+                if db.delete_game_cascade(parser.legacy_game_id(game)):
+                    stats["purged_variant"] += 1
             except Exception:
                 pass
             _note(on_progress, f"변종 대국 건너뜀: {parser.variant_name(game) or '비표준 배치'}")
@@ -270,8 +331,10 @@ def sync_local_folder(
     pgn_files.sort()
 
     empty = {"files": 0, "games": 0, "new_games": 0, "lines": 0, "problems": 0,
-             "skipped": 0, "skipped_variant": 0, "skipped_files": 0, "errors": 0}
+             "skipped": 0, "skipped_variant": 0, "purged_variant": 0,
+             "skipped_files": 0, "errors": 0}
     if not pgn_files:
+        empty["purged_variant"] = purge_existing_variant_games(on_progress)
         _note(on_progress, "찾은 .pgn 파일이 없습니다.")
         return empty
 
@@ -334,7 +397,7 @@ def sync_drive(cfg: Dict[str, Any], on_progress: Progress = None, is_cancelled=N
     _note(on_progress, f"{len(files)}개 PGN 발견")
 
     total = {"files": len(files), "games": 0, "new_games": 0, "lines": 0, "problems": 0,
-             "skipped": 0, "skipped_variant": 0, "errors": 0}
+             "skipped": 0, "skipped_variant": 0, "purged_variant": 0, "errors": 0}
     for i, f in enumerate(files, 1):
         _check_cancelled(is_cancelled)
         source = f.source or "human"
@@ -350,7 +413,7 @@ def sync_drive(cfg: Dict[str, Any], on_progress: Progress = None, is_cancelled=N
             modified_time=f.modified_time,
             on_progress=on_progress, is_cancelled=is_cancelled,
         )
-        for k in ("games", "new_games", "lines", "problems", "skipped", "skipped_variant", "errors"):
+        for k in ("games", "new_games", "lines", "problems", "skipped", "skipped_variant", "purged_variant", "errors"):
             total[k] += s.get(k, 0)
     _note(on_progress, f"완료: 새 게임 {total['new_games']} / 문제 {total['problems']}")
     return total
@@ -459,7 +522,8 @@ def auto_catch_up(
     result: Dict[str, Any] = {
         "files": 0, "games": 0, "new_games": 0, "problems": 0, "skipped": 0,
         "errors": 0, "pulled": False, "mounted": False, "warnings": [],
-        "fetched": 0, "fetch_ok": True, "skipped_variant": 0, "skipped_files": 0,
+        "fetched": 0, "fetch_ok": True, "skipped_variant": 0, "purged_variant": 0,
+        "skipped_files": 0,
     }
     _check_cancelled(is_cancelled)
     _t0 = time.monotonic()
@@ -523,7 +587,7 @@ def auto_catch_up(
     except Exception as exc:
         result["warnings"].append(f"로컬 동기화 실패: {exc}")
         return result
-    for key in ("files", "games", "new_games", "problems", "skipped", "skipped_variant", "skipped_files", "errors"):
+    for key in ("files", "games", "new_games", "problems", "skipped", "skipped_variant", "purged_variant", "skipped_files", "errors"):
         result[key] = stats.get(key, 0)
     if result["errors"]:
         result["warnings"].append(
@@ -624,6 +688,7 @@ def analyze_mistakes(
     끝나지 않고 버튼 한 번에 결과까지 가게 하려는 것.
     """
     db.init_db()
+    purge_existing_variant_games(on_progress)
     sf_path = engine_mod.resolve_engine_path(cfg_mod.get(cfg, "stockfish.path", ""))
     raw_depth = int(cfg_mod.get(cfg, "stockfish.depth", 12) or 12)
     # depth 27 같은 값이 들어오면 분석이 사실상 안 끝난다. 안전하게 자른다.
@@ -715,6 +780,11 @@ def analyze_mistakes(
                         raise InterruptedError("작업이 중단되었습니다.")
                     gid = parser.game_id(game)
                     if gid not in wanted:
+                        continue
+                    if db.is_excluded_game(gid) or not parser.is_standard_game(game):
+                        _remember_excluded(game, parser.variant_name(game))
+                        db.delete_game_cascade(gid)
+                        _note(on_progress, "변종 대국 분석 제외")
                         continue
                     gsource = next(g["source"] for g in games if g["game_id"] == gid)
                     try:

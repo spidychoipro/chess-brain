@@ -32,34 +32,121 @@ class UserLine:
     phase: str = ""
 
 
-STANDARD_VARIANTS = {"", "standard", "normal", "chess", "classical", "from position"}
+STANDARD_VARIANTS = {
+    "", "standard", "normal", "chess", "classical", "standard chess",
+    "normal chess", "regular chess", "orthodox chess", "international chess",
+    "from position",
+}
+
+# Chess.com API ``rules`` 값과 PGN Variant 표기를 같은 기준으로 본다.
+# Event 헤더는 "Live Chess - Chess960"처럼 변종이 섞여 오므로 알려진
+# 변종 이름이 들어 있으면 표준 표기가 있어도 변종으로 판정한다.
+KNOWN_VARIANTS = {
+    "960", "atomic", "bughouse", "chess960", "crazyhouse", "duck",
+    "duck chess", "fischer random", "fischer random chess", "giveaway",
+    "horde", "king of the hill", "kingofthehill", "no castling",
+    "racing kings", "spell chess", "three check", "threecheck",
+    "3 check", "3check", "trap door", "trapdoor", "antichess",
+    "capture anything", "chaturanga", "fog of war", "sideways pawns",
+    "solo chess", "torpedo", "blindfold",
+}
+_VARIANT_HEADER_KEYS = ("variant", "rules", "gametype", "game type", "variantfamily")
+
+
+def _normalise_variant(value: object) -> str:
+    text = str(value or "").strip().lower()
+    text = re.sub(r"[_\-]+", " ", text)
+    text = re.sub(r"[^0-9a-z ]+", " ", text)
+    return re.sub(r"\s+", " ", text).strip()
+
+
+def _header_items(headers) -> list[tuple[str, str]]:
+    try:
+        items = headers.items()
+    except AttributeError:
+        return []
+    return [(str(k).strip().lower(), str(v or "").strip()) for k, v in items]
+
+
+def _nonstandard_header_value(headers) -> str:
+    """Variant/Rules/GameType 중 하나라도 비표준이면 그 값을 돌려준다.
+
+    예전 구현은 첫 번째로 찾은 값만 봐서 ``Variant "Standard"`` 뒤에
+    ``Rules "atomic"``이 있어도 통과했다 (#188).
+    """
+    for key, value in _header_items(headers):
+        if key not in _VARIANT_HEADER_KEYS or not value:
+            continue
+        # "Standard, Atomic" 같은 복합 표기도 조각별로 검사한다.
+        parts = [part for part in re.split(r"[,;/|]+", value) if part.strip()]
+        for part in parts or [value]:
+            if _normalise_variant(part) not in STANDARD_VARIANTS:
+                return value
+    # Chess960 전용 불리언 헤더처럼 키 자체가 변종을 뜻하는 경우.
+    for key, value in _header_items(headers):
+        if _normalise_variant(key) in KNOWN_VARIANTS and _normalise_variant(value) not in {
+            "", "0", "false", "no", "off",
+        }:
+            return key
+    return ""
+
+
+def _event_variant_value(headers) -> str:
+    for key, value in _header_items(headers):
+        if key != "event" or not value:
+            continue
+        normalised = _normalise_variant(value)
+        compact = normalised.replace(" ", "")
+        for variant in KNOWN_VARIANTS:
+            if variant in normalised or variant.replace(" ", "") in compact:
+                return value
+    return ""
 
 
 def variant_name(game: chess.pgn.Game) -> str:
-    """PGN Variant/Rules 헤더 값. 없으면 빈 문자열."""
-    for key in ("Variant", "Rules", "GameType"):
-        value = (game.headers.get(key) or "").strip()
-        if value:
+    """변종으로 판정된 헤더 값. 표준이면 대표 표기, 없으면 빈 문자열."""
+    bad = _nonstandard_header_value(game.headers) or _event_variant_value(game.headers)
+    if bad:
+        return bad
+    for key, value in _header_items(game.headers):
+        if key in _VARIANT_HEADER_KEYS and value:
             return value
     return ""
 
 
-def is_standard_game(game: chess.pgn.Game) -> bool:
-    """일반 체스만 True. 변종/사용자 시작 배치는 분석에서 제외한다 (#170)."""
-    name = variant_name(game).strip().lower()
-    if name not in STANDARD_VARIANTS:
+def is_standard_headers(headers) -> bool:
+    """헤더 dict만으로 일반 체스인지 판정한다 (기존 DB 정리용)."""
+    if _nonstandard_header_value(headers) or _event_variant_value(headers):
         return False
-    # Variant 헤더가 없어도 Chess960 등은 비표준 FEN으로 드러난다.
-    fen = (game.headers.get("FEN") or "").strip()
-    if fen and fen != chess.STARTING_FEN:
-        # 표준 시작 위치의 부분 표기(캐슬링/앙파상 차이)는 허용한다.
+    values = dict(_header_items(headers))
+    fen = (values.get("fen") or "").strip()
+    setup = _normalise_variant(values.get("setup"))
+    if setup in {"1", "true", "yes", "on"} and not fen:
+        return False
+    if fen:
         try:
             board = chess.Board(fen)
         except Exception:
             return False
-        if board.board_fen() != chess.Board().board_fen():
+        # 기물 배치만 같고 차례/캐슬링/앙파상/수순이 다르면 표준 시작이 아니다.
+        # Board.fen()은 잡을 수 없는 앙파상 칸을 지우므로 원본 필드도 본다.
+        fields = fen.split()
+        if len(fields) >= 6 and fields[:6] != chess.STARTING_FEN.split():
+            return False
+        if board.fen() != chess.STARTING_FEN or board.ep_square is not None:
             return False
     return True
+
+
+def is_standard_game(game: chess.pgn.Game) -> bool:
+    """일반 체스만 True. 변종/사용자 시작 배치는 분석에서 제외한다."""
+    if not is_standard_headers(game.headers):
+        return False
+    # FEN 헤더가 없어도 파서가 만든 시작 국면이 표준과 다르면 제외한다.
+    try:
+        return game.board().fen() == chess.STARTING_FEN
+    except Exception:
+        return False
 
 
 def legacy_game_id(game: chess.pgn.Game) -> str:
@@ -130,7 +217,7 @@ def iter_games(pgn_text: str) -> Iterator[chess.pgn.Game]:
         game = chess.pgn.read_game(stream)
         if game is None:
             return
-        if game.errors:
+        if game.errors and is_standard_game(game):
             raise ValueError(f"잘못된 PGN: {game.errors[0]}")
         yield game
 

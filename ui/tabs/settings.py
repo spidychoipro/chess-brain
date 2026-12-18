@@ -39,7 +39,8 @@ from ui.worker import PipelineWorker
 def import_pgn_files(paths, cfg, on_progress=None, is_cancelled=None):
     """Read user-selected local files; no remote service or path setup required."""
     from core import pipeline
-    totals = {"games": 0, "new_games": 0, "problems": 0, "files": 0, "errors": 0}
+    totals = {"games": 0, "new_games": 0, "problems": 0, "files": 0, "errors": 0,
+              "skipped_variant": 0, "purged_variant": 0}
     for name in paths:
         if is_cancelled and is_cancelled():
             raise InterruptedError("가져오기를 중단했어요.")
@@ -582,17 +583,23 @@ class SettingsTab(QWidget):
             return str(result)
         if result.get("mounted"):
             return f"드라이브 마운트됨: {result.get('mount_point', '')}"
-        if "problems" in result:
+        excluded = int(result.get("skipped_variant", 0) or 0) + int(
+            result.get("purged_variant", 0) or 0
+        )
+        variant_tail = f" · 변종 제외 {excluded}개" if excluded else ""
+        if "problems" in result and "files" not in result:
             tail = f" · 내려받음 {result['downloaded']}" if "downloaded" in result else ""
-            return f"게임 {result.get('games', 0)} · 새 문제 {result.get('problems', 0)}{tail}"
+            return f"게임 {result.get('games', 0)} · 새 문제 {result.get('problems', 0)}{tail}{variant_tail}"
         if "files" in result:
             fetched = int(result.get("fetched", 0) or 0)
             head = f"chess.com {fetched}개 받음 · " if fetched else ""
             return (
                 head
                 + f"파일 {result.get('files', 0)} · 새 게임 {result.get('new_games', 0)}"
-                + f" · 문제 {result.get('problems', 0)}"
+                + f" · 문제 {result.get('problems', 0)}{variant_tail}"
             )
+        if "problems" in result:
+            return f"게임 {result.get('games', 0)} · 새 문제 {result.get('problems', 0)}{variant_tail}"
         return str(result)
 
     def _run(
