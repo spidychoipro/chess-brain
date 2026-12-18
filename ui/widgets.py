@@ -5,7 +5,7 @@ import json
 from typing import Optional
 import chess
 from PySide6.QtCore import Qt, Signal
-from PySide6.QtWidgets import QDialog, QHBoxLayout, QLabel, QProgressBar, QPushButton, QScrollArea, QVBoxLayout, QWidget
+from PySide6.QtWidgets import QComboBox, QDialog, QHBoxLayout, QLabel, QLineEdit, QMessageBox, QProgressBar, QPushButton, QScrollArea, QVBoxLayout, QWidget
 from core import db, sr as sr_mod
 from core.utils import loss_label
 from ui import theme
@@ -38,6 +38,141 @@ def collapsible_help(text: str) -> QWidget:
         lay.addWidget(detail)
         lay.addWidget(btn, 0, Qt.AlignLeft)
     return box
+
+
+class ExploreDialog(QDialog):
+    """실수/복습 국면에서 다른 수를 두어보는 간단 탐색 창."""
+
+    def __init__(self, fen: str, *, game_id: str = "", decision_id=None, source: str = "human", ply: int = 0, mistake_id=None, context_sans: str = "", parent=None):
+        super().__init__(parent)
+        self.setWindowTitle("다른 수 둬보기")
+        self.resize(980, 680)
+        self.source = source if source in ("bot", "human") else "human"
+        self.game_id = game_id or ""
+        self.decision_id = decision_id
+        self.mistake_id = mistake_id
+        self.context_sans = context_sans or ""
+        self.ply = int(ply or 0)
+        self.state = ExploreState(start_fen=fen)
+        self._prediction = "unsure"
+
+        self.board = ChessBoard()
+        self.board.set_position(fen)
+        self.board.set_interactive(True)
+        self.board.moveMade.connect(self._on_move)
+
+        self.lbl_info = theme.label("탐색 전에 이 수가 어떨지 먼저 골라보세요.", role="muted")
+        self.lbl_info.setWordWrap(True)
+        self.lbl_status = theme.label("", role="small")
+        self.lbl_status.setWordWrap(True)
+
+        self.prediction = QComboBox()
+        self.prediction.addItem("모르겠음", "unsure")
+        self.prediction.addItem("좋음", "good")
+        self.prediction.addItem("나쁨", "bad")
+
+        self.btn_undo = QPushButton("되돌리기")
+        self.btn_reset = QPushButton("원래 구면")
+        self.btn_save_record = QPushButton("탐색 기록 저장")
+        self.btn_save_record.setProperty("variant", "primary")
+        self.lbl_problem = theme.label("현재 국면을 훈련 문제로 저장 (정답 수)", role="small")
+        self.input_target = QLineEdit()
+        self.input_target.setPlaceholderText("예: Nf3 (지금 둘 정답 수)")
+        self.btn_save_problem = QPushButton("훈련 문제로 저장")
+
+        self.btn_undo.clicked.connect(self._undo)
+        self.btn_reset.clicked.connect(self._reset)
+        self.btn_save_record.clicked.connect(self._save_record)
+        self.btn_save_problem.clicked.connect(self._save_problem)
+
+        side = QWidget()
+        side_l = QVBoxLayout(side)
+        side_l.setContentsMargins(8, 0, 8, 0)
+        side_l.setSpacing(10)
+        side_l.addWidget(theme.label("탐색", role="h2"))
+        side_l.addWidget(self.lbl_info)
+        row = QHBoxLayout()
+        row.addWidget(QLabel("내 예측"))
+        row.addWidget(self.prediction, 1)
+        side_l.addLayout(row)
+        side_l.addWidget(self.lbl_status)
+        btns = QHBoxLayout()
+        btns.addWidget(self.btn_undo)
+        btns.addWidget(self.btn_reset)
+        side_l.addLayout(btns)
+        side_l.addWidget(self.btn_save_record)
+        side_l.addSpacing(8)
+        side_l.addWidget(self.lbl_problem)
+        side_l.addWidget(self.input_target)
+        side_l.addWidget(self.btn_save_problem)
+        side_l.addStretch(1)
+
+        body = QHBoxLayout(self)
+        body.addWidget(self.board, 3)
+        body.addWidget(side, 2)
+        self._sync()
+
+    def _sync(self):
+        b = self.state.board()
+        turn = "백" if b.turn == chess.WHITE else "흑"
+        self.lbl_status.setText(f"수순 {self.state.ply}수 · {turn} 차례\nFEN: {self.state.fen()}")
+
+    def _on_move(self, san: str):
+        try:
+            self.state.push_san(san)
+        except Exception:
+            self.board.set_position(self.state.fen())
+            return
+        self.board.set_position(self.state.fen())
+        self._sync()
+
+    def _undo(self):
+        self.state.undo()
+        self.board.set_position(self.state.fen())
+        self.board.clear_marks()
+        self._sync()
+
+    def _reset(self):
+        self.state.reset()
+        self.board.set_position(self.state.fen())
+        self.board.clear_marks()
+        self._sync()
+
+    def _save_record(self):
+        pred = self.prediction.currentData() or "unsure"
+        row_id = save_exploration_record(
+            self.state,
+            prediction=pred,
+            compare=None,
+            game_id=self.game_id or None,
+            decision_id=self.decision_id,
+        )
+        QMessageBox.information(self, "저장됨", f"탐색 기록을 저장했어요. (id={row_id}, 예측={pred})")
+
+    def _save_problem(self):
+        target = (self.input_target.text() or "").strip()
+        fen = self.state.fen()
+        if not target:
+            QMessageBox.warning(self, "입력 필요", "정답 수(SAN)를 입력하세요. 예: Nf3")
+            return
+        try:
+            board = chess.Board(fen)
+            board.parse_san(target)
+        except Exception:
+            QMessageBox.warning(self, "잘못된 수", "현재 국면에서 가능한 SAN 수를 입력하세요.")
+            return
+        origin = "mistake" if self.mistake_id else "line"
+        pid = save_exploration_as_problem(
+            fen=fen,
+            context_sans=self.context_sans,
+            target_san=target,
+            source=self.source,
+            source_game_id=self.game_id,
+            ply=self.ply,
+            origin=origin,
+            mistake_id=self.mistake_id,
+        )
+        QMessageBox.information(self, "저장됨", f"훈련 문제로 저장했어요. (problem id={pid}, 출처={origin})")
 
 
 class ReviewPanel(QWidget):
@@ -83,6 +218,9 @@ class ReviewPanel(QWidget):
         self.btn_next.clicked.connect(self._after_feedback)
         self.btn_retry = QPushButton("답을 가리고 연습하기")
         self.btn_retry.clicked.connect(self._show_current)
+        self.btn_explore = QPushButton("다른 수 둬보기")
+        self.btn_explore.setProperty("variant", "ghost")
+        self.btn_explore.clicked.connect(self._open_explore)
 
         self.replay = QWidget()
         replay_layout = QVBoxLayout(self.replay)
@@ -110,7 +248,7 @@ class ReviewPanel(QWidget):
         side_layout.setContentsMargins(8, 0, 8, 0)
         side_layout.setSpacing(14)
         for widget in (self.lbl_section, self.lbl_turn, self.lbl_prompt, self.lbl_context, self.btn_reveal,
-                       self.lbl_feedback, self.lbl_reason, self.replay, self.btn_retry, self.btn_next):
+                       self.lbl_feedback, self.lbl_reason, self.replay, self.btn_retry, self.btn_explore, self.btn_next):
             side_layout.addWidget(widget)
         side_layout.addStretch(1)
         scroll = QScrollArea()
@@ -271,6 +409,22 @@ class ReviewPanel(QWidget):
         if len(self._accepted(item)) > 1:
             text += "\n함께 인정되는 수: " + ", ".join(self._accepted(item))
         return text
+
+    def _open_explore(self):
+        if not self.queue:
+            return
+        item = self.queue[0]
+        dlg = ExploreDialog(
+            item.get("fen") or chess.STARTING_FEN,
+            game_id=item.get("source_game_id") or "",
+            decision_id=None,
+            source=item.get("source") or "human",
+            ply=int(item.get("ply") or 0),
+            mistake_id=item.get("id") if self.item_type == "mistake" else None,
+            context_sans=item.get("context_sans") or "",
+            parent=self,
+        )
+        dlg.exec()
 
     def _start_replay(self, best):
         item = self.queue[0]

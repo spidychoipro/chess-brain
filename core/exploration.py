@@ -160,3 +160,31 @@ def save_exploration_record(
         prediction=normalize_prediction(prediction),
         result_summary=build_result_summary(compare),
     )
+
+
+def save_exploration_as_problem(
+    *,
+    fen: str,
+    context_sans: str = "",
+    target_san: str,
+    source: str = "human",
+    source_game_id: str = "",
+    ply: int = 0,
+    origin: str = "line",
+    mistake_id: Optional[int] = None,
+) -> int:
+    # 탐색 국면을 훈련 문제로 저장한다. 출처(origin/source/mistake_id)를 남긴다.
+    from core import db
+
+    safe_origin = origin if origin in ("mistake", "line") else "line"
+    safe_source = source if source in ("bot", "human") else "human"
+    return db.add_problem(
+        fen=fen,
+        context_sans=context_sans,
+        target_san=target_san,
+        source_game_id=source_game_id or "",
+        source=safe_source,
+        ply=int(ply or 0),
+        origin=safe_origin,
+        mistake_id=mistake_id,
+    )
