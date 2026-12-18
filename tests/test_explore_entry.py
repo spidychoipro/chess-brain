@@ -111,7 +111,7 @@ class ExploreEntryTests(unittest.TestCase):
             conn.execute("UPDATE problems SET correct=7, wrong=2 WHERE id=?", (pid,))
             conn.execute("ALTER TABLE problems DROP COLUMN exploration_id")
             conn.commit()
-        db.init_db()
+        db.init_db(force=True)
         db.init_db()
         row = db.get_problem(pid)
         self.assertEqual((row["correct"], row["wrong"], row["exploration_id"]), (7, 2, None))

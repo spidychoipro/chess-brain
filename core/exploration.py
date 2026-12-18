@@ -145,6 +145,7 @@ def save_exploration_record(
     state: "ExploreState",
     *,
     prediction: Optional[str] = None,
+    question: str = "",
     compare: Optional[Dict[str, Any]] = None,
     game_id: Optional[str] = None,
     decision_id: Optional[int] = None,
@@ -158,6 +159,7 @@ def save_exploration_record(
         start_fen=state.start_fen,
         moves=list(state.moves),
         prediction=normalize_prediction(prediction),
+        question=(question or "").strip(),
         result_summary=build_result_summary(compare),
     )
 

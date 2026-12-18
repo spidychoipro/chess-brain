@@ -2,10 +2,11 @@
 from __future__ import annotations
 
 import json
+import time
 from typing import Optional
 import chess
 from PySide6.QtCore import Qt, Signal
-from PySide6.QtWidgets import QComboBox, QDialog, QHBoxLayout, QLabel, QLineEdit, QMessageBox, QProgressBar, QPushButton, QScrollArea, QVBoxLayout, QWidget
+from PySide6.QtWidgets import QApplication, QComboBox, QDialog, QHBoxLayout, QLabel, QLineEdit, QMessageBox, QProgressBar, QPushButton, QScrollArea, QVBoxLayout, QWidget
 from core import coach, db, sr as sr_mod
 from core import config as cfg_mod, engine as engine_mod
 from core.explore_compare import compare_moves
@@ -43,13 +44,51 @@ def collapsible_help(text: str) -> QWidget:
     return box
 
 
+def _fit_dialog(dialog, preferred_w: int, preferred_h: int) -> None:
+    """선호 크기로 열되 화면보다 크지 않게, 작은 창에서도 줄일 수 있게 (#194)."""
+    dialog.setMinimumSize(560, 420)
+    width, height = preferred_w, preferred_h
+    screen = QApplication.primaryScreen()
+    if screen is not None:
+        avail = screen.availableGeometry()
+        width = min(width, max(560, int(avail.width() * 0.95)))
+        height = min(height, max(420, int(avail.height() * 0.95)))
+    dialog.resize(width, height)
+
+
+def format_compare_lines(result) -> list:
+    """원래 수/최선수/대안의 평가·응수·기물·위협·킹 안전을 함께 표시 (#185)."""
+    lines = []
+    result = result or {}
+
+    def line(label, item):
+        safety = item.get("king_safety") or {}
+        zone = safety.get("zone_attacked", 0)
+        delta = item.get("king_zone_attacked_delta", 0)
+        check = ", 체크" if item.get("gives_check") else ""
+        return (
+            f"{label} {item['san']}: 평가 {item['eval']:+.2f}, 상대 응수 {item.get('reply_san') or '-'}, "
+            f"기물 손익 {item.get('material_delta', 0):+d}, 위협 {item.get('threats', 0)}"
+            f"(상대 위협 {item.get('opponent_threats', 0)}), "
+            f"킹 주변 공격 칸 {zone}({delta:+d}), 폰 방패 {safety.get('pawn_shield', 0)}{check}"
+        )
+
+    for label, key in (("원래 수", "original"), ("최선수", "best")):
+        item = result.get(key)
+        if item:
+            lines.append(line(label, item))
+    for item in result.get("alternatives") or []:
+        lines.append(line("대안 수", item))
+    return lines
+
+
 class ExploreDialog(QDialog):
     """실수/복습 국면에서 다른 수를 두어보는 간단 탐색 창."""
 
     def __init__(self, fen: str, *, game_id: str = "", decision_id=None, source: str = "human", ply: int = 0, mistake_id=None, context_sans: str = "", original_san: str = "", engine_factory=None, parent=None):
         super().__init__(parent)
         self.setWindowTitle("다른 수 둬보기")
-        self.resize(980, 680)
+        _fit_dialog(self, 980, 680)
         self.source = source if source in ("bot", "human") else "human"
         self.game_id = game_id or ""
         self.decision_id = decision_id
@@ -57,33 +96,48 @@ class ExploreDialog(QDialog):
         self.context_sans = context_sans or ""
         self.ply = int(ply or 0)
         self.state = ExploreState(start_fen=fen)
-        self._prediction = "unsure"
+        self._prediction = None  # 의식적으로 고르기 전에는 없음 (#185)
         self.start_fen = fen
         self.original_san = original_san or ""
         self.engine_factory = engine_factory
         self.compare_result = None
         self._prediction_locked = False
+        self._tried_first_moves = []  # 탐색해 본 첫 수들 (대안 비교용)
+        self._compare_generation = 0
+        self._compare_worker = None
 
         self.board = ChessBoard()
         self.board.set_position(fen)
         self.board.set_interactive(True)
         self.board.moveMade.connect(self._on_move)
+        self.board.illegalMove.connect(self._on_illegal)
+        self.board.moveWarning.connect(self._on_warning)
 
-        self.lbl_info = theme.label("탐색 전에 이 수가 어떨지 먼저 골라보세요.", role="muted")
+        self.lbl_info = theme.label("탐색 전에 예측을 먼저 고르세요. 고르기 전에는 수를 둘 수 없습니다.", role="muted")
         self.lbl_info.setWordWrap(True)
         self.lbl_status = theme.label("", role="small")
         self.lbl_status.setWordWrap(True)
+        self.lbl_illegal = theme.label("", role="small")
+        self.lbl_illegal.setWordWrap(True)
 
         self.prediction = QComboBox()
-        self.prediction.addItem("모르겠음", "unsure")
+        self.prediction.addItem("예측을 고르세요", None)
         self.prediction.addItem("좋음", "good")
         self.prediction.addItem("나쁨", "bad")
+        self.prediction.addItem("모르겠음", "unsure")
+
+        self.input_question = QLineEdit()
+        self.input_question.setPlaceholderText("탐색 질문 (예: 이 수를 두면 퀸이 잡히나?)")
 
         self.btn_undo = QPushButton("되돌리기")
+        self.btn_redo = QPushButton("다시 두기")
         self.btn_reset = QPushButton("원래 국면")
         self.btn_compare = QPushButton("예측 고정하고 엔진 비교 보기")
         self.btn_compare.clicked.connect(self._run_compare)
-        self.lbl_compare = theme.label("비교 결과는 예측을 고정한 뒤에만 보여줍니다.", role="small")
+        self.btn_cancel_compare = QPushButton("비교 취소")
+        self.btn_cancel_compare.clicked.connect(self._cancel_compare)
+        self.btn_cancel_compare.hide()
+        self.lbl_compare = theme.label("비교 결과는 예측을 고른 뒤에만 보여줍니다.", role="small")
         self.lbl_compare.setWordWrap(True)
         self.btn_save_record = QPushButton("탐색 기록 저장")
         self.btn_save_record.setProperty("variant", "primary")
@@ -93,6 +147,7 @@ class ExploreDialog(QDialog):
         self.btn_save_problem = QPushButton("훈련 문제로 저장")
 
         self.btn_undo.clicked.connect(self._undo)
+        self.btn_redo.clicked.connect(self._redo)
         self.btn_reset.clicked.connect(self._reset)
         self.btn_save_record.clicked.connect(self._save_record)
         self.btn_save_problem.clicked.connect(self._save_problem)
@@ -107,12 +162,17 @@ class ExploreDialog(QDialog):
         row.addWidget(QLabel("내 예측"))
         row.addWidget(self.prediction, 1)
         side_l.addLayout(row)
+        side_l.addWidget(QLabel("탐색 질문"))
+        side_l.addWidget(self.input_question)
         side_l.addWidget(self.lbl_status)
+        side_l.addWidget(self.lbl_illegal)
         btns = QHBoxLayout()
         btns.addWidget(self.btn_undo)
+        btns.addWidget(self.btn_redo)
         btns.addWidget(self.btn_reset)
         side_l.addLayout(btns)
         side_l.addWidget(self.btn_compare)
+        side_l.addWidget(self.btn_cancel_compare)
         side_l.addWidget(self.lbl_compare)
         side_l.addWidget(self.btn_save_record)
         side_l.addSpacing(8)
@@ -120,89 +180,206 @@ class ExploreDialog(QDialog):
         side_l.addWidget(self.input_target)
         side_l.addWidget(self.btn_save_problem)
         side_l.addStretch(1)
+        # 작은 창에서는 사이드 패널이 스크롤돼 겹치지 않는다 (#194).
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QScrollArea.NoFrame)
+        scroll.setWidget(side)
 
         body = QHBoxLayout(self)
         body.addWidget(self.board, 3)
-        body.addWidget(side, 2)
+        body.addWidget(scroll, 2)
         self._sync()
 
+    # -- 상태 동기화 -------------------------------------------------------
     def _sync(self):
         b = self.state.board()
         turn = "백" if b.turn == chess.WHITE else "흑"
         self.lbl_status.setText(f"수순 {self.state.ply}수 · {turn} 차례\nFEN: {self.state.fen()}")
+        self.btn_undo.setEnabled(self.state.can_undo())
+        self.btn_redo.setEnabled(self.state.can_redo())
 
-    def _on_move(self, san: str):
-        try:
-            self.state.push_san(san)
-        except Exception:
-            self.board.set_position(self.state.fen())
-            return
-        self.board.set_position(self.state.fen())
-        self._lock_prediction()
+    def _show_state_board(self):
+        last = self.state.moves[-1] if self.state.moves else None
+        self.board.set_position(self.state.fen(), last_move_uci=last)
         self._sync()
 
-    def _lock_prediction(self):
-        if not self._prediction_locked:
-            self._prediction = self.prediction.currentData() or "unsure"
-            self._prediction_locked = True
-            self.prediction.setEnabled(False)
+    def _invalidate_compare(self):
+        """상태가 바뀌면 이전 비교는 stale이므로 버린다 (#185)."""
+        self._compare_generation += 1
+        self.compare_result = None
+        self.lbl_compare.setText("국면이 바뀌어 이전 비교 결과를 버렸습니다. 다시 비교해 보세요.")
 
-    def _run_compare(self):
-        self._lock_prediction()
-        alt = list(self.state.moves[:1])
-        original = _uci_of(self.start_fen, self.original_san)
-        try:
-            if self.engine_factory is not None:
-                eng = self.engine_factory()
-                ctx = eng.__enter__() if hasattr(eng, "__enter__") else eng
-                try:
-                    self.compare_result = compare_moves(ctx, self.start_fen, original_uci=original, alternative_ucis=alt)
-                finally:
-                    if hasattr(eng, "__exit__"):
-                        eng.__exit__(None, None, None)
-            else:
-                cfg = cfg_mod.load_config()
-                path = engine_mod.resolve_engine_path(cfg_mod.get(cfg, "stockfish.path", ""))
-                depth = max(4, min(16, int(cfg_mod.get(cfg, "stockfish.depth", 12) or 12)))
-                with engine_mod.Stockfish(path, depth) as eng:
-                    self.compare_result = compare_moves(eng, self.start_fen, original_uci=original, alternative_ucis=alt)
-        except Exception as exc:
-            self.lbl_compare.setText(f"[엔진] 비교를 실행하지 못했습니다: {exc}")
+    def _on_illegal(self, reason: str):
+        self.lbl_illegal.setText(reason)
+
+    def _on_warning(self, warning: str):
+        self.lbl_illegal.setText(warning)
+
+    # -- 예측 --------------------------------------------------------------
+    def _chosen_prediction(self):
+        if self._prediction_locked:
+            return self._prediction
+        return self.prediction.currentData()
+
+    def _require_prediction(self) -> bool:
+        if self._chosen_prediction():
+            return True
+        self.lbl_info.setText("먼저 예측(좋음/나쁨/모르겠음)을 의식적으로 골라주세요. 그 뒤에 탐색과 비교가 열립니다.")
+        self.prediction.setFocus()
+        return False
+
+    def _lock_prediction(self) -> bool:
+        if self._prediction_locked:
+            return True
+        chosen = self.prediction.currentData()
+        if not chosen:
+            return False
+        self._prediction = chosen
+        self._prediction_locked = True
+        self.prediction.setEnabled(False)
+        return True
+
+    # -- 수 두기 -----------------------------------------------------------
+    def _on_move(self, san: str):
+        if not self._require_prediction():
+            self._show_state_board()
             return
-        lines = []
-        for label, key in (("원래 수", "original"), ("최선수", "best")):
-            item = (self.compare_result or {}).get(key)
-            if item:
-                lines.append(f"{label} {item['san']}: 평가 {item['eval']:+.2f}, 상대 응수 {item.get('reply_san') or '-'}")
-        for item in (self.compare_result or {}).get("alternatives") or []:
-            lines.append(f"대안 수 {item['san']}: 평가 {item['eval']:+.2f}, 상대 응수 {item.get('reply_san') or '-'}")
-        self.lbl_compare.setText("[엔진] " + ("\n".join(lines) if lines else "비교할 수가 없습니다."))
+        try:
+            uci = self.state.push_san(san)
+        except Exception:
+            self._show_state_board()
+            return
+        if len(self.state.moves) == 1 and uci not in self._tried_first_moves:
+            self._tried_first_moves.append(uci)
+        self._lock_prediction()
+        self._invalidate_compare()
+        self._show_state_board()
 
     def _undo(self):
-        self.state.undo()
-        self.board.set_position(self.state.fen())
-        self.board.clear_marks()
-        self._sync()
+        if self.state.undo() is not None:
+            self._invalidate_compare()
+        self._show_state_board()
+
+    def _redo(self):
+        if self.state.redo() is not None:
+            self._invalidate_compare()
+        self._show_state_board()
 
     def _reset(self):
         self.state.reset()
-        self.board.set_position(self.state.fen())
-        self.board.clear_marks()
-        self._sync()
+        self._invalidate_compare()
+        self._show_state_board()
+
+    # -- 엔진 비교 (비동기·취소 가능) --------------------------------------
+    def _compare_alternatives(self):
+        alts = list(self._tried_first_moves)
+        if self.state.moves and self.state.moves[0] not in alts:
+            alts.append(self.state.moves[0])
+        return alts
+
+    def _run_compare(self):
+        if not self._require_prediction():
+            return
+        self._lock_prediction()
+        if self._compare_worker is not None and self._compare_worker.isRunning():
+            return
+        alt = self._compare_alternatives()
+        original = _uci_of(self.start_fen, self.original_san)
+        generation = self._compare_generation
+        engine_factory = self.engine_factory
+        start_fen = self.start_fen
+
+        def work(on_progress=None, is_cancelled=None):
+            if engine_factory is not None:
+                eng = engine_factory()
+                ctx = eng.__enter__() if hasattr(eng, "__enter__") else eng
+                try:
+                    return compare_moves(ctx, start_fen, original_uci=original,
+                                         alternative_ucis=alt, is_cancelled=is_cancelled)
+                finally:
+                    if hasattr(eng, "__exit__"):
+                        eng.__exit__(None, None, None)
+            cfg = cfg_mod.load_config()
+            path = engine_mod.resolve_engine_path(cfg_mod.get(cfg, "stockfish.path", ""))
+            depth = max(4, min(16, int(cfg_mod.get(cfg, "stockfish.depth", 12) or 12)))
+            with engine_mod.Stockfish(path, depth) as eng:
+                return compare_moves(eng, start_fen, original_uci=original,
+                                     alternative_ucis=alt, is_cancelled=is_cancelled)
+
+        from ui.worker import PipelineWorker
+
+        worker = PipelineWorker(work)
+        self._compare_worker = worker
+        worker.done.connect(lambda result, g=generation: self._on_compare_done(result, g))
+        worker.failed.connect(lambda msg, g=generation: self._on_compare_failed(msg, g))
+        worker.ended.connect(lambda _state, g=generation: self._on_compare_ended(g))
+        self.btn_compare.setEnabled(False)
+        self.btn_cancel_compare.show()
+        self.lbl_compare.setText("[엔진] 비교 중… 취소할 수 있습니다.")
+        worker.start()
+
+    def _cancel_compare(self):
+        self._compare_generation += 1
+        if self._compare_worker is not None and self._compare_worker.isRunning():
+            self._compare_worker.requestInterruption()
+        self.lbl_compare.setText("[엔진] 비교를 취소했습니다.")
+        # 워커가 끝날 때까지 비교 버튼은 비활성으로 둔다(ended에서 복원).
+        if self._compare_worker is None or not self._compare_worker.isRunning():
+            self.btn_compare.setEnabled(True)
+        self.btn_cancel_compare.hide()
+
+    def _on_compare_done(self, result, generation):
+        if generation != self._compare_generation:
+            return  # stale: 그 사이 국면이 바뀌었거나 취소됨
+        self.compare_result = result
+        lines = format_compare_lines(result)
+        self.lbl_compare.setText("[엔진] " + ("\n".join(lines) if lines else "비교할 수가 없습니다."))
+
+    def _on_compare_failed(self, message, generation):
+        if generation != self._compare_generation:
+            return
+        self.lbl_compare.setText(f"[엔진] 비교를 실행하지 못했습니다: {message}")
+
+    def _on_compare_ended(self, generation):
+        self.btn_compare.setEnabled(True)
+        self.btn_cancel_compare.hide()
+
+    def closeEvent(self, event):  # noqa: N802 - Qt name
+        if self._compare_worker is not None and self._compare_worker.isRunning():
+            self._compare_worker.requestInterruption()
+        super().closeEvent(event)
+
+    # -- 저장 --------------------------------------------------------------
+    def _resolved_decision_id(self):
+        if self.decision_id is not None:
+            return self.decision_id
+        if self.game_id:
+            try:
+                decision = db.get_decision(self.game_id, self.ply)
+            except Exception:
+                decision = None
+            if decision:
+                self.decision_id = decision["id"]
+        return self.decision_id
 
     def _save_record(self):
+        if not self._require_prediction():
+            return
         self._lock_prediction()
-        pred = self._prediction
         row_id = save_exploration_record(
             self.state,
-            prediction=pred,
+            prediction=self._prediction,
+            question=self.input_question.text(),
             compare=self.compare_result,
             game_id=self.game_id or None,
-            decision_id=self.decision_id,
+            decision_id=self._resolved_decision_id(),
         )
-        QMessageBox.information(self, "저장됨", f"탐색 기록을 저장했어요. (id={row_id}, 예측={pred})")
+        QMessageBox.information(self, "저장됨", f"탐색 기록을 저장했어요. (id={row_id}, 예측={self._prediction})")
 
     def _save_problem(self):
+        if not self._require_prediction():
+            return
         target = (self.input_target.text() or "").strip()
         fen = self.state.fen()
         if not target:
@@ -219,8 +396,9 @@ class ExploreDialog(QDialog):
             return
         self._lock_prediction()
         exploration_id = save_exploration_record(
-            self.state, prediction=self._prediction, compare=self.compare_result,
-            game_id=self.game_id or None, decision_id=self.decision_id,
+            self.state, prediction=self._prediction, question=self.input_question.text(),
+            compare=self.compare_result,
+            game_id=self.game_id or None, decision_id=self._resolved_decision_id(),
         )
         origin = "mistake" if self.mistake_id else "line"
         pid = save_exploration_as_problem(
@@ -256,6 +434,12 @@ class ReviewPanel(QWidget):
         self._feedback = False
         self._replay_moves = []
         self._replay_index = 0
+        # #184 시도 기록: 힌트 단계·후보 수·소요 시간·자신감
+        self._hint_level = 0
+        self._candidates = []
+        self._item_started_at = None
+        self._save_error = ""
+        self._move_warning = ""
         header = QHBoxLayout()
         header.addWidget(theme.label(title, role="h1"))
         self.lbl_score = theme.label("", role="small")
@@ -274,6 +458,7 @@ class ReviewPanel(QWidget):
         self.lbl_feedback = theme.label("", role="h2")
         self.lbl_reason = theme.label("", role="muted")
         self.board.illegalMove.connect(self.lbl_reason.setText)
+        self.board.moveWarning.connect(self._remember_warning)
         for label in (self.lbl_section, self.lbl_prompt, self.lbl_context, self.lbl_feedback, self.lbl_reason):
             label.setWordWrap(True)
         self.btn_reveal = QPushButton("모르겠어요 · 정답과 해설 보기")
@@ -286,6 +471,17 @@ class ReviewPanel(QWidget):
         self.btn_explore = QPushButton("다른 수 둬보기")
         self.btn_explore.setProperty("variant", "ghost")
         self.btn_explore.clicked.connect(self._open_explore)
+        self.btn_hint = QPushButton("힌트 보기")
+        self.btn_hint.clicked.connect(self._show_hint)
+        self.lbl_hint = theme.label("", role="small")
+        self.lbl_hint.setWordWrap(True)
+        self.confidence = QComboBox()
+        self.confidence.addItem("자신감 선택 안 함", None)
+        self.confidence.addItem("자신감 낮음", 0.25)
+        self.confidence.addItem("자신감 보통", 0.5)
+        self.confidence.addItem("자신감 높음", 0.9)
+        self.btn_give_up = QPushButton("포기하고 실패로 기록")
+        self.btn_give_up.clicked.connect(self._give_up)
 
         self.replay = QWidget()
         replay_layout = QVBoxLayout(self.replay)
@@ -312,7 +508,8 @@ class ReviewPanel(QWidget):
         side_layout = QVBoxLayout(side)
         side_layout.setContentsMargins(8, 0, 8, 0)
         side_layout.setSpacing(14)
-        for widget in (self.lbl_section, self.lbl_turn, self.lbl_prompt, self.lbl_context, self.btn_reveal,
+        for widget in (self.lbl_section, self.lbl_turn, self.lbl_prompt, self.lbl_context,
+                       self.confidence, self.btn_hint, self.lbl_hint, self.btn_reveal, self.btn_give_up,
                        self.lbl_feedback, self.lbl_reason, self.replay, self.btn_retry, self.btn_explore, self.btn_next):
             side_layout.addWidget(widget)
         side_layout.addStretch(1)
@@ -337,6 +534,11 @@ class ReviewPanel(QWidget):
         item = self.queue[0]
         self._feedback = False
         self._last_uci = None
+        self._hint_level = 0
+        self._candidates = []
+        self._save_error = ""
+        self._move_warning = ""
+        self._item_started_at = time.monotonic()
         self.progress.setRange(0, max(1, self.total))
         self.progress.setValue(self.done)
         self.lbl_score.setText(f"첫 시도 성공 {self.correct_first_try} · {self.done}/{self.total} 완료")
@@ -371,6 +573,15 @@ class ReviewPanel(QWidget):
             self.lbl_context.setText("정답을 본 뒤의 연습입니다. 복습 성공으로 다시 기록하지 않습니다.")
         self.lbl_feedback.clear()
         self.lbl_reason.clear()
+        self.lbl_hint.clear()
+        self.confidence.setCurrentIndex(0)
+        exposed = item["id"] in self._exposed
+        self.confidence.setVisible(not exposed)
+        self.btn_hint.setVisible(not exposed)
+        self.btn_hint.setEnabled(True)
+        self.btn_hint.setText("힌트 보기 (1단계)")
+        self.btn_give_up.setVisible(not exposed)
+        self.btn_give_up.setEnabled(True)
         self.btn_reveal.show()
         self.btn_reveal.setEnabled(True)
         self.btn_retry.hide()
@@ -391,6 +602,51 @@ class ReviewPanel(QWidget):
     def _remember_uci(self, uci):
         self._last_uci = uci
 
+    def _remember_warning(self, warning):
+        self._move_warning = warning
+
+    def _show_hint(self):
+        if not self.queue or self._feedback:
+            return
+        item = self.queue[0]
+        uci = _uci_of(item["fen"], self._target(item))
+        if not uci:
+            return
+        self._hint_level = min(3, self._hint_level + 1)
+        move = chess.Move.from_uci(uci)
+        board = chess.Board(item["fen"])
+        piece = board.piece_at(move.from_square)
+        from core.rules_explain import PIECE_NAMES
+        piece_name = PIECE_NAMES[piece.piece_type] if piece else "기물"
+        if self._hint_level == 1:
+            self.board.glow_square(move.from_square)
+            self.lbl_hint.setText(f"힌트 1단계: {chess.square_name(move.from_square)}의 {piece_name}을 움직이는 수입니다.")
+        elif self._hint_level == 2:
+            self.board.glow_square(move.to_square)
+            self.lbl_hint.setText(f"힌트 2단계: 도착 칸은 {chess.square_name(move.to_square)}입니다.")
+        else:
+            self.board.show_hint(uci)
+            self.lbl_hint.setText("힌트 3단계: 화살표가 추천 수의 방향입니다.")
+            self.btn_hint.setEnabled(False)
+        if self._hint_level < 3:
+            self.btn_hint.setText(f"힌트 더 보기 ({self._hint_level + 1}단계)")
+
+    def _give_up(self):
+        if not self.queue or self._feedback:
+            return
+        item = self.queue[0]
+        key = item["id"]
+        if key in self._exposed:
+            return
+        self.attempted.add(key)
+        if not self._is_practice(item):
+            self._apply_attempt(item, correct=False,
+                                attempts=max(1, self._attempt_counts.get(key, 0)),
+                                candidate_san=self._candidates[-1] if self._candidates else "")
+        note = ("연습 모드라 일정은 변경하지 않습니다." if self._is_practice(item)
+                else f"실패로 기록했어요. {max(1, self.wrong_due_seconds // 60)}분 뒤 다시 복습합니다.")
+        self._show_feedback("포기했어요", note + " 정답은 공개하지 않았습니다. 다음에 다시 만나요.")
+
     def _accepted(self, item):
         targets = [self._target(item)]
         if self._type(item) == "mistake":
@@ -404,6 +660,7 @@ class ReviewPanel(QWidget):
         if not self.queue or self._feedback:
             return
         item = self.queue[0]
+        self._candidates.append(san)
         first_try = item["id"] not in self.attempted
         self.attempted.add(item["id"])
         self._attempt_counts[item["id"]] = self._attempt_counts.get(item["id"], 0) + 1
@@ -417,7 +674,7 @@ class ReviewPanel(QWidget):
         exposed = item["id"] in self._exposed
         if not exposed and not self._is_practice(item):
             self._apply_attempt(item, correct=True, attempts=self._attempt_counts.get(item["id"], 1), candidate_san=san)
-        if first_try and not exposed:
+        if first_try and not exposed and self._hint_level == 0:
             self.correct_first_try += 1
         if self._last_uci:
             self._show_played_move(item, self._last_uci)
@@ -427,7 +684,8 @@ class ReviewPanel(QWidget):
     def _show_played_move(self, item, uci):
         b = chess.Board(item["fen"])
         b.push_uci(uci)
-        self.board.set_position(b.fen(), flipped=chess.Board(item["fen"]).turn == chess.BLACK)
+        self.board.set_position(b.fen(), flipped=chess.Board(item["fen"]).turn == chess.BLACK,
+                                last_move_uci=uci)
         self.board.show_hint(uci)
 
     def _reveal(self):
@@ -438,7 +696,9 @@ class ReviewPanel(QWidget):
         if key not in self._exposed:
             self.revealed += 1
             if not self._is_practice(item):
-                self._apply_attempt(item, correct=False, attempts=max(1, self._attempt_counts.get(key, 1)), revealed=True)
+                self._apply_attempt(item, correct=False, attempts=max(1, self._attempt_counts.get(key, 1)),
+                                    revealed=True,
+                                    candidate_san=self._candidates[-1] if self._candidates else "")
         self._exposed.add(key)
         self.attempted.add(key)
         uci = _uci_of(item["fen"], self._target(item))
@@ -452,8 +712,14 @@ class ReviewPanel(QWidget):
         self._feedback = True
         self.board.set_interactive(False)
         self.btn_reveal.hide()
+        self.btn_hint.hide()
+        self.btn_give_up.hide()
+        self.confidence.hide()
         self.lbl_feedback.setText(title)
         theme.set_state(self.lbl_feedback, "success")
+        extras = [x for x in (self._move_warning, self._save_error) if x]
+        if extras:
+            reason = reason + chr(10) + chr(10).join(extras)
         self.lbl_reason.setText(reason)
         self.btn_next.setText("세션 결과 보기" if len(self.queue) == 1 else "다음 문제 →")
         self.btn_next.show()
@@ -493,7 +759,7 @@ class ReviewPanel(QWidget):
         dlg = ExploreDialog(
             item.get("fen") or chess.STARTING_FEN,
             game_id=item.get("source_game_id") or "",
-            decision_id=None,
+            decision_id=item.get("decision_id"),
             source=item.get("source") or "human",
             ply=int(item.get("ply") or 0),
             mistake_id=item.get("id") if self._type(item) == "mistake" else item.get("mistake_id"),
@@ -541,9 +807,11 @@ class ReviewPanel(QWidget):
             move = chess.Move.from_uci(uci)
             sans.append(b.san(move))
             b.push(move)
-        self.board.set_position(b.fen(), flipped=chess.Board(item["fen"]).turn == chess.BLACK)
-        if self._replay_index:
-            self.board.show_hint(self._replay_moves[self._replay_index - 1])
+        last = self._replay_moves[self._replay_index - 1] if self._replay_index else None
+        self.board.set_position(b.fen(), flipped=chess.Board(item["fen"]).turn == chess.BLACK,
+                                last_move_uci=last)
+        if last:
+            self.board.show_hint(last)
         self.lbl_replay.setText(f"{self._replay_index}/{len(self._replay_moves)}수 · " + (" → ".join(sans) or "원래 국면"))
         self.btn_previous.setEnabled(self._replay_index > 0)
         self.btn_step.setEnabled(self._replay_index < len(self._replay_moves))
@@ -556,18 +824,45 @@ class ReviewPanel(QWidget):
         self._show_current()
 
     def _apply_attempt(self, item, *, correct, attempts=1, hint_used=False, revealed=False, candidate_san=""):
+        hint_level = max(self._hint_level, 1 if hint_used else 0)
+        hint_used = hint_used or hint_level > 0
         grade_name = sr_mod.attempt_grade(correct=correct, attempts=attempts, hint_used=hint_used, revealed=revealed)
         state = sr_mod.review_state_for_attempt(db.row_to_sr(item), correct=correct, attempts=attempts,
                                                 hint_used=hint_used, revealed=revealed,
                                                 wrong_due_seconds=self.wrong_due_seconds)
+        time_ms = None
+        if self._item_started_at is not None:
+            time_ms = max(0, int((time.monotonic() - self._item_started_at) * 1000))
+        candidates = list(self._candidates)
+        if candidate_san and (not candidates or candidates[-1] != candidate_san):
+            candidates.append(candidate_san)
+        # 시도 기록을 먼저 저장한다. 실패하면 한 번 재시도하고, 그래도 안 되면
+        # SR 일정을 갱신하지 않은 채 사용자에게 알린다 (#184).
+        saved = False
+        last_exc = None
+        for _ in range(2):
+            try:
+                db.save_training_attempt(
+                    item_type=self._type(item), item_id=item["id"], attempts=attempts,
+                    hint_used=hint_used, hint_level=hint_level, revealed=revealed,
+                    time_ms=time_ms, confidence=self.confidence.currentData(),
+                    candidate_san=candidate_san, candidates=candidates, grade=grade_name)
+                saved = True
+                break
+            except Exception as exc:  # 재시도 후에도 실패하면 아래에서 표시
+                last_exc = exc
+        if not saved:
+            self._save_error = (f"시도 기록 저장에 실패했어요 ({last_exc}). "
+                                "복습 일정은 갱신하지 않았습니다. 다음에 다시 만나면 다시 기록됩니다.")
+            self.session_results.append({"theme": item.get("theme") or "tactic", "grade": grade_name, "revealed": revealed})
+            return
         update = db.update_mistake_sr if self._type(item) == "mistake" else db.update_problem_sr
-        update(item["id"], state, first_try=(grade_name == "first_try"))
         try:
-            db.save_training_attempt(item_type=self._type(item), item_id=item["id"], attempts=attempts,
-                                     hint_used=hint_used, revealed=revealed,
-                                     candidate_san=candidate_san, grade=grade_name)
-        except Exception:
-            pass
+            update(item["id"], state, first_try=(grade_name == "first_try"))
+        except Exception as exc:
+            self._save_error = f"시도 기록은 저장됐지만 복습 일정 갱신에 실패했어요 ({exc})."
+            self.session_results.append({"theme": item.get("theme") or "tactic", "grade": grade_name, "revealed": revealed})
+            return
         item.update(vars(state))
         self.session_results.append({"theme": item.get("theme") or "tactic", "grade": grade_name, "revealed": revealed})
 
@@ -587,7 +882,7 @@ class ReviewDialog(QDialog):
     def __init__(self, items, item_type, wrong_due_seconds=600, title="복습", parent=None, practice=False):
         super().__init__(parent)
         self.setWindowTitle(title)
-        self.resize(1000, 720)
+        _fit_dialog(self, 1000, 720)
         self.result_stats = {}
         self.panel = ReviewPanel(items, item_type, wrong_due_seconds, title, practice=practice)
         self.panel.finished.connect(self._on_finished)

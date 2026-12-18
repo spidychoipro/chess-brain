@@ -25,8 +25,12 @@ class T(unittest.TestCase):
    self.assertEqual(json.loads((cfg/'config.json').read_text())['google_drive']['api_key'],'keep')
    self.assertTrue(list((data/'backups').glob('pre-restore-*.json')))
  def test_init_once(self):
-  db._INIT_DONE=True
-  with mock.patch.object(db,'connect',side_effect=AssertionError): db.init_db()
+  old=(db._INIT_DONE,db._INIT_PATH)
+  db._INIT_DONE=True; db._INIT_PATH=str(db.db_path())
+  try:
+   with mock.patch.object(db,'connect',side_effect=AssertionError): db.init_db()
+  finally:
+   db._INIT_DONE,db._INIT_PATH=old
  def test_scripts_and_ui_wiring(self):
   root=Path(__file__).parents[1]
   self.assertIn('.verified-',(root/'fetch-stockfish.ps1').read_text())

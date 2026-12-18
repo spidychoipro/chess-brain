@@ -21,7 +21,7 @@ from PySide6.QtGui import (
 )
 from PySide6.QtWidgets import QMenu, QToolTip, QWidget
 
-from core.rules_explain import explain_illegal_move
+from core.rules_explain import PIECE_NAMES, explain_illegal_move, explain_relative_pin
 
 # 채워진 글리프(U+265A..)를 흑/백 모두에 쓰고 색만 바꾼다. 윤곽선 글리프보다
 # 굵게 보여서 작은 보드에서도 구분이 잘 된다.
@@ -54,6 +54,7 @@ class ChessBoard(QWidget):
     moveMade = Signal(str)       # 정답 판정용: canonical SAN
     movePlayedUci = Signal(str)  # 표시용: UCI (예: e2e4e5? promotion 포함)
     illegalMove = Signal(str)   # 규칙상 둘 수 없는 수의 설명 (답안 오답과 구분)
+    moveWarning = Signal(str)   # 합법이지만 상대 핀 등으로 주의가 필요한 수
     squarePicked = Signal(int)   # 칸 하나 고르기 모드(칸 이름 퀴즈)
     picked = Signal(int, int)    # 칸 두 개 고르기 모드(머릿속 보드)
 
@@ -81,7 +82,8 @@ class ChessBoard(QWidget):
 
     # -- api ---------------------------------------------------------------
 
-    def set_position(self, fen: str, flipped: Optional[bool] = None) -> None:
+    def set_position(self, fen: str, flipped: Optional[bool] = None,
+                     last_move_uci: Optional[str] = None) -> None:
         QToolTip.hideText()
         self.board = chess.Board(fen)
         # 내가 둘 차례이므로 그 진영을 아래에 둔다.
@@ -92,6 +94,12 @@ class ChessBoard(QWidget):
         self._wrong = None
         self._glow = None; self._last_move = None
         self._cursor = self.board.king(self.board.turn); self._picks = []
+        if last_move_uci:
+            try:
+                m = chess.Move.from_uci(last_move_uci)
+                self._last_move = (m.from_square, m.to_square)
+            except ValueError:
+                pass
         self._sync_accessible(); self.update()
 
     def set_interactive(self, on: bool) -> None:
@@ -108,14 +116,46 @@ class ChessBoard(QWidget):
         try: m = chess.Move.from_uci(uci)
         except ValueError: return
         self._last_move = (m.from_square, m.to_square); self._sync_accessible(); self.update()
+    def hanging_squares(self):
+        """공격받는데 방어되지 않은, 차례인 쪽 기물 칸 (#194).
+
+        폰도 포함하고 킹은 제외한다(체크 표시가 따로 있다). 방어 기물이
+        있으면 표시하지 않으므로 '위협'보다 좁은, 이름 그대로의 기준이다.
+        """
+        side = self.board.turn
+        out = []
+        for sq, piece in self.board.piece_map().items():
+            if piece.color != side or piece.piece_type == chess.KING:
+                continue
+            if not self.board.is_attacked_by(not side, sq):
+                continue
+            if self.board.attackers(side, sq):
+                continue  # defended: not simply hanging
+            out.append(sq)
+        return out
+
     def threat_squares(self):
-        return [sq for sq, piece in self.board.piece_map().items() if piece.color == self.board.turn
-                and piece.piece_type != chess.PAWN and self.board.is_attacked_by(not self.board.turn, sq)]
+        # 옛 이름 유지: 실제 기준은 hanging_squares와 같다.
+        return self.hanging_squares()
     def _sync_accessible(self):
         turn = "백" if self.board.turn == chess.WHITE else "흑"
         state = " 체크 상태입니다." if self.board.is_check() else ""
         last = f" 마지막 수는 {chess.square_name(self._last_move[0])}에서 {chess.square_name(self._last_move[1])}입니다." if self._last_move else ""
-        self.setAccessibleDescription(f"{turn} 차례입니다.{state}{last} 방향키로 칸을 이동하고 Enter 또는 Space로 선택합니다.")
+        cursor = ""
+        if self._cursor is not None:
+            piece = self.board.piece_at(self._cursor)
+            if piece is not None:
+                color = "백" if piece.color == chess.WHITE else "흑"
+                cursor = f" 현재 칸은 {chess.square_name(self._cursor)}, {color} {PIECE_NAMES[piece.piece_type]}입니다."
+            else:
+                cursor = f" 현재 칸은 {chess.square_name(self._cursor)}, 빈 칸입니다."
+            self.setAccessibleName(f"체스 보드, 현재 칸 {chess.square_name(self._cursor)}")
+        hanging = self.hanging_squares()
+        threat = (" 방어되지 않은 채 공격받는 기물: "
+                  + ", ".join(chess.square_name(sq) for sq in hanging) + ".") if hanging else ""
+        self.setAccessibleDescription(
+            f"{turn} 차례입니다.{state}{last}{cursor}{threat} "
+            "방향키로 칸을 이동하고 Enter 또는 Space로 선택합니다.")
     def show_hint(self, uci: str) -> None:
         try:
             m = chess.Move.from_uci(uci)
@@ -132,9 +172,12 @@ class ChessBoard(QWidget):
         self._wrong = (m.from_square, m.to_square)
         self.update()
 
-    def clear_marks(self) -> None:
+    def clear_marks(self, *, clear_last_move: bool = False) -> None:
         self._hint = None
         self._wrong = None
+        if clear_last_move:
+            self._last_move = None
+            self._sync_accessible()
         self.update()
 
     # -- 노테이션 훈련용 api -------------------------------------------------
@@ -353,7 +396,7 @@ class ChessBoard(QWidget):
         f,r=chess.square_file(self._cursor),chess.square_rank(self._cursor); step=-1 if self.flipped else 1
         moves={Qt.Key_Left:(-step,0),Qt.Key_Right:(step,0),Qt.Key_Up:(0,step),Qt.Key_Down:(0,-step)}
         if event.key() in moves:
-            df,dr=moves[event.key()]; self._cursor=chess.square(max(0,min(7,f+df)),max(0,min(7,r+dr))); self.update(); event.accept(); return
+            df,dr=moves[event.key()]; self._cursor=chess.square(max(0,min(7,f+df)),max(0,min(7,r+dr))); self._sync_accessible(); self.update(); event.accept(); return
         if event.key() in (Qt.Key_Return,Qt.Key_Enter,Qt.Key_Space):
             self._activate_square(self._cursor); event.accept(); return
         return super().keyPressEvent(event)
@@ -361,7 +404,7 @@ class ChessBoard(QWidget):
         if not self._interactive or event.button() != Qt.LeftButton: return
         sq=self._point_square(event.position())
         if sq is None: return
-        self.setFocus(); self._cursor=sq; self._activate_square(sq)
+        self.setFocus(); self._cursor=sq; self._sync_accessible(); self._activate_square(sq)
     def _activate_square(self, sq: int) -> None:
         if self._pick_mode:
             self._on_pick(sq)
@@ -380,6 +423,11 @@ class ChessBoard(QWidget):
             if piece is None or piece.color != self.board.turn or castling_attempt:
                 self._try_move(self._selected, sq)
                 return
+            if self._move_shape_fits(self._selected, sq):
+                # 자기 기물이 있는 칸으로의 그럴듯한 이동 시도: 재선택으로
+                # 삼키지 않고 자기 기물 설명을 보여준다 (#186).
+                self._try_move(self._selected, sq)
+                return
         if piece is not None and piece.color == self.board.turn:
             self._selected = sq
             self._legal_targets = [
@@ -389,6 +437,31 @@ class ChessBoard(QWidget):
             self._selected = None
             self._legal_targets = []
         self.update()
+
+    def _move_shape_fits(self, frm: int, to: int) -> bool:
+        """선택 기물의 이동 모양에 맞는 목적지인지 (자기 기물 설명 도달용)."""
+        piece = self.board.piece_at(frm)
+        if piece is None:
+            return False
+        dx = chess.square_file(to) - chess.square_file(frm)
+        dy = chess.square_rank(to) - chess.square_rank(frm)
+        if dx == 0 and dy == 0:
+            return False
+        pt = piece.piece_type
+        if pt == chess.KNIGHT:
+            return sorted((abs(dx), abs(dy))) == [1, 2]
+        if pt == chess.BISHOP:
+            return abs(dx) == abs(dy)
+        if pt == chess.ROOK:
+            return dx == 0 or dy == 0
+        if pt == chess.QUEEN:
+            return dx == 0 or dy == 0 or abs(dx) == abs(dy)
+        if pt == chess.KING:
+            return max(abs(dx), abs(dy)) == 1
+        if pt == chess.PAWN:
+            direction = 1 if piece.color == chess.WHITE else -1
+            return dy == direction and abs(dx) <= 1
+        return False
 
     def _try_move(self, frm: int, to: int) -> None:
         moves = [
@@ -412,6 +485,9 @@ class ChessBoard(QWidget):
         move = moves[0]
         QToolTip.hideText()
         self.illegalMove.emit("")
+        warning = explain_relative_pin(self.board, move)
+        if warning:
+            self.moveWarning.emit(warning)
         san = self.board.san(move)
         self._selected = None
         self._legal_targets = []
