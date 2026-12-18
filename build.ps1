@@ -12,19 +12,46 @@ $OutputEncoding = [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
 $py = "C:\Users\swpar\AppData\Local\Programs\Python\Python315\python.exe"
 if (-not (Test-Path $py)) { $py = "python" }
 
-# 3.15 환경에 패키지가 아직 없으면 3.14 site-packages 를 빌려 쓴다.
-# PySide6 는 cp310-abi3, python-chess 는 순수 파이썬이라 버전이 섞여도 동작한다.
-$fallback = "C:\Users\swpar\AppData\Local\Programs\Python\Python314\Lib\site-packages"
-& $py -c "import chess, PySide6, PyInstaller" 2>$null
-if ($LASTEXITCODE -ne 0) {
-    if (Test-Path $fallback) {
-        Write-Host "== 3.15 패키지 없음 — 3.14 site-packages 사용 =="
-        # 3.15 에 직접 설치한 모듈(cryptography 등)이 먼저 보이게 두고,
-        # 없는 것(CHESS/PySide6)만 3.14 폴더에서 빌려 온다.
-        $own = Join-Path (Split-Path $py) "Lib\site-packages"
-        $env:PYTHONPATH = $own + [IO.Path]::PathSeparator + $fallback +
-            [IO.Path]::PathSeparator + $env:PYTHONPATH
+# 필요한 패키지가 없으면 자동으로 설치한다. 사용자가 pip 명령을 따로 칠 필요 없음.
+function Test-BuildImports {
+    $prev = $ErrorActionPreference
+    $ErrorActionPreference = "Continue"
+    try {
+        & $py -c "import chess, PySide6, PyInstaller" 2>$null
+        return ($LASTEXITCODE -eq 0)
+    } finally {
+        $ErrorActionPreference = $prev
     }
+}
+
+Push-Location (Split-Path -Parent $MyInvocation.MyCommand.Path)
+try {
+    if (Test-BuildImports) {
+        Write-Host "== 필요한 패키지 이미 있음 — 설치 건너뜀 =="
+    } else {
+        Write-Host "== 필요한 패키지가 없습니다. 자동 설치합니다 (requirements.txt + pyinstaller) =="
+        Write-Host "   처음 한 번만 시간이 걸립니다. 잠시 기다려 주세요..."
+        & $py -m pip install -r requirements.txt pyinstaller
+        if ($LASTEXITCODE -ne 0) {
+            throw "패키지 자동 설치 실패 — 인터넷 연결을 확인하거나, 수동으로 실행하세요: py -m pip install -r requirements.txt pyinstaller"
+        }
+        if (-not (Test-BuildImports)) {
+            # 3.14 site-packages fallback (기존 동작 유지)
+            $fallback = "C:\Users\swpar\AppData\Local\Programs\Python\Python314\Lib\site-packages"
+            if (Test-Path $fallback) {
+                Write-Host "== 설치 후에도 import 실패 — 3.14 site-packages 사용 =="
+                $own = Join-Path (Split-Path $py) "Lib\site-packages"
+                $env:PYTHONPATH = $own + [IO.Path]::PathSeparator + $fallback +
+                    [IO.Path]::PathSeparator + $env:PYTHONPATH
+            }
+            if (-not (Test-BuildImports)) {
+                throw "패키지 설치 후에도 import 실패 — 수동으로 확인하세요: py -m pip install -r requirements.txt pyinstaller"
+            }
+        }
+        Write-Host "== 패키지 설치 완료 =="
+    }
+} finally {
+    Pop-Location
 }
 
 Push-Location (Split-Path -Parent $MyInvocation.MyCommand.Path)
@@ -48,14 +75,7 @@ if ($saved.Count -gt 0) {
     Write-Host "== 설정/DB 백업: $keep =="
 }
 
-& $py -c "import PyInstaller" 2>$null
-if ($LASTEXITCODE -eq 0) {
-    Write-Host "== PyInstaller 이미 있음 — 설치 건너뜀 =="
-} else {
-    Write-Host "== PyInstaller 설치 =="
-    & $py -m pip install --upgrade pyinstaller
-    if ($LASTEXITCODE -ne 0) { throw "pyinstaller 설치 실패" }
-}
+Write-Host "== PyInstaller 확인 완료 =="
 
 $restore = {
     foreach ($sub in @("config", "data")) {
