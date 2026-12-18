@@ -30,7 +30,7 @@ from core import db
 from core.utils import classify_loss, loss_label
 from ui import theme
 from ui.board import ChessBoard
-from ui.widgets import ReviewDialog, _uci_of
+from ui.widgets import ExploreDialog, ReviewDialog, _uci_of
 from ui.worker import PipelineWorker
 
 
@@ -191,6 +191,9 @@ class MistakesTab(QWidget):
         self.lbl_preview_move.setWordWrap(True)
         self.lbl_preview = theme.label("행을 고르면 여기에 포지션이 뜬다.", role="muted")
         self.lbl_preview.setWordWrap(True)
+        self.btn_explore = QPushButton("다른 수 둬보기")
+        self.btn_explore.setProperty("variant", "ghost")
+        self.btn_explore.setEnabled(False)
 
         side = QWidget()
         side_l = QVBoxLayout(side)
@@ -200,6 +203,7 @@ class MistakesTab(QWidget):
         side_l.addWidget(self.board, 1)
         side_l.addWidget(self.lbl_preview_move)
         side_l.addWidget(self.lbl_preview)
+        side_l.addWidget(self.btn_explore)
 
         split = QSplitter(Qt.Horizontal)
         split.addWidget(self.table)
@@ -220,6 +224,7 @@ class MistakesTab(QWidget):
         self.btn_review.clicked.connect(self._review)
         self.btn_cancel.clicked.connect(self._cancel)
         self.btn_more.clicked.connect(self._show_more)
+        self.btn_explore.clicked.connect(self._explore_current)
         self.cb_source.currentIndexChanged.connect(self.refresh)
         self.cb_grade.currentIndexChanged.connect(self.refresh)
         self.cb_only_wrong.stateChanged.connect(self.refresh)
@@ -230,6 +235,7 @@ class MistakesTab(QWidget):
     def _on_row(self) -> None:
         idx = self.table.currentRow()
         if idx < 0 or idx >= len(self._rows):
+            self.btn_explore.setEnabled(False)
             self.board.set_position(chess.STARTING_FEN)
             self.board.clear_marks()
             self.lbl_preview_move.setText("")
@@ -237,6 +243,7 @@ class MistakesTab(QWidget):
             self.lbl_preview.setText("목록에서 실수를 선택하세요. 두 번 누르면 해당 문제를 연습합니다.")
             return
         r = self._rows[idx]
+        self.btn_explore.setEnabled(True)
         self.lbl_preview_title.setText("선택한 실수")
         self._previewed.add(r["id"])
         fen = r.get("fen") or chess.STARTING_FEN
@@ -314,6 +321,22 @@ class MistakesTab(QWidget):
                     f"맞음 {r['correct']} · 틀림 {r['wrong']} · 다음 복습 {_fmt_ts(r['due_at'])}"
                 )
                 self.table.setItem(i, c, item)
+        self._on_row()
+
+    def _explore_current(self) -> None:
+        idx = self.table.currentRow()
+        if idx < 0 or idx >= len(self._rows):
+            return
+        item = self._rows[idx]
+        ExploreDialog(
+            item.get("fen") or chess.STARTING_FEN,
+            game_id=item.get("source_game_id") or "",
+            source=item.get("source") or "human",
+            ply=int(item.get("ply") or 0),
+            mistake_id=item["id"],
+            context_sans=item.get("context_sans") or "",
+            parent=self,
+        ).exec()
 
     def _show_more(self) -> None:
         self._limit += 100
