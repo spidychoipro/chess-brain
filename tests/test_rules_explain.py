@@ -64,8 +64,10 @@ class CastlingExplanationTests(unittest.TestCase):
             for uci in (("e1g1", "e1c1") if turn == "w" else ("e8g8", "e8c8")):
                 self.assertEqual(explain_illegal_move(board, chess.Move.from_uci(uci)), "")
 
-    def test_other_illegal_move_uses_fallback(self):
-        self.assertEqual(explain_illegal_move(chess.Board(), chess.Move.from_uci("e2e5")), UNKNOWN_REASON)
+    def test_other_illegal_move_explains_pawn_distance(self):
+        text = explain_illegal_move(chess.Board(), chess.Move.from_uci("e2e5"))
+        self.assertIn("최대 두 칸", text)
+        self.assertNotEqual(text, UNKNOWN_REASON)
 
 
 class KingSafetyExplanationTests(unittest.TestCase):
@@ -145,9 +147,11 @@ class BasicMoveExplanationTests(unittest.TestCase):
         board = chess.Board("4k3/8/8/8/8/4n3/4P3/4K3 w - - 0 1")
         self.assertIn("앞으로 기물을 잡을 수 없습니다", explain_illegal_move(board, chess.Move.from_uci("e2e3")))
 
-    def test_bad_piece_geometry_uses_fallback(self):
-        for uci in ("e2e5", "b1b3", "c1b3"):
-            self.assertEqual(explain_illegal_move(chess.Board(), chess.Move.from_uci(uci)), UNKNOWN_REASON)
+    def test_bad_piece_geometry_is_explained_specifically(self):
+        for uci, fragment in (("e2e5", "최대 두 칸"), ("b1b3", "L자"), ("c1b3", "대각선")):
+            text = explain_illegal_move(chess.Board(), chess.Move.from_uci(uci))
+            self.assertIn(fragment, text)
+            self.assertNotEqual(text, UNKNOWN_REASON)
 
     def test_expired_en_passant_does_not_invent_move_history(self):
         board = chess.Board("4k3/8/8/3pP3/8/8/8/4K3 w - - 0 1")

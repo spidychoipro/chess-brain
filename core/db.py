@@ -199,10 +199,13 @@ CREATE TABLE IF NOT EXISTS training_attempts (
     mistake_id INTEGER,
     attempts INTEGER NOT NULL DEFAULT 1,
     hint_used INTEGER DEFAULT 0,
+    hint_level INTEGER DEFAULT 0,
     revealed INTEGER DEFAULT 0,
     time_ms INTEGER,
     confidence REAL,
     candidate_san TEXT DEFAULT '',
+    candidate_count INTEGER DEFAULT 0,
+    candidates_json TEXT DEFAULT '[]',
     grade TEXT DEFAULT '',
     created_at INTEGER NOT NULL
 );
@@ -228,6 +231,7 @@ CREATE TABLE IF NOT EXISTS explorations (
     start_fen TEXT NOT NULL,
     moves_json TEXT DEFAULT '[]',
     prediction TEXT DEFAULT '',
+    question TEXT DEFAULT '',
     result_summary TEXT DEFAULT '',
     created_at INTEGER NOT NULL
 );
@@ -261,10 +265,14 @@ def connect() -> sqlite3.Connection:
 
 
 _INIT_DONE=False
+_INIT_PATH=None
 LAST_INIT_MS=None
 def init_db(force=False) -> None:
-    global _INIT_DONE, LAST_INIT_MS
-    if _INIT_DONE and not force: return
+    global _INIT_DONE, _INIT_PATH, LAST_INIT_MS
+    # 같은 DB 파일에 대해서만 초기화를 건너뛴다. 데이터 폴더가 바뀌면
+    # 새 DB에도 스키마가 필요하므로 경로가 다르면 다시 초기화한다.
+    path = str(db_path())
+    if _INIT_DONE and _INIT_PATH == path and not force: return
     import time as _time; _t0=_time.monotonic()
     from core import backup as backup_mod
 
@@ -282,7 +290,7 @@ def init_db(force=False) -> None:
     curriculum.backfill()
     from core import opportunities
     opportunities.backfill_decision_labels()
-    _INIT_DONE=True; LAST_INIT_MS=round((_time.monotonic()-_t0)*1000,1)
+    _INIT_DONE=True; _INIT_PATH=path; LAST_INIT_MS=round((_time.monotonic()-_t0)*1000,1)
 
 
 def _migrate(conn: sqlite3.Connection) -> None:
@@ -484,6 +492,17 @@ def _migrate(conn: sqlite3.Connection) -> None:
     }.items():
         if name not in gcols4:
             conn.execute(f"ALTER TABLE games ADD COLUMN {name} {definition}")
+    # #184 hint level / candidate list, #185 exploration question
+    for table, columns in {
+        "training_attempts": {"hint_level": "INTEGER DEFAULT 0",
+                              "candidate_count": "INTEGER DEFAULT 0",
+                              "candidates_json": "TEXT DEFAULT '[]'"},
+        "explorations": {"question": "TEXT DEFAULT ''"},
+    }.items():
+        existing = {r["name"] for r in conn.execute(f"PRAGMA table_info({table})")}
+        for name, definition in columns.items():
+            if existing and name not in existing:
+                conn.execute(f"ALTER TABLE {table} ADD COLUMN {name} {definition}")
     if ver < 2:
         conn.execute("INSERT OR IGNORE INTO schema_version(version, applied_at) VALUES (2, ?)", (now_ts(),))
     if ver < 1:
@@ -1776,6 +1795,13 @@ def _record_review(conn, kind, table, item_id, state, first_try):
                      1 if state.streak == 0 else 2, int(first_try), state.reviewed_at))
 
 
+def _ensure_columns(conn, table, columns) -> None:
+    existing = {r["name"] for r in conn.execute(f"PRAGMA table_info({table})")}
+    for name, definition in columns.items():
+        if existing and name not in existing:
+            conn.execute(f"ALTER TABLE {table} ADD COLUMN {name} {definition}")
+
+
 def save_exploration(
     *,
     game_id: Optional[str] = None,
@@ -1783,16 +1809,18 @@ def save_exploration(
     start_fen: str,
     moves: Optional[List[str]] = None,
     prediction: str = "",
+    question: str = "",
     result_summary: str = "",
     created_at: Optional[int] = None,
 ) -> int:
     """what-if 탐색 분기를 저장한다. game/decision 연결은 선택(nullable)이다."""
     conn = connect()
     try:
+        _ensure_columns(conn, "explorations", {"question": "TEXT DEFAULT ''"})
         cur = conn.execute(
             """
-            INSERT INTO explorations(game_id, decision_id, start_fen, moves_json, prediction, result_summary, created_at)
-            VALUES (?, ?, ?, ?, ?, ?, ?)
+            INSERT INTO explorations(game_id, decision_id, start_fen, moves_json, prediction, question, result_summary, created_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 game_id,
@@ -1800,6 +1828,7 @@ def save_exploration(
                 start_fen,
                 json.dumps(moves or [], ensure_ascii=False),
                 prediction or "",
+                question or "",
                 result_summary or "",
                 int(created_at or now_ts()),
             ),
@@ -1933,9 +1962,17 @@ def save_engine_evaluation(game_id=None, decision_id=None, *, fen, played_uci=""
 
 
 def save_training_attempt(*, item_type="problem", item_id=None, problem_id=None, mistake_id=None,
-                          attempts=1, hint_used=False, revealed=False, time_ms=None,
-                          confidence=None, candidate_san="", grade="", created_at=None) -> int:
-    """훈련 시도 기록 (#120). 첫 시도/힌트/공개 구분을 그대로 남긴다."""
+                          attempts=1, hint_used=False, hint_level=0, revealed=False, time_ms=None,
+                          confidence=None, candidate_san="", candidates=None, grade="", created_at=None) -> int:
+    """훈련 시도 기록 (#120/#184). 힌트 단계·후보 목록·시간·자신감을 그대로 남긴다."""
+    candidate_list = [str(c) for c in (candidates or []) if c]
+    if not candidate_list and candidate_san:
+        candidate_list = [candidate_san]
+    if not candidate_san and candidate_list:
+        candidate_san = candidate_list[-1]
+    hint_level = max(0, int(hint_level or 0))
+    if hint_used and hint_level == 0:
+        hint_level = 1
     if problem_id is None and item_type == "problem":
         problem_id = item_id
     if mistake_id is None and item_type == "mistake":
@@ -1944,11 +1981,15 @@ def save_training_attempt(*, item_type="problem", item_id=None, problem_id=None,
         item_id = problem_id if item_type == "problem" else mistake_id
     conn = connect()
     try:
+        _ensure_columns(conn, "training_attempts", {
+            "hint_level": "INTEGER DEFAULT 0", "candidate_count": "INTEGER DEFAULT 0",
+            "candidates_json": "TEXT DEFAULT '[]'"})
         cur = conn.execute(
-            "INSERT INTO training_attempts(item_type,item_id,problem_id,mistake_id,attempts,hint_used,revealed,time_ms,confidence,candidate_san,grade,created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
+            "INSERT INTO training_attempts(item_type,item_id,problem_id,mistake_id,attempts,hint_used,hint_level,revealed,time_ms,confidence,candidate_san,candidate_count,candidates_json,grade,created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
             (item_type, item_id, problem_id, mistake_id, max(1, int(attempts or 1)),
-             1 if hint_used else 0, 1 if revealed else 0, time_ms, confidence,
-             candidate_san or "", grade or "", int(created_at or now_ts())))
+             1 if (hint_used or hint_level) else 0, hint_level, 1 if revealed else 0, time_ms, confidence,
+             candidate_san or "", len(candidate_list),
+             json.dumps(candidate_list, ensure_ascii=False), grade or "", int(created_at or now_ts())))
         conn.commit(); return int(cur.lastrowid)
     finally:
         conn.close()
@@ -1963,6 +2004,12 @@ def list_training_attempts(item_type=None, item_id=None, limit=100):
             if item_id is not None:
                 q += " AND item_id=?"; args.append(item_id)
         q += " ORDER BY created_at DESC, id DESC LIMIT ?"; args.append(int(limit))
-        return [_row_to_dict(r) for r in conn.execute(q, args)]
+        rows = [_row_to_dict(r) for r in conn.execute(q, args)]
+        for row in rows:
+            try:
+                row["candidates"] = json.loads(row.get("candidates_json") or "[]")
+            except (ValueError, TypeError):
+                row["candidates"] = []
+        return rows
     finally:
         conn.close()
