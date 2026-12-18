@@ -33,6 +33,12 @@ LOG_NAME = "chesscom-sync.log"
 LAST_FULL_NAME = "last-full-fetch.txt"
 SYNC_STATE_NAME = "chesscom-sync-state.json"
 FULL_INTERVAL_SECONDS = 6 * 3600  # 전체 훑기는 6시간에 한 번이면 충분하다.
+# #213 rate limit 정책: 병렬 요청 금지, 요청 사이 최소 간격, 429/5xx는
+# Retry-After를 존중해 지수 백오프. 아카이브 전체 대조는 월 1회면 충분하고
+# 그 사이에는 최근 2개월+새 달만 본다(오래된 달 삭제/비공개는 월간 전체에서 감지).
+ARCHIVE_MIN_INTERVAL_SECONDS = 0.25
+ARCHIVE_FULL_RECONCILE_DAYS = 30
+ARCHIVE_RECENT_MONTHS = 2
 
 
 def _last_full_path() -> Path:
@@ -351,12 +357,41 @@ def fetch_recent(
 _ARCHIVE_ID = re.compile(r"chess\.com/game/(?:live|daily)/(\d+)")
 
 
-def _http_get(url: str) -> bytes:
+_last_http_at = 0.0
+
+
+def _http_get(url: str, _sleep=time.sleep, _now=time.monotonic) -> bytes:
+    """순차 요청 + 최소 간격 + 429/5xx 백오프 (#213). 병렬로 쏘지 않는다."""
+    import urllib.error
     import urllib.request
-    req = urllib.request.Request(
-        url, headers={"User-Agent": "chess-brain (local chess coach)"})
-    with urllib.request.urlopen(req, timeout=30) as resp:  # noqa: S310 - 고정 API
-        return resp.read()
+    global _last_http_at
+    delay = 1.0
+    for attempt in range(5):
+        wait = ARCHIVE_MIN_INTERVAL_SECONDS - (_now() - _last_http_at)
+        if wait > 0:
+            _sleep(wait)
+        req = urllib.request.Request(
+            url, headers={"User-Agent": "chess-brain (local chess coach)"})
+        try:
+            _last_http_at = _now()
+            with urllib.request.urlopen(req, timeout=30) as resp:  # noqa: S310 - 고정 API
+                return resp.read()
+        except urllib.error.HTTPError as exc:
+            if exc.code not in (429, 500, 502, 503, 504) or attempt == 4:
+                raise
+            retry_after = exc.headers.get("Retry-After") if exc.headers else None
+            try:
+                backoff = min(120.0, max(delay, float(retry_after)))
+            except (TypeError, ValueError):
+                backoff = delay
+            _sleep(backoff)
+            delay = min(60.0, delay * 2)
+        except urllib.error.URLError:
+            if attempt == 4:
+                raise
+            _sleep(delay)
+            delay = min(60.0, delay * 2)
+    raise RuntimeError("unreachable")
 
 
 def reconcile_archives(cfg, known_ids, ingest_month, on_progress=None,
@@ -389,19 +424,34 @@ def reconcile_archives(cfg, known_ids, ingest_month, on_progress=None,
         update_sync_state("reconcile", status="failed", username=username,
                           error=result["error"])
         return result
-    months = list(reversed([str(u) for u in archives]))  # 최근 -> 오래된 순
+    all_months = list(reversed([str(u) for u in archives]))  # 최근 -> 오래된 순
+    prev = load_sync_state().get("reconcile") or {}
+    months = all_months
+    # 최근에 전체 대조를 마쳤으면 오래된 달을 매번 다시 받지 않는다 (#213).
+    # 최근 2개월과 그때 없던 새 달만 보고, 전체는 30일에 한 번 돈다.
+    if (prev.get("status") == "complete" and prev.get("username") == username
+            and prev.get("full_completed_at")):
+        try:
+            age_days = (datetime.now() - datetime.fromisoformat(
+                str(prev["full_completed_at"]))).total_seconds() / 86400
+        except ValueError:
+            age_days = 999
+        if age_days < ARCHIVE_FULL_RECONCILE_DAYS:
+            seen = set(prev.get("months") or [])
+            months = [m for i, m in enumerate(all_months)
+                      if i < ARCHIVE_RECENT_MONTHS or m not in seen]
     result["ran"] = True
     result["months_total"] = len(months)
-    prev = load_sync_state().get("reconcile") or {}
+    result["months_all"] = len(all_months)
     resume = (
         _incomplete(prev) and prev.get("username") == username
-        and set(prev.get("months") or []) == set(months)
+        and set(prev.get("months") or []) == set(all_months)
     )
     done_months = list(prev.get("done_months") or []) if resume else []
     done_set = set(done_months)
     missing_total = int(prev.get("missing_total") or 0) if resume else 0
     update_sync_state(
-        "reconcile", status="running", username=username, months=months,
+        "reconcile", status="running", username=username, months=all_months,
         done_months=done_months, months_total=len(months),
         missing_total=missing_total, error="",
         started_at=(prev.get("started_at") if resume else
@@ -488,9 +538,12 @@ def reconcile_archives(cfg, known_ids, ingest_month, on_progress=None,
         result["months_done"] = len(done_set)
         result["missing"] = missing_total
         raise
-    update_sync_state("reconcile", status="complete", done_months=done_months,
-                      missing_total=missing_total, error="",
-                      completed_at=datetime.now().isoformat(timespec="seconds"))
+    _done = {"status": "complete", "done_months": done_months,
+             "missing_total": missing_total, "error": "",
+             "completed_at": datetime.now().isoformat(timespec="seconds")}
+    if len(months) == len(all_months):
+        _done["full_completed_at"] = _done["completed_at"]
+    update_sync_state("reconcile", **_done)
     result["ok"] = True
     result["months_done"] = len(done_set)
     result["missing"] = missing_total

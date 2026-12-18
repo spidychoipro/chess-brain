@@ -13,6 +13,7 @@ Both tables carry their own SM-2 lite fields so spacing never mixes.
 from __future__ import annotations
 
 import sqlite3
+import threading
 import json
 import hashlib
 import re
@@ -53,7 +54,8 @@ CREATE TABLE IF NOT EXISTS games (
     opening TEXT DEFAULT '',
     eco TEXT DEFAULT '',
     import_source TEXT DEFAULT '',
-    content_hash TEXT DEFAULT ''
+    content_hash TEXT DEFAULT '',
+    chesscom_id TEXT DEFAULT ''
 );
 
 CREATE TABLE IF NOT EXISTS excluded_games (
@@ -167,6 +169,8 @@ CREATE INDEX IF NOT EXISTS idx_engine_cache_fen ON engine_cache(fen);
 CREATE INDEX IF NOT EXISTS idx_games_source ON games(source);
 CREATE INDEX IF NOT EXISTS idx_games_processed ON games(processed);
 CREATE INDEX IF NOT EXISTS idx_games_analyzed ON games(analyzed);
+CREATE INDEX IF NOT EXISTS idx_games_analysis_queue ON games(analysis_status, analyzed, played_at DESC);
+CREATE INDEX IF NOT EXISTS idx_decisions_created ON decisions(created_at);
 CREATE INDEX IF NOT EXISTS idx_decisions_game_id ON decisions(game_id);
 CREATE UNIQUE INDEX IF NOT EXISTS uq_decisions_game_ply ON decisions(game_id, ply);
 
@@ -257,17 +261,66 @@ def db_path() -> Path:
     return data_dir() / "app.db"
 
 
+class _PooledConnection:
+    """스레드별 연결 재사용 (#213).
+
+    게임마다 연결을 열고 닫으면 마지막 연결이 닫힐 때마다 WAL 체크포인트가
+    돌아 가져오기가 게임당 수백 ms씩 느려진다. close()는 미커밋 트랜잭션만
+    되돌리고 연결은 다음 호출을 위해 남긴다. DB 파일 교체(복구) 전에는
+    close_pooled()로 실제로 닫는다.
+    """
+
+    def __init__(self, conn):
+        object.__setattr__(self, "_conn", conn)
+
+    def __getattr__(self, name):
+        return getattr(object.__getattribute__(self, "_conn"), name)
+
+    def __setattr__(self, name, value):
+        setattr(object.__getattribute__(self, "_conn"), name, value)
+
+    def close(self):
+        conn = object.__getattribute__(self, "_conn")
+        if conn.in_transaction:
+            conn.rollback()
+
+    def real_close(self):
+        object.__getattribute__(self, "_conn").close()
+
+
+_local = threading.local()
+
+
+def close_pooled() -> None:
+    pooled = getattr(_local, "pooled", None)
+    if pooled is not None:
+        try:
+            pooled[1].real_close()
+        except sqlite3.Error:
+            pass
+        _local.pooled = None
+
+
 def connect() -> sqlite3.Connection:
     # 백그라운드 동기화와 분석이 동시에 돌 수 있게 WAL + busy timeout (#211).
-    conn = sqlite3.connect(db_path(), timeout=30.0)
+    path = str(db_path())
+    pooled = getattr(_local, "pooled", None)
+    if pooled is not None and pooled[0] == path:
+        return pooled[1]
+    close_pooled()
+    conn = sqlite3.connect(path, timeout=30.0)
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA foreign_keys = ON")
     conn.execute("PRAGMA busy_timeout = 30000")
+    # WAL + NORMAL: 게임마다 커밋해도 fsync 폭풍이 되지 않는다 (#213).
+    conn.execute("PRAGMA synchronous = NORMAL")
     try:
         conn.execute("PRAGMA journal_mode = WAL")
     except sqlite3.Error:
         pass
-    return conn
+    wrapped = _PooledConnection(conn)
+    _local.pooled = (path, wrapped)
+    return wrapped
 
 
 _INIT_DONE=False
@@ -295,7 +348,7 @@ def init_db(force=False) -> None:
 
     curriculum.backfill()
     from core import opportunities
-    opportunities.backfill_decision_labels()
+    opportunities.backfill_decision_labels(limit=2000)
     _INIT_DONE=True; _INIT_PATH=path; LAST_INIT_MS=round((_time.monotonic()-_t0)*1000,1)
 
 
@@ -457,8 +510,14 @@ def _migrate(conn: sqlite3.Connection) -> None:
             candidate_san TEXT DEFAULT '', grade TEXT DEFAULT '', created_at INTEGER NOT NULL);
         CREATE INDEX IF NOT EXISTS idx_training_attempts_item ON training_attempts(item_type, item_id, created_at);
     """)
-    # backfill context + decision dates from headers/played_at
-    for row in conn.execute("SELECT game_id, headers_json, played_at, pgn_text FROM games").fetchall():
+    if "chesscom_id" not in {r["name"] for r in conn.execute("PRAGMA table_info(games)")}:
+        conn.execute("ALTER TABLE games ADD COLUMN chesscom_id TEXT DEFAULT ''")
+    # backfill context + decision dates from headers/played_at.
+    # #213: 전체 게임 스캔+행별 UPDATE는 마이그레이션 때 한 번만 한다.
+    # 매 시작마다 하면 10만 판에서 시작이 수십 초씩 늦어진다.
+    _backfill_rows = conn.execute(
+        "SELECT game_id, headers_json, played_at, pgn_text FROM games").fetchall() if ver < 3 else []
+    for row in _backfill_rows:
         try:
             h = json.loads(row["headers_json"] or "{}")
         except Exception:
@@ -473,6 +532,11 @@ def _migrate(conn: sqlite3.Connection) -> None:
              h.get("Opening", "") or "", h.get("ECO", "") or "",
              hashlib.sha256((row["pgn_text"] or "").encode()).hexdigest() if row["pgn_text"] else "",
              row["game_id"]))
+        _m = re.search(r"chess\.com/game/(?:live|daily)/(\d+)",
+                       str(h.get("Link") or h.get("Site") or ""))
+        if _m:
+            conn.execute("UPDATE games SET chesscom_id=? WHERE game_id=?",
+                         (_m.group(1), row["game_id"]))
         if ts:
             conn.execute("UPDATE decisions SET created_at=? WHERE game_id=?", (ts, row["game_id"]))
     # provenance (#189): 후보/MultiPV/옵션을 남기고 재분석 행이 쌓이지 않게 한다.
@@ -483,7 +547,8 @@ def _migrate(conn: sqlite3.Connection) -> None:
     }.items():
         if name not in ecols:
             conn.execute(f"ALTER TABLE engine_evaluations ADD COLUMN {name} {definition}")
-    conn.execute(
+    if ver < 3:
+        conn.execute(
         "DELETE FROM engine_evaluations WHERE game_id IS NOT NULL AND decision_id IS NOT NULL "
         "AND id NOT IN (SELECT MAX(id) FROM engine_evaluations "
         "WHERE game_id IS NOT NULL AND decision_id IS NOT NULL GROUP BY game_id, decision_id)")
@@ -491,6 +556,13 @@ def _migrate(conn: sqlite3.Connection) -> None:
         "CREATE UNIQUE INDEX IF NOT EXISTS uq_engine_evaluations_decision "
         "ON engine_evaluations(game_id, decision_id) "
         "WHERE game_id IS NOT NULL AND decision_id IS NOT NULL")
+    if "chesscom_id" not in {r["name"] for r in conn.execute("PRAGMA table_info(games)")}:
+        conn.execute("ALTER TABLE games ADD COLUMN chesscom_id TEXT DEFAULT ''")
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_games_chesscom_id ON games(chesscom_id)")
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_games_analysis_queue ON games(analysis_status, analyzed, played_at DESC)")
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_decisions_created ON decisions(created_at)")
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_decisions_unscanned ON decisions(opportunity_scanned, created_at DESC)")
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_decision_labels_type_key ON decision_labels(label_type, label_key, decision_id)")
     gcols4 = {r["name"] for r in conn.execute("PRAGMA table_info(games)")}
     for name, definition in {
         "last_analysis_multipv": "INTEGER",
@@ -509,6 +581,8 @@ def _migrate(conn: sqlite3.Connection) -> None:
         for name, definition in columns.items():
             if existing and name not in existing:
                 conn.execute(f"ALTER TABLE {table} ADD COLUMN {name} {definition}")
+    if ver < 3:
+        conn.execute("INSERT OR IGNORE INTO schema_version(version, applied_at) VALUES (3, ?)", (now_ts(),))
     if ver < 2:
         conn.execute("INSERT OR IGNORE INTO schema_version(version, applied_at) VALUES (2, ?)", (now_ts(),))
     if ver < 1:
@@ -623,6 +697,12 @@ def parse_game_timestamp(headers) -> Optional[int]:
         return None
 
 
+def _chesscom_id_from_headers(headers) -> str:
+    m = re.search(r"chess\.com/game/(?:live|daily)/(\d+)",
+                  str((headers or {}).get("Link") or (headers or {}).get("Site") or ""))
+    return m.group(1) if m else ""
+
+
 def upsert_game(
     game_id: str,
     source: str,
@@ -638,8 +718,8 @@ def upsert_game(
             """
             INSERT INTO games (game_id, source, file_id, modified_time, processed, analysis_status,
                               pgn_text, headers_json, white_name, black_name, result, played_at, time_control,
-                              white_elo, black_elo, opening, eco, import_source, content_hash)
-            VALUES (?, ?, ?, ?, 0, COALESCE(NULLIF(?, ''), 'none'), ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                              white_elo, black_elo, opening, eco, import_source, content_hash, chesscom_id)
+            VALUES (?, ?, ?, ?, 0, COALESCE(NULLIF(?, ''), 'none'), ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             ON CONFLICT(game_id) DO UPDATE SET
                 source=excluded.source,
                 file_id=COALESCE(excluded.file_id, games.file_id),
@@ -656,7 +736,8 @@ def upsert_game(
                 opening=COALESCE(NULLIF(excluded.opening,''), games.opening),
                 eco=COALESCE(NULLIF(excluded.eco,''), games.eco),
                 import_source=COALESCE(NULLIF(excluded.import_source,''), games.import_source),
-                content_hash=COALESCE(NULLIF(excluded.content_hash,''), games.content_hash)
+                content_hash=COALESCE(NULLIF(excluded.content_hash,''), games.content_hash),
+                chesscom_id=COALESCE(NULLIF(excluded.chesscom_id,''), games.chesscom_id)
             """,
             (
                 game_id,
@@ -677,6 +758,7 @@ def upsert_game(
                 headers.get("ECO", "") or "",
                 "chesscom" if (headers.get("Link") or "chess.com" in str(headers.get("Site", ""))) else "local",
                 hashlib.sha256((pgn_text or "").encode()).hexdigest() if pgn_text else "",
+                _chesscom_id_from_headers(headers),
             ),
         )
         conn.commit()
@@ -958,28 +1040,36 @@ def canonical_game_ids() -> set:
 def chesscom_link_ids() -> set:
     """DB에 있는 chess.com 숫자 게임 ID 집합 (아카이브 대조용, #211).
 
-    headers_json의 Link/Site에서 /game/(live|daily)/<id> 를 뽑는다.
-    초기 대국 누락처럼 날짜순으로는 안 보이는 구멍을 ID로 찾기 위함이다.
+    #213: headers_json 전체를 파싱하지 않고 chesscom_id 컬럼만 읽는다.
+    컬럼이 비어 있는 옛 행만 헤더에서 뽑아 채운다.
     """
-    import re as _re
     ids = set()
     conn = connect()
     try:
-        rows = conn.execute(
-            "SELECT headers_json FROM games WHERE headers_json != ''").fetchall()
+        cols = {r["name"] for r in conn.execute("PRAGMA table_info(games)")}
+        if "chesscom_id" in cols:
+            ids = {r["chesscom_id"] for r in conn.execute(
+                "SELECT chesscom_id FROM games WHERE chesscom_id != ''")}
+            rows = conn.execute(
+                "SELECT game_id, headers_json FROM games "
+                "WHERE COALESCE(chesscom_id,'')='' AND headers_json != ''").fetchall()
+        else:
+            rows = conn.execute(
+                "SELECT game_id, headers_json FROM games WHERE headers_json != ''").fetchall()
+        for row in rows:
+            try:
+                headers = json.loads(row["headers_json"] or "{}")
+            except Exception:
+                continue
+            cid = _chesscom_id_from_headers(headers)
+            if cid:
+                ids.add(cid)
+                if "chesscom_id" in cols:
+                    conn.execute("UPDATE games SET chesscom_id=? WHERE game_id=?",
+                                 (cid, row["game_id"]))
+        conn.commit()
     finally:
         conn.close()
-    for row in rows:
-        try:
-            headers = json.loads(row["headers_json"] or "{}")
-        except Exception:
-            continue
-        for key in ("Link", "Site"):
-            m = _re.search(r"chess\.com/game/(?:live|daily)/(\d+)",
-                           str(headers.get(key, "") or ""))
-            if m:
-                ids.add(m.group(1))
-                break
     return ids
 
 
@@ -1309,12 +1399,13 @@ def get_game_analysis_status(game_id: str) -> Dict[str, Any]:
         conn.close()
 
 
-def games_needing_analysis(source: Optional[str] = None) -> List[Dict[str, Any]]:
-    """분석이 필요한 게임 (#189).
+def games_needing_analysis(source: Optional[str] = None, limit: Optional[int] = None,
+                           include_pgn: bool = False) -> List[Dict[str, Any]]:
+    """분석이 필요한 게임, 최근 대국 먼저 (#189, #213).
 
-    canonical ``pgn_text``를 함께 돌려주므로 파일 이동/삭제와 무관하고,
-    ``file_id`` 없는 게임도 분석된다. 이미 분석된 게임(analyzed=1)이
-    stale 상태(none)로 반복 선택되지 않으며, done/running은 제외한다.
+    기본값은 PGN 본문을 싣지 않는다(has_pgn만 표시). 10만 판 큐를
+    통째로 메모리에 올리지 않고, 본문은 게임 차례에 get_game_pgn으로
+    하나씩 읽는다. 최근 대국부터 분석해야 첫날부터 코칭이 쓸 만하다.
     failed/cancelled는 재시도 대상으로 남는다.
     """
     where = (
@@ -1326,13 +1417,49 @@ def games_needing_analysis(source: Optional[str] = None) -> List[Dict[str, Any]]
     if source in ("bot", "human"):
         where += " AND source=?"
         params.append(source)
+    pgn_col = "pgn_text" if include_pgn else "'' AS pgn_text"
+    sql = (f"SELECT game_id, source, file_id, {pgn_col}, "
+           f"(COALESCE(pgn_text,'') != '') AS has_pgn, played_at, time_control "
+           f"FROM games {where} ORDER BY played_at DESC, game_id")
+    if limit:
+        sql += " LIMIT ?"
+        params.append(int(limit))
     conn = connect()
     try:
-        rows = conn.execute(
-            f"SELECT game_id, source, file_id, pgn_text FROM games {where} ORDER BY source",
-            params,
-        ).fetchall()
-        return [_row_to_dict(r) for r in rows]
+        return [_row_to_dict(r) for r in conn.execute(sql, params).fetchall()]
+    finally:
+        conn.close()
+
+
+def get_game_pgn(game_id: str) -> str:
+    conn = connect()
+    try:
+        row = conn.execute("SELECT pgn_text FROM games WHERE game_id=?",
+                           (game_id,)).fetchone()
+        return (row["pgn_text"] or "") if row else ""
+    finally:
+        conn.close()
+
+
+def mark_analysis_cancelled(game_ids) -> int:
+    """취소 시 남은 큐를 한 번에 cancelled로 (#213: 행별 조회 금지)."""
+    ids = [str(g) for g in game_ids]
+    if not ids:
+        return 0
+    conn = connect()
+    try:
+        total = 0
+        for i in range(0, len(ids), 500):
+            chunk = ids[i:i + 500]
+            marks = ",".join("?" * len(chunk))
+            cur = conn.execute(
+                f"UPDATE games SET analysis_status='cancelled', "
+                f"analysis_finished_at=? WHERE game_id IN ({marks}) "
+                f"AND COALESCE(analysis_status,'none') != 'done' AND analyzed=0",
+                [now_ts(), *chunk])
+            total += cur.rowcount
+        conn.commit()
+        return total
     finally:
         conn.close()
 

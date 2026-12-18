@@ -86,7 +86,9 @@ class AnalysisReliabilityTests(DbCase):
         db.set_game_analysis_status('g-failed', 'failed', error='x')
         ids = {g['game_id']: g for g in db.games_needing_analysis('human')}
         self.assertIn('g-nofile', ids)
-        self.assertEqual(ids['g-nofile']['pgn_text'], PGN)
+        # #213: 큐는 본문을 싣지 않고 has_pgn만 표시, 본문은 필요할 때 읽는다
+        self.assertTrue(ids['g-nofile']['has_pgn'])
+        self.assertEqual(db.get_game_pgn('g-nofile'), PGN)
         self.assertIn('g-failed', ids)
         self.assertNotIn('g-done', ids)
         self.assertNotIn('g-stale', ids)

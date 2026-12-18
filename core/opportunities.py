@@ -13,6 +13,7 @@ from __future__ import annotations
 from typing import Any, Dict, List, Optional
 
 import chess
+from functools import lru_cache
 
 PIECE_VALUE = {
     chess.PAWN: 1,
@@ -233,6 +234,9 @@ def _mate_in_one(board: chess.Board, side: chess.Color) -> bool:
     test = board if board.turn == side else board.copy(stack=False)
     test.turn = side
     for move in list(test.legal_moves):
+        # 메이트는 체크인 수만 가능하다 (#213: 전수 is_checkmate 회피).
+        if not test.gives_check(move):
+            continue
         test.push(move)
         mate = test.is_checkmate()
         test.pop()
@@ -264,7 +268,7 @@ def new_king_threats(fen_before: str, played_uci: str = "") -> Dict[str, Any]:
 
 def _new_king_threats_board(before: chess.Board, played_uci: str = "") -> Dict[str, Any]:
     side = before.turn
-    before_set = king_threats(before, side)
+    before_set = _king_threats_cached(before.fen(), side)
     after = before.copy(stack=False)
     if played_uci:
         try:
@@ -274,7 +278,7 @@ def _new_king_threats_board(before: chess.Board, played_uci: str = "") -> Dict[s
         if move is not None and after.is_legal(move):
             after.push(move)
 
-    after_set = king_threats(after, side)
+    after_set = _king_threats_cached(after.fen(), side)
     new = after_set - before_set
     return {
         "before": sorted(before_set),
@@ -291,9 +295,20 @@ def opportunity_labels(fen: str, played_uci: str = "") -> List[Dict[str, Any]]:
     return _opportunity_labels_board(chess.Board(fen), played_uci)
 
 
+@lru_cache(maxsize=8192)
+def _detect_cached(fen: str, played_uci: str):
+    # 오프닝 국면은 대국마다 반복된다 (#213).
+    return _detect_board(chess.Board(fen), played_uci)
+
+
+@lru_cache(maxsize=8192)
+def _king_threats_cached(fen: str, side: bool):
+    return king_threats(chess.Board(fen), side)
+
+
 def _opportunity_labels_board(board: chess.Board, played_uci: str = "") -> List[Dict[str, Any]]:
     # FEN 파싱을 탐지/위협 판정마다 반복하지 않는다 (#203).
-    result = _detect_board(board, played_uci)
+    result = dict(_detect_cached(board.fen(), played_uci))
     labels: List[Dict[str, Any]] = []
     if result["hanging"]:
         labels.append({
@@ -337,14 +352,21 @@ def _opportunity_labels_board(board: chess.Board, played_uci: str = "") -> List[
     return labels
 
 
-def backfill_decision_labels(game_id: Optional[str] = None) -> int:
+def backfill_decision_labels(game_id: Optional[str] = None, limit: Optional[int] = None) -> int:
     """Persist board opportunities once, including old/already analysed games."""
     from core import db
     conn = db.connect()
     try:
+        # #213: 시작 시에는 최근 것부터 제한해 처리한다. 나머지는 다음
+        # 시작/가져오기에서 이어서 채워지며 앱 시작을 막지 않는다.
         sql = "SELECT * FROM decisions WHERE opportunity_scanned=0"
-        rows = conn.execute(sql + (" AND game_id=?" if game_id is not None else ""),
-                            (game_id,) if game_id is not None else ()).fetchall()
+        params = []
+        if game_id is not None:
+            sql += " AND game_id=?"; params.append(game_id)
+        sql += " ORDER BY created_at DESC, id DESC"
+        if limit:
+            sql += " LIMIT ?"; params.append(int(limit))
+        rows = conn.execute(sql, params).fetchall()
         count = 0
         for row in rows:
             try:

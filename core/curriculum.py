@@ -506,6 +506,10 @@ def weakness_vs_opportunity(
                 g["prior_measured"] += 1
                 g["prior_big_losses"] += int(float(raw_loss) >= BIG_LOSS_THRESHOLD)
 
+    return _finalize_weakness(groups)
+
+
+def _finalize_weakness(groups: Dict[str, Dict[str, Any]]) -> Dict[str, Any]:
     patterns: List[Dict[str, Any]] = []
     for g in groups.values():
         n = g["opportunities"]
@@ -533,12 +537,18 @@ def weakness_vs_opportunity(
 
 
 def opportunity_weakness_stats(
-    weeks: int = 4, source: Optional[str] = None
+    weeks: int = 4, source: Optional[str] = None, now: Optional[int] = None
 ) -> Dict[str, Any]:
-    """decision_labels의 기회와 같은 의사결정의 손실을 묶어 집계한다."""
-    # A missed capture is an outcome, never the denominator for capture chances.
+    """decision_labels의 기회와 같은 의사결정의 손실을 묶어 집계한다.
+
+    #213: 관찰 행 전체를 파이썬으로 가져오지 않고 SQL로 패턴별 집계만
+    받는다. 수백만 행에서도 반환값은 패턴 수만큼이다.
+    """
+    now = now_ts() if now is None else now
+    span = weeks * 7 * 86400
     where = ["dl.label_type='opportunity'", "dl.label_key<>'missed_capture'"]
-    params: List[Any] = []
+    params: List[Any] = [BIG_LOSS_THRESHOLD, now - span, BIG_LOSS_THRESHOLD,
+                         now - 2 * span, now - span, BIG_LOSS_THRESHOLD]
     if source in ("bot", "human"):
         where.append("d.source=?")
         params.append(source)
@@ -546,20 +556,58 @@ def opportunity_weakness_stats(
     try:
         rows = conn.execute(
             f"""
-            SELECT dl.label_key AS pattern,
-                   COALESCE(d.engine_loss, m.loss) AS loss,
-                   COALESCE(d.created_at, dl.created_at, 0) AS created_at
+            SELECT dl.label_key AS pattern, COUNT(*) AS opportunities,
+                   SUM(CASE WHEN COALESCE(d.engine_loss, m.loss) IS NOT NULL
+                            THEN 1 ELSE 0 END) AS loss_n,
+                   COALESCE(SUM(COALESCE(d.engine_loss, m.loss)), 0) AS loss_sum,
+                   SUM(CASE WHEN COALESCE(d.engine_loss, m.loss) >= ?
+                            THEN 1 ELSE 0 END) AS big_losses,
+                   SUM(CASE WHEN COALESCE(d.created_at, dl.created_at, 0) >= ?
+                            THEN 1 ELSE 0 END) AS recent,
+                   SUM(CASE WHEN COALESCE(d.created_at, dl.created_at, 0) >= ?
+                             AND COALESCE(d.engine_loss, m.loss) IS NOT NULL
+                            THEN 1 ELSE 0 END) AS recent_measured,
+                   SUM(CASE WHEN COALESCE(d.created_at, dl.created_at, 0) >= ?
+                             AND COALESCE(d.engine_loss, m.loss) >= ?
+                            THEN 1 ELSE 0 END) AS recent_big_losses,
+                   SUM(CASE WHEN COALESCE(d.created_at, dl.created_at, 0) >= ?
+                             AND COALESCE(d.created_at, dl.created_at, 0) < ?
+                            THEN 1 ELSE 0 END) AS prior,
+                   SUM(CASE WHEN COALESCE(d.created_at, dl.created_at, 0) >= ?
+                             AND COALESCE(d.created_at, dl.created_at, 0) < ?
+                             AND COALESCE(d.engine_loss, m.loss) IS NOT NULL
+                            THEN 1 ELSE 0 END) AS prior_measured,
+                   SUM(CASE WHEN COALESCE(d.created_at, dl.created_at, 0) >= ?
+                             AND COALESCE(d.created_at, dl.created_at, 0) < ?
+                             AND COALESCE(d.engine_loss, m.loss) >= ?
+                            THEN 1 ELSE 0 END) AS prior_big_losses
             FROM decision_labels dl
             JOIN decisions d ON d.id = dl.decision_id
             LEFT JOIN mistakes m
                    ON m.source_game_id = d.game_id AND m.ply = d.ply AND m.excluded = 0
             WHERE {' AND '.join(where)}
+            GROUP BY dl.label_key
             """,
-            (*params,),
+            # placeholder order follows the SELECT list above
+            (BIG_LOSS_THRESHOLD,
+             now - span, now - span, now - span, BIG_LOSS_THRESHOLD,
+             now - 2 * span, now - span,
+             now - 2 * span, now - span,
+             now - 2 * span, now - span, BIG_LOSS_THRESHOLD,
+             *params[6:]),
         ).fetchall()
     finally:
         conn.close()
-    return weakness_vs_opportunity([dict(r) for r in rows], weeks=weeks)
+    groups = {}
+    for r in rows:
+        g = dict(r)
+        for k in ("opportunities", "loss_n", "big_losses", "recent",
+                  "recent_measured", "recent_big_losses", "prior",
+                  "prior_measured", "prior_big_losses"):
+            g[k] = int(g.get(k) or 0)
+        g["loss_sum"] = float(g.get("loss_sum") or 0)
+        groups[g["pattern"]] = g
+    return _finalize_weakness(groups)
 
 
 # 기회 라벨 키를 기존 실수 테마 키로 되돌려 '선택 훈련'에 쓴다.
