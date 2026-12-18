@@ -30,6 +30,7 @@ from core import drive
 from core import rclone as rclone_mod
 from core import update as update_mod
 from core import version
+from core.product import FREE_CORE_NOTICE
 from ui import theme
 from ui.widgets import collapsible_help
 from ui.worker import PipelineWorker
@@ -125,7 +126,7 @@ class SettingsTab(QWidget):
             "발급(동의화면 불필요)해 위 'API 키' 칸에 붙여넣기 → '드라이브 → 로컬로 받기'.\n"
             "비공개로 쓰려면: OAuth 클라이언트(데스크톱 앱) json 을 'credentials.json 선택' "
             "으로 고르고 '구글 인증' (브라우저 로그인).\n"
-            "받아둔 파일은 '로컬 PGN 폴더'에 저장되며, 이후에는 '대국 가져오기' 만 눌러도 됨."
+            "받아둔 파일은 로컬 PGN 폴더에 저장돼요. 이후에는 이 고급 탭의 '대국 가져오기'를 눌러주세요."
         )
 
         card_drive = theme.card()
@@ -143,10 +144,10 @@ class SettingsTab(QWidget):
         self.btn_browse_local.setProperty("variant", "ghost")
         self.btn_browse_local.clicked.connect(self._browse_local)
         self.lbl_local = collapsible_help(
-            "하위폴더 이름(Bot / Human)으로 봇전·사람전을 자동 구분. 구글·API·비용 없음.\n"
+            "하위 폴더 이름(Bot / Human)으로 봇전과 사람전을 구분해요. 외부 서비스 연결은 필요하지 않아요.\n"
             "드라이브에 있는 PGN을 쓰려면: (1) 드라이브에서 폴더를 zip 으로 받아 여기에 풀기, "
             "또는 (2) Google Drive for Desktop 을 설치해 나타나는 로컬 경로를 여기 지정. "
-            "둘 다 구글 인증(credentials.json)이 필요 없음."
+            "두 방법 모두 앱의 구글 인증(credentials.json)은 필요하지 않아요."
         )
         self.btn_local_sync = QPushButton("대국 가져오기")
         self.btn_local_sync.setProperty("variant", "primary")
@@ -245,12 +246,12 @@ class SettingsTab(QWidget):
         rclone_form.addRow("", self.btn_rclone)
         rclone_form.addRow("", mount_actions)
         self.lbl_rclone = collapsible_help(
-            "rclone 을 쓰면 앱에 구글 API 키/OAuth 가 전혀 필요 없다(rclone 이 인증을 들고 있음). "
-            "rclone.conf 를 기본 위치가 아닌 곳에 뒀으면 그 경로도 넣는다(예: "
+            "rclone을 사용하면 앱에 구글 API 키나 OAuth 설정을 넣지 않아도 돼요. 인증은 rclone에서 관리해요. "
+            "rclone.conf를 다른 위치에 두었다면 해당 경로를 입력해주세요(예: "
             "C:\\Users\\<나>\\.config\\chesspgn-auto\\rclone.conf).\n"
             "① 'rclone 으로 받기': .pgn 을 '로컬 PGN 폴더'로 복사한 뒤 '대국 가져오기'를 누르면 됨.\n"
             "② '드라이브 마운트': 드라이브를 로컬 드라이브 문자(예: X:)로 붙인다. 복사가 필요 없어 늘 최신이지만 "
-            "Windows 는 WinFsp 가 있어야 하고, 붙인 드라이브 문자를 '로컬 PGN 폴더'로 쓰면 된다."
+            "Windows에서는 WinFsp가 필요해요. 연결한 드라이브 문자를 로컬 PGN 폴더로 지정해주세요."
         )
 
         card_rclone = theme.card()
@@ -305,10 +306,8 @@ class SettingsTab(QWidget):
         sf_form.addRow(theme.label("실수 임계값(loss)", role="muted"), self.sp_threshold)
 
         self.lbl_sf = collapsible_help(
-            "Stockfish 는 '내 실수' 분석에만 쓰인다(없어도 기보 트레이닝은 됨).\n"
-            "zip 에 공식 Stockfish(sf_19)가 들어 있어서 보통은 아무 것도 안 해도 된다. "
-            "'자동 감지' 는 PATH·앱 옆 engines·흔한 설치 위치에서 stockfish*.exe 를 찾는다. "
-            "엔진이 없으면 프로젝트의 fetch-stockfish.ps1 을 한 번 실행하면 된다."
+            "Stockfish는 대국의 실수 분석에 사용해요. 엔진 없이도 기보 연습을 할 수 있어요.\n"
+            "'자동 감지'로 로컬 엔진을 찾거나, 설치한 엔진을 '찾아보기'로 선택해주세요."
         )
 
         card_sf = theme.card()
@@ -410,6 +409,9 @@ class SettingsTab(QWidget):
         basic = QWidget()
         basic_layout = QVBoxLayout(basic)
         basic_layout.setContentsMargins(0, 0, 8, 0)
+        self.lbl_free = theme.label(FREE_CORE_NOTICE, role="muted")
+        self.lbl_free.setWordWrap(True)
+        basic_layout.addWidget(self.lbl_free)
         basic_form = QFormLayout()
         basic_form.addRow(theme.label("chess.com 아이디 (선택)", role="muted"), self.in_username)
         self.btn_import_files = QPushButton("PGN 파일 가져오기")
@@ -624,7 +626,7 @@ class SettingsTab(QWidget):
         return True
 
     _CRED_STEPS = (
-        "credentials.json 이 없음. 드라이브를 쓰려면 처음 한 번만 만들면 됨:\n"
+        "credentials.json이 없어요. 구글드라이브 연결을 선택했다면 다음 순서로 준비해주세요:\n"
         "1) console.cloud.google.com 에서 프로젝트 생성\n"
         "2) APIs & Services > Library 에서 'Google Drive API' 사용 설정\n"
         "3) OAuth consent screen > External 로 만들고, Test users 에 본인 구글 계정 추가\n"
@@ -728,8 +730,7 @@ class SettingsTab(QWidget):
         if not path:
             if not quiet:
                 self._log(
-                    "Stockfish 를 못 찾음. stockfishchess.org 에서 받아 아무 폴더에 풀고 "
-                    "'찾아보기' 로 지정하면 된다."
+                    "Stockfish를 찾지 못했어요. 설치한 엔진을 '찾아보기'로 선택해주세요. 기보 연습은 엔진 없이 사용할 수 있어요."
                 )
             return
         self.in_stockfish.setText(path)
@@ -931,7 +932,7 @@ class SettingsTab(QWidget):
             return
         if "드라이브 접근 자격" in err:
             self._log(
-                "드라이브 접근 방법이 없음. 셋 중 하나:\n"
+                "드라이브 연결 방법을 선택해주세요:\n"
                 "1) rclone (구글 설정 불필요, 추천): rclone 원격 경로를 넣고 'rclone 으로 받기'.\n"
                 "2) API 키: 부모 폴더를 '링크가 있는 모든 사용자 · 뷰어'로 공유하고 "
                 "Cloud Console > Credentials > Create credentials > API key 로 키를 만들어 "
@@ -941,9 +942,7 @@ class SettingsTab(QWidget):
             return
         if "rclone 을 찾을 수 없습니다" in err:
             self._log(
-                "rclone.exe 를 못 찾음. rclone 은 설치 없이 exe 하나만 있으면 됨. "
-                "rclone.org 에서 받아 아무 폴더에 두고 위 'rclone.exe 경로'에 지정하거나, "
-                "PATH 에 넣으면 자동으로 잡힌다."
+                "rclone.exe를 찾지 못했어요. 설치한 실행 파일의 경로를 고급 설정에서 선택해주세요."
             )
             return
         self._log(f"실패: {err}")

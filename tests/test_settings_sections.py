@@ -49,6 +49,7 @@ class SettingsSectionTests(unittest.TestCase):
         self.assertEqual(tab.settings_tabs.currentIndex(), 0)
         self.assertTrue(tab.in_username.isVisible())
         self.assertTrue(tab.btn_import_files.isVisible())
+        self.assertTrue(tab.lbl_free.isVisible())
         for widget in (tab.in_local, tab.in_stockfish, tab.sp_depth, tab.sp_threshold,
                        tab.in_api_key, tab.in_parent, tab.in_rclone_remote, tab.log):
             self.assertFalse(widget.isVisible())
