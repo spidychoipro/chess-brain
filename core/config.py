@@ -52,6 +52,13 @@ DEFAULTS: Dict[str, Any] = {
         "threads": 0,            # 0 = CPU 코어 자동 (예전엔 1스레드라 느렸음)
         "hash_mb": 256,
     },
+    "analysis": {
+        # 대규모 백로그 정책 (#214): depth를 낮춰 통계를 섞지 않는다.
+        # 최근 대국은 전수, 오래된 대국은 시간·소스 층화 표본을 먼저 분석한다.
+        "recent_full_games": 500,
+        "old_sample_games": 500,
+        "max_minutes_per_run": 60,  # 0이면 제한 없음. 끊긴 나머지는 다음 실행에 재개
+    },
     "mistakes": {
         "loss_threshold": 0.80,  # pawn 단위 손실 임계값
         "skip_lost_positions": True,  # 이미 4점 이상 진 국면은 실수 카드로 만들지 않음
