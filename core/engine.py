@@ -275,6 +275,7 @@ def find_mistake(
     engine: Optional[Stockfish] = None,
     skip_lost: bool = True,
     on_evaluation: Optional[Callable[[float], None]] = None,
+    on_candidates: Optional[Callable[[list], None]] = None,
 ) -> Optional[MistakeResult]:
     """Return a MistakeResult when my move lost >= threshold pawns.
 
@@ -303,8 +304,14 @@ def find_mistake(
         sign = 1.0 if board.turn == chess.WHITE else -1.0
         score_before = before["pawns_white"] * sign
         mate_before = before["info"]["score"].pov(board.turn).mate()
-        if skip_lost and (score_before <= -4.0 or (mate_before is not None and mate_before < 0)):
-            return None
+        if on_candidates:
+            on_candidates([
+                {"san": c["best_san"], "pawns_white": c["pawns_white"],
+                 "mate": c["info"]["score"].pov(board.turn).mate()}
+                for c in candidates
+            ])
+        # 패배 국면이어도 손실은 측정해 남긴다 (#189). 실수 카드만 만들지 않는다.
+        lost_position = bool(skip_lost and (score_before <= -4.0 or (mate_before is not None and mate_before < 0)))
 
         my_san = board.san(move)
         best_san = before["best_san"]
@@ -319,11 +326,17 @@ def find_mistake(
         if best_san not in accepted:
             accepted.insert(0, best_san)
 
-        # 엔진 최선수를 그대로 둔 건 실수가 아니다.
+        # 엔진 최선수를 그대로 둔 건 실수가 아니다. 메이트 수용 포함해
+        # 측정된 손실은 항상 남긴다 (#189): 메이트를 유지하면 손실 0.
         if my_san in accepted:
-            if on_evaluation and mate_before is None:
+            if on_evaluation:
                 candidate = next(c for c in candidates if c["best_san"] == my_san)
-                if candidate["info"]["score"].pov(board.turn).mate() is None:
+                cand_mate = candidate["info"]["score"].pov(board.turn).mate()
+                if mate_before is not None and mate_before > 0 and cand_mate is not None and cand_mate > 0:
+                    on_evaluation(0.0)
+                elif mate_before is not None and mate_before < 0 and cand_mate is not None and cand_mate < 0:
+                    on_evaluation(0.0)
+                else:
                     on_evaluation(max(0.0, score_before - candidate["pawns_white"] * sign))
             return None
 
@@ -347,6 +360,8 @@ def find_mistake(
         if on_evaluation:
             on_evaluation(max(0.0, loss))
 
+        if lost_position:
+            return None
         if loss >= threshold:
             # 왜 나빴는지: 상대가 어떻게 응수했을지(처벌 수)를 같이 남긴다.
             # 국면이 끝났으면(메이트/무승부) 응수가 없으니 건너뛴다.

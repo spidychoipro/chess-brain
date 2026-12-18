@@ -184,6 +184,9 @@ CREATE TABLE IF NOT EXISTS engine_evaluations (
     engine_version TEXT DEFAULT '',
     depth INTEGER,
     cache_hit INTEGER DEFAULT 0,
+    multipv INTEGER DEFAULT 1,
+    options_hash TEXT DEFAULT '',
+    candidates_json TEXT DEFAULT '[]',
     created_at INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_engine_evaluations_game ON engine_evaluations(game_id, decision_id);
@@ -452,6 +455,29 @@ def _migrate(conn: sqlite3.Connection) -> None:
              row["game_id"]))
         if ts:
             conn.execute("UPDATE decisions SET created_at=? WHERE game_id=?", (ts, row["game_id"]))
+    # provenance (#189): 후보/MultiPV/옵션을 남기고 재분석 행이 쌓이지 않게 한다.
+    ecols = {r["name"] for r in conn.execute("PRAGMA table_info(engine_evaluations)")}
+    for name, definition in {
+        "multipv": "INTEGER DEFAULT 1", "options_hash": "TEXT DEFAULT ''",
+        "candidates_json": "TEXT DEFAULT '[]'",
+    }.items():
+        if name not in ecols:
+            conn.execute(f"ALTER TABLE engine_evaluations ADD COLUMN {name} {definition}")
+    conn.execute(
+        "DELETE FROM engine_evaluations WHERE game_id IS NOT NULL AND decision_id IS NOT NULL "
+        "AND id NOT IN (SELECT MAX(id) FROM engine_evaluations "
+        "WHERE game_id IS NOT NULL AND decision_id IS NOT NULL GROUP BY game_id, decision_id)")
+    conn.execute(
+        "CREATE UNIQUE INDEX IF NOT EXISTS uq_engine_evaluations_decision "
+        "ON engine_evaluations(game_id, decision_id) "
+        "WHERE game_id IS NOT NULL AND decision_id IS NOT NULL")
+    gcols4 = {r["name"] for r in conn.execute("PRAGMA table_info(games)")}
+    for name, definition in {
+        "last_analysis_multipv": "INTEGER",
+        "last_analysis_options_hash": "TEXT DEFAULT ''",
+    }.items():
+        if name not in gcols4:
+            conn.execute(f"ALTER TABLE games ADD COLUMN {name} {definition}")
     if ver < 2:
         conn.execute("INSERT OR IGNORE INTO schema_version(version, applied_at) VALUES (2, ?)", (now_ts(),))
     if ver < 1:
@@ -1104,14 +1130,18 @@ def set_game_analysis_provenance(
     cache_hits: int = 0,
     cache_misses: int = 0,
     engine_version: str = "",
+    multipv: Optional[int] = None,
+    options_hash: str = "",
 ) -> None:
     conn = connect()
     try:
         conn.execute(
             "UPDATE games SET last_analysis_engine=?, last_analysis_depth=?, "
             "last_analysis_cache_hits=?, last_analysis_cache_misses=?, "
-            "last_analysis_engine_version=? WHERE game_id=?",
-            (engine_name or "", depth, int(cache_hits), int(cache_misses), engine_version or "", game_id),
+            "last_analysis_engine_version=?, last_analysis_multipv=?, "
+            "last_analysis_options_hash=? WHERE game_id=?",
+            (engine_name or "", depth, int(cache_hits), int(cache_misses), engine_version or "",
+             multipv, options_hash or "", game_id),
         )
         conn.commit()
     finally:
@@ -1160,9 +1190,17 @@ def get_game_analysis_status(game_id: str) -> Dict[str, Any]:
 
 
 def games_needing_analysis(source: Optional[str] = None) -> List[Dict[str, Any]]:
+    """분석이 필요한 게임 (#189).
+
+    canonical ``pgn_text``를 함께 돌려주므로 파일 이동/삭제와 무관하고,
+    ``file_id`` 없는 게임도 분석된다. 이미 분석된 게임(analyzed=1)이
+    stale 상태(none)로 반복 선택되지 않으며, done/running은 제외한다.
+    failed/cancelled는 재시도 대상으로 남는다.
+    """
     where = (
-        "WHERE (analyzed=0 OR COALESCE(analysis_status,'none') IN ('none','failed','cancelled')) "
-        "AND file_id IS NOT NULL AND file_id != ''"
+        "WHERE COALESCE(analysis_status,'none') NOT IN ('done','running') "
+        "AND (analyzed=0 OR COALESCE(analysis_status,'none') IN ('failed','cancelled')) "
+        "AND NOT EXISTS (SELECT 1 FROM excluded_games e WHERE e.game_id=games.game_id)"
     )
     params: List[Any] = []
     if source in ("bot", "human"):
@@ -1171,7 +1209,7 @@ def games_needing_analysis(source: Optional[str] = None) -> List[Dict[str, Any]]
     conn = connect()
     try:
         rows = conn.execute(
-            f"SELECT game_id, source, file_id FROM games {where} ORDER BY source",
+            f"SELECT game_id, source, file_id, pgn_text FROM games {where} ORDER BY source",
             params,
         ).fetchall()
         return [_row_to_dict(r) for r in rows]
@@ -1494,6 +1532,11 @@ def add_problem(
 ) -> int:
     conn = connect()
     try:
+        # excluded 실수에서 파생된 문제는 훈련에 넣지 않는다 (#190).
+        if mistake_id is not None:
+            row = conn.execute("SELECT excluded FROM mistakes WHERE id=?", (mistake_id,)).fetchone()
+            if row and row["excluded"]:
+                return 0
         cur = conn.execute(
             """
             INSERT OR IGNORE INTO problems (
@@ -1586,42 +1629,45 @@ def problems_due(
     origin: Optional[str] = None,
     exploration_only: Optional[bool] = None,
 ) -> List[Dict[str, Any]]:
-    """`soft=True` keeps next-move recall flowing (due + origin only)."""
+    """`soft=True` keeps next-move recall flowing (due + origin only).
+
+    excluded 실수에서 파생된 문제는 훈련에서 제외한다 (#190).
+    """
     now = now_ts()
-    where = ["enabled=1"]
+    where = ["p.enabled=1", "(m.id IS NULL OR COALESCE(m.excluded,0)=0)"]
     params: List[Any] = []
     if exploration_only is not None:
-        where.append("exploration_id IS NOT NULL" if exploration_only else "exploration_id IS NULL")
+        where.append("p.exploration_id IS NOT NULL" if exploration_only else "p.exploration_id IS NULL")
     if origin in ("line", "mistake"):
-        where.append("origin=?")
+        where.append("p.origin=?")
         params.append(origin)
     if source in ("bot", "human"):
-        where.append("source=?")
+        where.append("p.source=?")
         params.append(source)
     if only_wrong:
-        where.append("wrong >= 1")
-    where.append("(due_at=0 OR due_at<=?)")
+        where.append("p.wrong >= 1")
+    where.append("(p.due_at=0 OR p.due_at<=?)")
     params.append(now)
     clause = "WHERE " + " AND ".join(where)
     if soft:
         order = """
-            CASE WHEN due_at>0 AND due_at<=? THEN 0 ELSE 1 END,
-            CASE WHEN origin='mistake' THEN 0 ELSE 1 END,
-            last_wrong DESC,
-            weight DESC
+            CASE WHEN p.due_at>0 AND p.due_at<=? THEN 0 ELSE 1 END,
+            CASE WHEN p.origin='mistake' THEN 0 ELSE 1 END,
+            p.last_wrong DESC,
+            p.weight DESC
         """
     else:
         order = """
-            CASE WHEN due_at>0 AND due_at<=? THEN 0 ELSE 1 END,
-            CASE WHEN origin='mistake' AND wrong>=1 THEN 0 ELSE 1 END,
-            lapses DESC,
-            weight DESC,
-            last_wrong DESC
+            CASE WHEN p.due_at>0 AND p.due_at<=? THEN 0 ELSE 1 END,
+            CASE WHEN p.origin='mistake' AND p.wrong>=1 THEN 0 ELSE 1 END,
+            p.lapses DESC,
+            p.weight DESC,
+            p.last_wrong DESC
         """
     conn = connect()
     try:
         rows = conn.execute(
-            f"SELECT * FROM problems {clause} ORDER BY {order} LIMIT ?",
+            f"SELECT p.* FROM problems p LEFT JOIN mistakes m ON m.id=p.mistake_id {clause} ORDER BY {order} LIMIT ?",
             (*params, now, limit),
         ).fetchall()
         return [_row_to_dict(r) for r in rows]
@@ -1631,17 +1677,18 @@ def problems_due(
 
 def problem_counts(source: Optional[str] = None) -> Dict[str, int]:
     now = now_ts()
-    where = ["enabled=1"]
+    where = ["p.enabled=1", "(m.id IS NULL OR COALESCE(m.excluded,0)=0)"]
     params: List[Any] = []
     if source in ("bot", "human"):
-        where.append("source=?")
+        where.append("p.source=?")
         params.append(source)
     clause = "WHERE " + " AND ".join(where)
+    join = "FROM problems p LEFT JOIN mistakes m ON m.id=p.mistake_id"
     conn = connect()
     try:
-        total = conn.execute(f"SELECT COUNT(*) c FROM problems {clause}", params).fetchone()["c"]
+        total = conn.execute(f"SELECT COUNT(*) c {join} {clause}", params).fetchone()["c"]
         due = conn.execute(
-            f"SELECT COUNT(*) c FROM problems {clause} AND due_at>0 AND due_at<=?",
+            f"SELECT COUNT(*) c {join} {clause} AND p.due_at>0 AND p.due_at<=?",
             (*params, now),
         ).fetchone()["c"]
         return {"total": total, "due": due}
@@ -1849,14 +1896,32 @@ def migrate_game_identity(old_id, new_id, signatures):
 
 def save_engine_evaluation(game_id=None, decision_id=None, *, fen, played_uci="", best_san="",
                            loss=None, eval_before=None, eval_after=None, engine_name="",
-                           engine_version="", depth=None, cache_hit=False) -> int:
+                           engine_version="", depth=None, cache_hit=False, multipv=1,
+                           options_hash="", candidates=None) -> int:
+    """측정 결과+provenance 저장 (#189). 같은 결정 재분석은 행을 쌓지 않고 갱신한다."""
+    candidates_json = candidates if isinstance(candidates, str) else json.dumps(candidates or [], ensure_ascii=False)
     conn = connect()
     try:
         cur = conn.execute(
-            "INSERT INTO engine_evaluations(game_id,decision_id,fen,played_uci,best_san,loss,eval_before,eval_after,engine_name,engine_version,depth,cache_hit,created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            """INSERT INTO engine_evaluations(game_id,decision_id,fen,played_uci,best_san,loss,eval_before,eval_after,engine_name,engine_version,depth,cache_hit,multipv,options_hash,candidates_json,created_at)
+               VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+               ON CONFLICT(game_id,decision_id) WHERE game_id IS NOT NULL AND decision_id IS NOT NULL
+               DO UPDATE SET fen=excluded.fen, played_uci=excluded.played_uci, best_san=excluded.best_san,
+                 loss=excluded.loss, eval_before=excluded.eval_before, eval_after=excluded.eval_after,
+                 engine_name=excluded.engine_name, engine_version=excluded.engine_version,
+                 depth=excluded.depth, cache_hit=excluded.cache_hit, multipv=excluded.multipv,
+                 options_hash=excluded.options_hash, candidates_json=excluded.candidates_json,
+                 created_at=excluded.created_at""",
             (game_id, decision_id, fen, played_uci, best_san, loss, eval_before, eval_after,
-             engine_name, engine_version, depth, 1 if cache_hit else 0, now_ts()))
-        conn.commit(); return int(cur.lastrowid)
+             engine_name, engine_version, depth, 1 if cache_hit else 0, int(multipv or 1),
+             options_hash or "", candidates_json, now_ts()))
+        conn.commit()
+        if cur.lastrowid:
+            return int(cur.lastrowid)
+        row = conn.execute(
+            "SELECT id FROM engine_evaluations WHERE game_id=? AND decision_id=?",
+            (game_id, decision_id)).fetchone()
+        return int(row["id"]) if row else 0
     finally:
         conn.close()
 

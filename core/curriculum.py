@@ -67,6 +67,7 @@ OPPORTUNITY_LABELS = {
     "back_rank": "백 랭크 위험",
     "mate_in_one": "한 수 메이트 기회",
     "in_check": "체크 대응",
+    "pin": "핀 기회",
 }
 
 
@@ -570,6 +571,7 @@ OPPORTUNITY_TO_THEME = {
     "back_rank": "back_rank",
     "mate_in_one": "missed_mate",
     "in_check": "tactic",
+    "pin": "pin",
 }
 
 

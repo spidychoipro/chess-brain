@@ -24,15 +24,55 @@ PIECE_VALUE = {
 }
 
 
+def _real_attacks(board: chess.Board, sq: chess.Square, side: chess.Color):
+    """핀된 기물의 유사합법 공격을 제외한 실제 위협 칸 (#190).
+
+    절대 핀된 슬라이딩 기물은 핀 라인 위 칸만 실제로 노릴 수 있고,
+    핀된 나이트 등은 라인 밖 칸을 잡을 수 없다.
+    """
+    attacks = board.attacks(sq)
+    if board.is_pinned(side, sq):
+        attacks = attacks & board.pin(side, sq)
+    return attacks
+
+
 def hanging_piece_opportunities(board: chess.Board, side: chess.Color) -> List[chess.Square]:
-    """상대의 방어 안 된 논폰 기물 중 ``side``가 지금 공격 중인 칸."""
+    """합법 캡처로 공짜로 잡을 수 있는 상대 논폰 기물 칸 (#190).
+
+    유사합법 공격이 아니라 합법 수 기준이다: 핀된 공격자의 캡처,
+    체크를 해소하지 못하는 캡처는 기회로 세지 않고, 방어자도 합법
+    재캡처가 있을 때만 방어로 인정한다(핀된 방어자는 방어 아님).
+    차례가 ``side``가 아니면 합법 수를 만들 수 없으므로 빈 목록.
+    """
+    if board.turn != side:
+        return []
     enemy = not side
     out: List[chess.Square] = []
     for piece_type in (chess.KNIGHT, chess.BISHOP, chess.ROOK, chess.QUEEN):
         for sq in board.pieces(piece_type, enemy):
-            if board.is_attacked_by(side, sq) and not board.is_attacked_by(enemy, sq):
-                out.append(sq)
+            for move in board.legal_moves:
+                if move.to_square != sq or not board.is_capture(move):
+                    continue
+                nxt = board.copy(stack=False)
+                nxt.push(move)
+                recapturable = any(
+                    m.to_square == sq and nxt.is_capture(m) for m in nxt.legal_moves
+                )
+                if not recapturable:
+                    out.append(sq)
+                    break
     return out
+
+
+def pin_opportunities(board: chess.Board, side: chess.Color) -> List[chess.Square]:
+    """킹에 절대 핀된 상대 논폰 기물 칸 — 핀을 활용할 기회 (#190)."""
+    enemy = not side
+    return sorted(
+        sq
+        for piece_type in (chess.KNIGHT, chess.BISHOP, chess.ROOK, chess.QUEEN)
+        for sq in board.pieces(piece_type, enemy)
+        if board.is_pinned(enemy, sq)
+    )
 
 
 def _is_fork_square(board: chess.Board, sq: chess.Square, side: chess.Color) -> bool:
@@ -40,7 +80,7 @@ def _is_fork_square(board: chess.Board, sq: chess.Square, side: chess.Color) -> 
     enemy = not side
     king = False
     valuable = 0
-    for target_sq in board.attacks(sq):
+    for target_sq in _real_attacks(board, sq, side):
         target = board.piece_at(target_sq)
         if not target or target.color != enemy:
             continue
@@ -121,10 +161,12 @@ def detect(fen: str, played_uci: str = "") -> Dict[str, Any]:
     hanging = hanging_piece_opportunities(board, side)
     forks = fork_opportunities(board, side)
     captures = capture_opportunities(board, side)
+    pins = pin_opportunities(board, side)
 
     took_hanging = False
     took_fork = False
     took_capture = False
+    took_pin = False
     if played_uci:
         try:
             move = chess.Move.from_uci(played_uci)
@@ -134,6 +176,7 @@ def detect(fen: str, played_uci: str = "") -> Dict[str, Any]:
             took_hanging = move.to_square in hanging
             took_fork = move.to_square in forks
             took_capture = any(c["uci"] == played_uci for c in captures)
+            took_pin = move.to_square in pins
 
     return {
         "hanging": bool(hanging),
@@ -146,6 +189,9 @@ def detect(fen: str, played_uci: str = "") -> Dict[str, Any]:
         "missed_capture": bool(captures) and not took_capture,
         "took_hanging": took_hanging,
         "took_fork": took_fork,
+        "pin": bool(pins),
+        "pin_squares": [chess.square_name(s) for s in pins],
+        "took_pin": took_pin,
     }
 
 
@@ -243,8 +289,22 @@ def opportunity_labels(fen: str, played_uci: str = "") -> List[Dict[str, Any]]:
         })
     if result["capture"]:
         labels.append({"label_type": "opportunity", "label_key": "capture", "confidence": 1.0, "source": "board"})
-    for key in sorted(king_threats(chess.Board(fen), chess.Board(fen).turn)):
-        labels.append({"label_type": "opportunity", "label_key": key, "confidence": 1.0, "source": "board"})
+    if result["pin"]:
+        labels.append({
+            "label_type": "opportunity",
+            "label_key": "pin",
+            "confidence": 1.0 if result["took_pin"] else 0.8,
+            "source": "board",
+        })
+    # 킹 위협(back_rank/in_check)은 착수 전후 차이로만 판정한다 (#190):
+    # 원래 있던 위협을 이번 수 탓으로 세지 않는다. mate_in_one은 착수 전
+    # 국면에 있던 '기회'이므로 착수 전 존재로 라벨링한다.
+    threats = new_king_threats(fen, played_uci)
+    for key in threats["new"]:
+        if key in ("back_rank", "in_check"):
+            labels.append({"label_type": "opportunity", "label_key": key, "confidence": 1.0, "source": "board"})
+    if "mate_in_one" in threats["before"] or "mate_in_one" in threats["new"]:
+        labels.append({"label_type": "opportunity", "label_key": "mate_in_one", "confidence": 1.0, "source": "board"})
     if result["missed_capture"]:
         labels.append({
             "label_type": "outcome",

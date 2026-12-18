@@ -158,20 +158,54 @@ def pattern_period_metrics(records=None,weeks=4,now=None,source=None):
     patterns.sort(key=lambda p:(-(p["all"]["error_rate"] or -1),-p["all"]["opportunities"]))
     return {"patterns":patterns,"weeks":weeks,"now":now}
 
+def _rate_text(bucket):
+    if bucket.get("error_rate") is None: return "미측정"
+    return f"{bucket['big_losses']}/{bucket['measured']}회 ({bucket['error_rate']:.0%})"
+
+def growth_card_line(card):
+    """성장 카드 한 줄: 기회·측정 수, 오류율 변화, 표본 상태를 함께 보인다 (#187)."""
+    recent,prior=card["recent"],card["prior"]
+    delta=card.get("delta")
+    delta_text="변화 미측정" if delta is None else f"오류율 변화 {delta*100:+.0f}%p"
+    strength="안정 표본" if card.get("strong_sample") else "패턴 후보(강한 결론 아님)" if card.get("enough_sample") else "표본 부족"
+    return (f"{card['label']}: {card['direction']} · 최근 기회 {recent['opportunities']}회/측정 {recent['measured']}회 "
+            f"{_rate_text(recent)} · 직전 기회 {prior['opportunities']}회/측정 {prior['measured']}회 {_rate_text(prior)} · "
+            f"{delta_text} · 표본 {strength} (최근 {recent.get('sample','')}/직전 {prior.get('sample','')})")
+
 def growth_trends(metrics=None,**kwargs):
     metrics=metrics or pattern_period_metrics(**kwargs); cards=[]
     for p in metrics.get("patterns",[]):
-        recent,prior=p["recent"],p["prior"]; enough=recent["measured"]>=10 and prior["measured"]>=10
+        recent,prior=p["recent"],p["prior"]
+        # 기간당 측정 10개부터는 '패턴 후보' 방향만, 30개부터 강한 결론 (#187).
+        enough=recent["measured"]>=10 and prior["measured"]>=10
+        strong=recent["measured"]>=30 and prior["measured"]>=30
         delta=None; direction="판단 보류"
         if enough and recent["error_rate"] is not None and prior["error_rate"] is not None:
             delta=recent["error_rate"]-prior["error_rate"]
             direction="줄어드는 중" if delta<-0.03 else "늘어나는 중" if delta>0.03 else "비슷함"
-        cards.append({"pattern":p["pattern"],"label":p["label"],"direction":direction,"delta":delta,
-          "recent":recent,"prior":prior,"sample":p["sample"],"enough_sample":enough,
-          "next_action":CHECKLISTS.get(curriculum.OPPORTUNITY_TO_THEME.get(p["pattern"],p["pattern"]),CHECKLISTS["tactic"]),
-          "message":f"{p['label']}: {direction}" if enough else f"{p['label']}: 표본 부족으로 개선 여부를 판단하지 않습니다."})
-    next_action=next((c["next_action"] for c in cards if c["direction"]=="늘어나는 중"),cards[0]["next_action"] if cards else "대국을 더 분석해 패턴 표본을 쌓기")
+        card={"pattern":p["pattern"],"label":p["label"],"direction":direction,"delta":delta,
+          "recent":recent,"prior":prior,"sample":p["sample"],"enough_sample":enough,"strong_sample":strong,
+          "next_action":CHECKLISTS.get(curriculum.OPPORTUNITY_TO_THEME.get(p["pattern"],p["pattern"]),CHECKLISTS["tactic"]) if enough else ""}
+        card["message"]=growth_card_line(card) if enough else growth_card_line(card)+" · 표본 부족으로 개선 여부를 판단하지 않습니다."
+        cards.append(card)
+    worsening=next((c for c in cards if c["enough_sample"] and c["direction"]=="늘어나는 중"),None)
+    sufficient=next((c for c in cards if c["enough_sample"]),None)
+    if worsening: next_action=worsening["next_action"]
+    elif sufficient: next_action=sufficient["next_action"]
+    else: next_action="표본이 기간당 측정 10회 이상 쌓일 때까지 다음 행동을 단정하지 않습니다. 대국을 더 분석해 패턴 표본을 쌓기"
     return {"cards":cards,"next_action":next_action,"rating_note":"레이팅은 보조 지표이며 성장 판정에는 기회 대비 손실을 사용합니다."}
+
+def time_pressure_line(metrics=None,**kwargs):
+    """시간 압박 구간 표시 줄. clock이 없으면 비활성임을 명시한다 (#187)."""
+    metrics=metrics or time_pressure_metrics(**kwargs); buckets=metrics["buckets"]
+    if not metrics.get("enabled"):
+        unknown=buckets["unknown"]
+        return (f"시간 압박: clock 데이터가 없어 구간 분리 비활성입니다 "
+                f"(clock 없음 기회 {unknown['opportunities']}회/측정 {unknown['measured']}회).")
+    def part(title,key):
+        b=buckets[key]; return f"{title} 기회 {b['opportunities']}회/측정 {b['measured']}회 {_rate_text(b)}"
+    return (f"시간 압박 ({metrics['threshold_seconds']:.0f}초 미만): {part('압박','pressure')} · "
+            f"{part('정상','normal')} · {part('clock 없음','unknown')}")
 
 def time_pressure_metrics(records=None,threshold=30.0,source=None):
     rows=list(records) if records is not None else _records_from_db(source)
