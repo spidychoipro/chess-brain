@@ -15,7 +15,7 @@ from typing import Any, Callable, Dict, List, Optional
 import chess
 
 from core import config as cfg_mod
-from core import curriculum, db, drive, engine as engine_mod, parser
+from core import curriculum, db, drive, engine as engine_mod, jobs, parser
 
 Progress = Optional[Callable[[str], None]]
 
@@ -503,7 +503,7 @@ def pull_rclone_to_local(cfg: Dict[str, Any], on_progress: Progress = None, is_c
     return sync_local_folder(cfg, on_progress, is_cancelled=is_cancelled)
 
 
-def auto_catch_up(
+def _auto_catch_up_impl(
     cfg: Dict[str, Any], on_progress: Progress = None, fetch_all: bool = False,
     is_cancelled=None,
 ) -> Dict[str, Any]:
@@ -717,7 +717,7 @@ def _find_mistake_cached_provenance(sf, sf_path, fen, played_uci, *, threshold, 
     return res, False, prov
 
 
-def analyze_mistakes(
+def _analyze_mistakes_impl(
     cfg: Dict[str, Any],
     source: Optional[str] = "human",
     on_progress: Progress = None,
@@ -1005,3 +1005,12 @@ def analyze_mistakes(
         "pending_before": len(pending),
         "reason": "",
     }
+
+
+def auto_catch_up(*args, **kwargs):
+    with jobs.global_job("가져오기"):
+        return _auto_catch_up_impl(*args, **kwargs)
+
+def analyze_mistakes(*args, **kwargs):
+    with jobs.global_job("분석"):
+        return _analyze_mistakes_impl(*args, **kwargs)

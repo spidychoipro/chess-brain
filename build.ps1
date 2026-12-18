@@ -82,15 +82,18 @@ try {
     # zip 에 같이 들어가서 새 사용자도 설정 없이 실수 분석을 바로 쓸 수 있다.
     $engineSrc = "engines\stockfish"
     if (Test-Path $engineSrc) {
+        $marker = Get-ChildItem $engineSrc -Filter ".verified-sf_19-*" -ErrorAction SilentlyContinue | Select-Object -First 1
+        if (-not $marker -or -not (Test-Path (Join-Path $engineSrc "Copying.txt"))) { throw "Stockfish 검증 기록/라이선스 없음 — fetch-stockfish.ps1 을 먼저 실행하세요." }
         $engineDst = Join-Path $out "engines\stockfish"
         New-Item -ItemType Directory -Force -Path $engineDst | Out-Null
         Copy-Item (Join-Path $engineSrc "*") $engineDst -Recurse -Force
         Write-Host "== 포터블 Stockfish 동봉 =="
     } else {
-        Write-Host "== engines\stockfish 없음 — 내려받으려면 fetch-stockfish.ps1 실행 =="
+        throw "engines\stockfish 없음 — fetch-stockfish.ps1 실행 후 빌드하세요."
     }
 
     # -- 빌드 후: 백업한 설정/DB 복원 (셀프테스트보다 먼저) -------------------
+    Copy-Item "THIRD_PARTY_NOTICES.md" (Join-Path $out "THIRD_PARTY_NOTICES.md") -Force
     & $restore
     foreach ($sub in $saved) {
         if (-not (Test-Path (Join-Path $out $sub))) {
@@ -134,7 +137,8 @@ finally {
     # 빌드 실패든 셀프테스트 실패든 상관없이 마지막에 한 번 더 되돌린다.
     # 백업 폴더는 지우지 않는다. 사고 나면 여기서 꺼내 쓰면 된다.
     if (-not $verified) {
-        & $restore
+        Copy-Item "THIRD_PARTY_NOTICES.md" (Join-Path $out "THIRD_PARTY_NOTICES.md") -Force
+    & $restore
         if ($saved.Count -gt 0) {
             Write-Host "== 실패 — 백업에서 복구함: $keep =="
         }

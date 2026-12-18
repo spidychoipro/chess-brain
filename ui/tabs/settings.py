@@ -16,6 +16,7 @@ from PySide6.QtWidgets import (
     QFrame,
     QHBoxLayout,
     QLineEdit,
+    QMessageBox,
     QPlainTextEdit,
     QPushButton,
     QScrollArea,
@@ -376,6 +377,9 @@ class SettingsTab(QWidget):
         self.btn_backup_folder.setProperty("variant", "ghost")
         self.btn_backup_folder.clicked.connect(self._open_backup)
         cback.addWidget(self.btn_backup_folder)
+        self.btn_restore_backup=QPushButton("백업 복구…")
+        self.btn_restore_backup.clicked.connect(self._restore_backup)
+        cback.addWidget(self.btn_restore_backup)
 
         self.btn_save = QPushButton("설정 저장")
         self.btn_save.setProperty("variant", "primary")
@@ -475,7 +479,7 @@ class SettingsTab(QWidget):
     def _load_into_widgets(self) -> None:
         c = self.cfg
         self.in_username.setText(cfg_mod.get(c, "chesscom.username", "") or "")
-        self.chk_auto_fetch.setChecked(bool(cfg_mod.get(c, "chesscom.auto_fetch", True)))
+        self.chk_auto_fetch.setChecked(bool(cfg_mod.get(c, "chesscom.auto_fetch", False)))
         self.in_fetch_script.setText(cfg_mod.get(c, "chesscom.sync_script", "") or "")
         self.in_parent.setText(cfg_mod.get(c, "google_drive.parent_folder_id", "") or "")
         self.in_api_key.setText(cfg_mod.get(c, "google_drive.api_key", "") or "")
@@ -823,6 +827,15 @@ class SettingsTab(QWidget):
         folder.mkdir(parents=True, exist_ok=True)
         QDesktopServices.openUrl(QUrl.fromLocalFile(str(folder)))
 
+    def _restore_backup(self):
+        from core import backup as backup_mod
+        folder=backup_mod.backup_dir(); folder.mkdir(parents=True,exist_ok=True)
+        path,_=QFileDialog.getOpenFileName(self,"백업 파일 선택",str(folder),"백업 (*.db *.json)")
+        if not path: return
+        if QMessageBox.question(self,"백업 복구","현재 파일을 복구 전 스냅샷으로 남긴 뒤 선택한 백업으로 교체합니다. 계속할까요?")!=QMessageBox.Yes: return
+        try:
+            dest=backup_mod.restore_backup(Path(path)); self.cfg=cfg_mod.load_config(); self._log(f"백업 복구 완료: {dest}")
+        except Exception as exc: QMessageBox.warning(self,"복구 실패",str(exc))
     def _fetch_now(self) -> None:
         """chess.com 에서 새 대국을 받고 바로 로컬 PGN 까지 읽는다."""
         from core import pipeline as pipeline_mod

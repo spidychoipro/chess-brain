@@ -21,7 +21,7 @@ DEFAULTS: Dict[str, Any] = {
         "username": "",          # 내 chess.com 아이디 (빈 값이면 아래 색 기준)
         "fallback_color": "white",
         # PGN 수집 도구(chess_pgn_sync.py). 비우면 ~/chesscom_pgn_auto 를 확인한다.
-        "auto_fetch": True,       # 앱을 켤 때 chess.com 에서 새 대국 먼저 받기
+        "auto_fetch": False,       # 앱을 켤 때 chess.com 에서 새 대국 먼저 받기
         "sync_script": "",
         "python": "",            # 비우면 도구 옆 python.cmd 에 적힌 파이썬 사용
         "fetch_timeout": 900,    # 초. 최근 7일 확인용
@@ -101,9 +101,12 @@ def load_config() -> Dict[str, Any]:
     except Exception:
         # 손상 원본을 보존한다. 다음 저장이 복구 기회를 없애면 안 된다 (#177).
         try:
-            backup = p.with_name(f"config.corrupt-{time.strftime('%Y%m%d%H%M%S')}.json")
-            if not backup.exists():
-                shutil.copy2(p, backup)
+            stamp = time.strftime('%Y%m%d%H%M%S') + f"-{time.time_ns() % 1000000:06d}"
+            backup = p.with_name(f"config.corrupt-{stamp}.json")
+            n=1
+            while backup.exists():
+                backup = p.with_name(f"config.corrupt-{stamp}-{n}.json"); n+=1
+            shutil.copy2(p, backup)
             LAST_LOAD_WARNING = f"손상된 설정을 {backup.name}에 백업하고 기본값으로 시작합니다."
         except Exception:
             LAST_LOAD_WARNING = "손상된 설정을 읽지 못해 기본값으로 시작합니다."
@@ -129,6 +132,8 @@ def save_config(cfg: Dict[str, Any]) -> None:
             f.flush()
             os.fsync(f.fileno())
         os.replace(tmp, p)
+        try: os.chmod(p, 0o600)
+        except OSError: pass
     except Exception:
         try:
             os.unlink(tmp)

@@ -62,9 +62,9 @@ def reset_for_tests() -> None:
     _rotated = False
 
 
-SECRET_KEYS = {"api_key", "token", "access_token", "refresh_token", "password", "secret"}
+SECRET_KEYS = {"api_key", "token", "access_token", "refresh_token", "password", "secret", "credential", "auth", "private_key", "client_secret"}
 def redact_secrets(value):
-    if isinstance(value, dict): return {k: ("" if k.lower() in SECRET_KEYS else redact_secrets(v)) for k,v in value.items()}
+    if isinstance(value, dict): return {k: ("" if any(s in k.lower() for s in SECRET_KEYS) else redact_secrets(v)) for k,v in value.items()}
     if isinstance(value, list): return [redact_secrets(v) for v in value]
     return value
 def write_redacted_config(src: Path, dest: Path) -> None:
@@ -82,5 +82,23 @@ def restore_backup(backup_file: Path) -> Path:
     elif backup_file.suffix==".json":
         json.loads(backup_file.read_text(encoding="utf-8")); dest=utils.config_dir()/"config.json"
     else: raise ValueError("지원하지 않는 백업 파일")
-    dest.parent.mkdir(parents=True,exist_ok=True); tmp=dest.with_suffix(dest.suffix+".restore-tmp")
-    shutil.copy2(backup_file,tmp); tmp.replace(dest); return dest
+    dest.parent.mkdir(parents=True,exist_ok=True)
+    if dest.is_file():
+        snap=backup_dir(); snap.mkdir(parents=True,exist_ok=True)
+        shutil.copy2(dest, snap/f"pre-restore-{datetime.now():%Y%m%d-%H%M%S-%f}{dest.suffix}")
+    tmp=dest.with_suffix(dest.suffix+".restore-tmp")
+    if dest.suffix==".json" and dest.is_file():
+        # 가려진 백업 복구가 현재 비밀값을 조용히 지우지 않게 병합한다.
+        try:
+            cur=json.loads(dest.read_text(encoding="utf-8")); new=json.loads(backup_file.read_text(encoding="utf-8"))
+            def merge(c,n):
+                if isinstance(c,dict) and isinstance(n,dict):
+                    return {k: merge(c.get(k),v) if v not in ("",None) else c.get(k,v) for k,v in n.items()} | {k:v for k,v in c.items() if k not in n}
+                return n
+            tmp.write_text(json.dumps(merge(cur,new),ensure_ascii=False,indent=2),encoding="utf-8")
+        except Exception: shutil.copy2(backup_file,tmp)
+    else: shutil.copy2(backup_file,tmp)
+    tmp.replace(dest); return dest
+def list_backups():
+    folder=backup_dir()
+    return sorted([*folder.glob("app-*.db"),*folder.glob("config-*.json")],reverse=True) if folder.is_dir() else []
