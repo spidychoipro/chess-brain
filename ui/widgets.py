@@ -405,23 +405,23 @@ class ReviewPanel(QWidget):
             return "탐색에서 직접 지정한 해법입니다. 엔진 최선수로 검증된 수는 아닙니다."
         if self.item_type != "mistake":
             return "실제 기보의 지정 수를 재현하는 연습입니다." if item.get("origin") == "line" else "실수 분석에서 찾은 추천 수입니다."
-        text = f"내 수 {item.get('my_san') or '?'} · {loss_label(item)}"
+        text = f"내 수 {item.get('my_san') or '?'}"
+        if item.get("loss") is not None:
+            text += f"\n[엔진] 저장된 평가 손실: {loss_label(item)}"
         from core import curriculum
 
         theme_key = item.get("theme") or ""
         if theme_key:
-            text += f"\n테마: {curriculum.THEMES.get(theme_key, theme_key)}"
-        explanation = (item.get("explanation") or "").strip()
-        if explanation:
-            text += f"\n{explanation}"
+            text += f"\n[해석] 테마: {curriculum.THEMES.get(theme_key, theme_key)}"
+        # Regenerate old unlabelled templates without modifying learner history.
+        text += "\n" + curriculum.explain(item, theme_key or None)
         reply = item.get("reply_san")
         if reply and reply != "-":
-            text += f"\n상대는 {reply}로 응수할 수 있었습니다. 아래에서 보드로 확인하세요."
+            text += f"\n[엔진] 저장된 상대 응수: {reply}. 아래에서 변형을 확인하세요."
         else:
-            text += "\n저장된 상대 응수가 없습니다. 분석을 다시 하면 보완됩니다."
-        text += f"\n추천 수: {item.get('best_san') or '?'}"
+            text += "\n[엔진] 저장된 상대 응수가 없습니다."
         if len(self._accepted(item)) > 1:
-            text += "\n함께 인정되는 수: " + ", ".join(self._accepted(item))
+            text += "\n[엔진] 함께 인정되는 저장된 수: " + ", ".join(self._accepted(item))
         return text
 
     def _open_explore(self):
