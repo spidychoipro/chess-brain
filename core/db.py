@@ -56,6 +56,12 @@ CREATE TABLE IF NOT EXISTS games (
     content_hash TEXT DEFAULT ''
 );
 
+CREATE TABLE IF NOT EXISTS excluded_games (
+    game_id TEXT PRIMARY KEY,
+    reason TEXT DEFAULT '',
+    created_at INTEGER NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS import_files (
     file_id TEXT PRIMARY KEY,
     signature TEXT NOT NULL,
@@ -303,6 +309,10 @@ def _migrate(conn: sqlite3.Connection) -> None:
         if name not in cols:
             conn.execute(f"ALTER TABLE mistakes ADD COLUMN {name} {definition}")
     conn.execute("CREATE INDEX IF NOT EXISTS idx_mistakes_theme ON mistakes(theme)")
+    conn.execute(
+        "CREATE TABLE IF NOT EXISTS excluded_games "
+        "(game_id TEXT PRIMARY KEY, reason TEXT DEFAULT '', created_at INTEGER NOT NULL)"
+    )
 
     # decisions table (for existing DBs)
     conn.execute(
@@ -854,28 +864,191 @@ def game_is_canonical(game_id: str) -> bool:
         conn.close()
 
 
-def delete_game_cascade(game_id: str) -> None:
-    """변종으로 판명된 기존 게임을 파생 데이터까지 지운다 (#170)."""
+def mark_excluded_game(game_id: str, reason: str = "") -> None:
+    """변종으로 확정된 Chess.com 게임을 다시 들이지 않게 기록한다 (#188)."""
+    if not game_id:
+        return
     conn = connect()
     try:
-        for table in ("decisions", "problems", "mistakes"):
-            try:
-                col = "game_id" if table == "decisions" else "source_game_id"
-                conn.execute(f"DELETE FROM {table} WHERE {col}=?", (game_id,))
-            except Exception:
-                pass
-        # decision_labels 등 선택 테이블
+        conn.execute(
+            "CREATE TABLE IF NOT EXISTS excluded_games "
+            "(game_id TEXT PRIMARY KEY, reason TEXT DEFAULT '', created_at INTEGER NOT NULL)"
+        )
+        conn.execute(
+            "INSERT INTO excluded_games(game_id, reason, created_at) VALUES(?,?,?) "
+            "ON CONFLICT(game_id) DO UPDATE SET reason=excluded.reason",
+            (game_id, reason or "", now_ts()),
+        )
+        conn.commit()
+    finally:
+        conn.close()
+
+
+def is_excluded_game(game_id: str) -> bool:
+    if not game_id:
+        return False
+    conn = connect()
+    try:
+        exists = conn.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='excluded_games'"
+        ).fetchone()
+        if not exists:
+            return False
+        return conn.execute(
+            "SELECT 1 FROM excluded_games WHERE game_id=?", (game_id,)
+        ).fetchone() is not None
+    finally:
+        conn.close()
+
+
+def list_games_for_variant_audit() -> List[Dict[str, Any]]:
+    """변종 흔적이 있는 기존 게임만 골라 일괄 정리 대상으로 돌려준다.
+
+    모든 Chess.com 게임에 있는 Event 헤더 자체로는 고르지 않는다. 알려진
+    변종 이름이나 Variant/Rules/GameType/FEN/SetUp 흔적이 있을 때만 본다.
+    """
+    tokens = (
+        "variant", "rules", "gametype", "fen", "setup", "chess960", "atomic",
+        "bughouse", "crazyhouse", "king of the hill", "kingofthehill",
+        "three-check", "three check", "threecheck", "horde", "duck",
+        "trap door", "trapdoor", "no castling", "racing kings", "spell chess",
+        "fischer random", "antichess", "giveaway", "fog of war",
+    )
+    clauses = []
+    params: List[str] = []
+    for token in tokens:
+        clauses.append("lower(COALESCE(headers_json,'')) LIKE ?")
+        params.append(f"%{token}%")
+        clauses.append("lower(COALESCE(pgn_text,'')) LIKE ?")
+        params.append(f"%{token}%")
+    conn = connect()
+    try:
+        rows = conn.execute(
+            "SELECT game_id, headers_json, pgn_text FROM games WHERE "
+            + " OR ".join(clauses),
+            params,
+        ).fetchall()
+        return [_row_to_dict(r) for r in rows]
+    finally:
+        conn.close()
+
+
+def _delete_ids(conn: sqlite3.Connection, sql: str, ids: List[int]) -> None:
+    for i in range(0, len(ids), 500):
+        chunk = ids[i:i + 500]
+        marks = ",".join("?" for _ in chunk)
+        conn.execute(sql.format(marks=marks), chunk)
+
+
+def delete_game_cascade(game_id: str) -> bool:
+    """변종 게임을 결정/문제/실수와 그 파생 기록까지 지운다 (#188).
+
+    decision_labels, review_events, training_attempts, engine_evaluations,
+    explorations처럼 간접 ID로만 연결된 행도 고아로 남기지 않는다.
+    게임 행이 실제로 있었으면 True.
+    """
+    conn = connect()
+    try:
         tables = {r["name"] for r in conn.execute(
             "SELECT name FROM sqlite_master WHERE type='table'").fetchall()}
-        for table in tables:
+
+        def ids(table: str, column: str) -> List[int]:
+            if table not in tables:
+                return []
             cols = {r["name"] for r in conn.execute(f"PRAGMA table_info({table})")}
-            if "game_id" in cols and table not in ("games", "decisions"):
-                try:
-                    conn.execute(f"DELETE FROM {table} WHERE game_id=?", (game_id,))
-                except Exception:
-                    pass
-        conn.execute("DELETE FROM games WHERE game_id=?", (game_id,))
+            if column not in cols or "id" not in cols:
+                return []
+            return [int(r["id"]) for r in conn.execute(
+                f"SELECT id FROM {table} WHERE {column}=?", (game_id,)).fetchall()]
+
+        decision_ids = ids("decisions", "game_id")
+        problem_ids = ids("problems", "source_game_id")
+        mistake_ids = ids("mistakes", "source_game_id")
+        # 실수에서 파생된 문제는 source_game_id가 비어 있어도 함께 지운다.
+        if mistake_ids and "problems" in tables:
+            cols = {r["name"] for r in conn.execute("PRAGMA table_info(problems)")}
+            if "mistake_id" in cols:
+                for i in range(0, len(mistake_ids), 500):
+                    chunk = mistake_ids[i:i + 500]
+                    marks = ",".join("?" for _ in chunk)
+                    problem_ids += [int(r["id"]) for r in conn.execute(
+                        f"SELECT id FROM problems WHERE mistake_id IN ({marks})", chunk
+                    ).fetchall()]
+        problem_ids = sorted(set(problem_ids))
+        mistake_ids = sorted(set(mistake_ids))
+
+        if decision_ids and "decision_labels" in tables:
+            _delete_ids(conn, "DELETE FROM decision_labels WHERE decision_id IN ({marks})", decision_ids)
+        if "engine_evaluations" in tables:
+            conn.execute("DELETE FROM engine_evaluations WHERE game_id=?", (game_id,))
+            if decision_ids:
+                _delete_ids(conn, "DELETE FROM engine_evaluations WHERE decision_id IN ({marks})", decision_ids)
+        exploration_ids: List[int] = []
+        if "explorations" in tables:
+            exploration_ids = ids("explorations", "game_id")
+            if decision_ids:
+                for i in range(0, len(decision_ids), 500):
+                    chunk = decision_ids[i:i + 500]
+                    marks = ",".join("?" for _ in chunk)
+                    exploration_ids += [int(r["id"]) for r in conn.execute(
+                        f"SELECT id FROM explorations WHERE decision_id IN ({marks})", chunk
+                    ).fetchall()]
+            exploration_ids = sorted(set(exploration_ids))
+            if exploration_ids and "problems" in tables:
+                cols = {r["name"] for r in conn.execute("PRAGMA table_info(problems)")}
+                if "exploration_id" in cols:
+                    # 다른 게임에서 만든 탐색 문제는 남기되 끊긴 참조만 지운다.
+                    _delete_ids(
+                        conn,
+                        "UPDATE problems SET exploration_id=NULL WHERE exploration_id IN ({marks})",
+                        exploration_ids,
+                    )
+            conn.execute("DELETE FROM explorations WHERE game_id=?", (game_id,))
+            if decision_ids:
+                _delete_ids(conn, "DELETE FROM explorations WHERE decision_id IN ({marks})", decision_ids)
+        if "review_events" in tables:
+            if problem_ids:
+                _delete_ids(
+                    conn,
+                    "DELETE FROM review_events WHERE item_type='problem' AND item_id IN ({marks})",
+                    problem_ids,
+                )
+            if mistake_ids:
+                _delete_ids(
+                    conn,
+                    "DELETE FROM review_events WHERE item_type='mistake' AND item_id IN ({marks})",
+                    mistake_ids,
+                )
+        if "training_attempts" in tables:
+            if problem_ids:
+                _delete_ids(conn, "DELETE FROM training_attempts WHERE problem_id IN ({marks})", problem_ids)
+                _delete_ids(
+                    conn,
+                    "DELETE FROM training_attempts WHERE item_type='problem' AND item_id IN ({marks})",
+                    problem_ids,
+                )
+            if mistake_ids:
+                _delete_ids(conn, "DELETE FROM training_attempts WHERE mistake_id IN ({marks})", mistake_ids)
+                _delete_ids(
+                    conn,
+                    "DELETE FROM training_attempts WHERE item_type='mistake' AND item_id IN ({marks})",
+                    mistake_ids,
+                )
+        if problem_ids:
+            _delete_ids(conn, "DELETE FROM problems WHERE id IN ({marks})", problem_ids)
+        if mistake_ids:
+            _delete_ids(conn, "DELETE FROM mistakes WHERE id IN ({marks})", mistake_ids)
+        # game_id 컬럼을 가진 나머지 테이블도 빠짐없이 정리한다.
+        for table in tables:
+            if table in {"games", "decisions", "engine_evaluations", "explorations", "excluded_games"}:
+                continue
+            cols = {r["name"] for r in conn.execute(f"PRAGMA table_info({table})")}
+            if "game_id" in cols:
+                conn.execute(f"DELETE FROM {table} WHERE game_id=?", (game_id,))
+        conn.execute("DELETE FROM decisions WHERE game_id=?", (game_id,))
+        cur = conn.execute("DELETE FROM games WHERE game_id=?", (game_id,))
         conn.commit()
+        return cur.rowcount > 0
     finally:
         conn.close()
 
