@@ -99,3 +99,34 @@ def is_due(row: dict, now: int | None = None) -> bool:
     now = now if now is not None else now_ts()
     due = row.get("due_at") or 0
     return 0 < due <= now
+
+
+ATTEMPT_GRADES = ("first_try", "retry", "hint", "revealed", "failed")
+
+
+def attempt_grade(*, correct: bool, attempts: int = 1, hint_used: bool = False, revealed: bool = False) -> str:
+    """첫 시도/재시도/힌트/공개/실패를 구분한다 (#121)."""
+    if revealed:
+        return "revealed"
+    if not correct:
+        return "failed"
+    if hint_used:
+        return "hint"
+    return "first_try" if int(attempts or 1) <= 1 else "retry"
+
+
+def review_state_for_attempt(state: SRState, *, correct: bool, attempts: int = 1,
+                             hint_used: bool = False, revealed: bool = False,
+                             wrong_due_seconds: int = 600) -> SRState:
+    """등급별 SR 강도: first_try > retry > hint > revealed/failed."""
+    grade = attempt_grade(correct=correct, attempts=attempts, hint_used=hint_used, revealed=revealed)
+    if grade in ("revealed", "failed"):
+        return review_state(state, GRADE_AGAIN, wrong_due_seconds)
+    result = review_state(state, GRADE_GOOD, wrong_due_seconds)
+    if grade == "first_try":
+        return result
+    # retry/hint는 맞혔어도 간격을 짧게, ease 상승을 줄인다.
+    factor = 0.5 if grade == "retry" else 0.35
+    interval = max(1.0, result.interval * factor)
+    return replace(result, interval=interval, due_at=result.reviewed_at + int(interval * 86400),
+                   ease=_clamp(result.ease - (0.05 if grade == "retry" else 0.10), MIN_EASE, MAX_EASE))

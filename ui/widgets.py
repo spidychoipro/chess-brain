@@ -249,6 +249,7 @@ class ReviewPanel(QWidget):
         self.practice = practice
         self.done = self.correct_first_try = self.revealed = 0
         self.attempted = set()
+        self._attempt_counts = {}
         self._exposed = set()
         self._last_uci = None
         self._feedback = False
@@ -399,6 +400,7 @@ class ReviewPanel(QWidget):
         item = self.queue[0]
         first_try = item["id"] not in self.attempted
         self.attempted.add(item["id"])
+        self._attempt_counts[item["id"]] = self._attempt_counts.get(item["id"], 0) + 1
         if san not in self._accepted(item):
             if self._last_uci:
                 self.board.show_wrong(self._last_uci)
@@ -408,7 +410,7 @@ class ReviewPanel(QWidget):
             return
         exposed = item["id"] in self._exposed
         if not exposed and not self._is_practice(item):
-            self._apply(item, sr_mod.GRADE_GOOD, first_try)
+            self._apply_attempt(item, correct=True, attempts=self._attempt_counts.get(item["id"], 1), candidate_san=san)
         if first_try and not exposed:
             self.correct_first_try += 1
         if self._last_uci:
@@ -430,7 +432,7 @@ class ReviewPanel(QWidget):
         if key not in self._exposed:
             self.revealed += 1
             if not self._is_practice(item):
-                self._apply(item, sr_mod.GRADE_AGAIN, False)
+                self._apply_attempt(item, correct=False, attempts=max(1, self._attempt_counts.get(key, 1)), revealed=True)
         self._exposed.add(key)
         self.attempted.add(key)
         uci = _uci_of(item["fen"], self._target(item))
@@ -546,6 +548,21 @@ class ReviewPanel(QWidget):
         self.done += 1
         self.queue.pop(0)
         self._show_current()
+
+    def _apply_attempt(self, item, *, correct, attempts=1, hint_used=False, revealed=False, candidate_san=""):
+        grade_name = sr_mod.attempt_grade(correct=correct, attempts=attempts, hint_used=hint_used, revealed=revealed)
+        state = sr_mod.review_state_for_attempt(db.row_to_sr(item), correct=correct, attempts=attempts,
+                                                hint_used=hint_used, revealed=revealed,
+                                                wrong_due_seconds=self.wrong_due_seconds)
+        update = db.update_mistake_sr if self.item_type == "mistake" else db.update_problem_sr
+        update(item["id"], state, first_try=(grade_name == "first_try"))
+        try:
+            db.save_training_attempt(item_type=self.item_type, item_id=item["id"], attempts=attempts,
+                                     hint_used=hint_used, revealed=revealed,
+                                     candidate_san=candidate_san, grade=grade_name)
+        except Exception:
+            pass
+        item.update(vars(state))
 
     def _apply(self, item, grade, first_try=False):
         state = sr_mod.review_state(db.row_to_sr(item), grade, self.wrong_due_seconds)
