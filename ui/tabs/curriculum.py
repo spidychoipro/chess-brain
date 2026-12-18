@@ -56,9 +56,9 @@ class CurriculumTab(QWidget):
         slay.addWidget(self.lbl_summary)
         slay.addWidget(self.lbl_note)
 
-        self.table = QTableWidget(0, 6)
+        self.table = QTableWidget(0, 5)
         self.table.setHorizontalHeaderLabels(
-            ["테마", "실수", "복습 예정", "정답률", "최근 4주", "직전 4주"]
+            ["패턴", "기회 수", "큰 손실 비율", "평균 손실", "표본 상태"]
         )
         self.table.setAlternatingRowColors(True)
         self.table.setEditTriggers(QTableWidget.NoEditTriggers)
@@ -101,65 +101,52 @@ class CurriculumTab(QWidget):
 
     def refresh(self) -> None:
         source = self._src()
-        stats = curriculum.theme_stats(source)
-        trend = curriculum.recurrence(weeks=4, source=source)
+        result = curriculum.opportunity_weakness_stats(weeks=4, source=source)
+        self._opportunity_rows = result.get("patterns", [])
         self.table.setRowCount(0)
-        for s in stats:
+        for p in self._opportunity_rows:
             i = self.table.rowCount()
             self.table.insertRow(i)
-            t = trend.get(s["theme"], {"recent": 0, "prior": 0})
-            mastery = (
-                f"{round(s['mastery'] * 100)}%" if s["mastery"] is not None else "미측정"
-            )
-            vals = [
-                s["label"], str(s["total"]), str(s["due"]), mastery,
-                str(t["recent"]), str(t["prior"]),
-            ]
+            vals = curriculum.opportunity_rows({"patterns": [p]})[0]
             for c, v in enumerate(vals):
                 self.table.setItem(i, c, QTableWidgetItem(v))
         self.table.resizeColumnsToContents()
         self.table.horizontalHeader().setSectionResizeMode(0, QHeaderView.Stretch)
 
-        if not stats:
-            self.lbl_summary.setText("아직 분류된 실수가 없습니다")
+        if not self._opportunity_rows:
+            self.lbl_summary.setText("아직 기회 기록이 없습니다")
             self.lbl_note.setText(
-                "홈에서 대국을 가져오고 실수 분석을 돌리면 테마가 자동으로 붙습니다."
+                "대국을 분석하면 패턴별 기회 수와 큰 손실 비율이 여기에 표시됩니다. "
+                "표본이 적을 때는 판단을 보류합니다."
             )
             self.lbl_report.setText("아직 측정할 기록이 없습니다.")
             self._update_buttons()
             return
 
-        weakest = stats[0]
-        due = sum(s["due"] for s in stats)
-        total = sum(s["total"] for s in stats)
-        mastery = (
-            f"{round(weakest['mastery'] * 100)}%" if weakest["mastery"] is not None else "미측정"
-        )
-        self.lbl_summary.setText(
-            f"가장 약한 테마: {weakest['label']} (정답률 {mastery})"
-        )
+        self.lbl_summary.setText(curriculum.opportunity_summary_line(result))
+        recent = sum(p.get("recent", 0) for p in self._opportunity_rows)
+        prior = sum(p.get("prior", 0) for p in self._opportunity_rows)
         self.lbl_note.setText(
-            f"분류된 실수 {total}개 · 지금 복습 {due}개. "
-            "약한 테마에서 문제를 주로 뽑되 다른 테마도 섞어서 내보냅니다. "
-            "이미 크게 지고 있는 국면은 카드에서 제외했습니다."
+            f"최근 4주 기회 {recent}회 · 직전 4주 {prior}회. "
+            "큰 손실 비율은 기회가 있었던 판 중 크게 틀린 비율입니다."
         )
 
         lines = []
-        for s in stats:
-            t = trend.get(s["theme"])
-            if not t or (t["prior"] == 0 and t["recent"] == 0):
+        for p in self._opportunity_rows:
+            if p["prior"] == 0 and p["recent"] == 0:
                 continue
-            if t["prior"] > t["recent"]:
-                change = f"{t['prior']}회 → {t['recent']}회 (줄음)"
-            elif t["prior"] < t["recent"]:
-                change = f"{t['prior']}회 → {t['recent']}회 (늘음)"
+            if p["sample"] != "안정":
+                state = "표본 부족"
+            elif p["prior"] > p["recent"]:
+                state = "줄음"
+            elif p["prior"] < p["recent"]:
+                state = "늘음"
             else:
-                change = f"{t['recent']}회 (변화 없음)"
-            lines.append(f"{s['label']}: {change}")
+                state = "변화 없음"
+            lines.append(f"{p['label']}: {p['prior']}회 → {p['recent']}회 ({state})")
         self.lbl_report.setText(
             "\n".join(lines) if lines else
-            "새 실수가 쌓이면 테마별로 직전 4주와 비교해 보여줍니다. "
-            "카드에 테마가 붙은 시점부터 측정됩니다."
+            "새 기회 기록이 쌓이면 직전 4주와 비교해 보여줍니다."
         )
         self._update_buttons()
 
@@ -167,10 +154,10 @@ class CurriculumTab(QWidget):
         source = self._src()
         selected = None
         if focus and self.table.selectedItems():
-            label = self.table.item(self.table.currentRow(), 0).text()
-            selected = next(
-                (k for k, v in curriculum.THEMES.items() if v == label), None
-            )
+            row = self.table.currentRow()
+            if 0 <= row < len(getattr(self, "_opportunity_rows", [])):
+                key = self._opportunity_rows[row]["pattern"]
+                selected = curriculum.OPPORTUNITY_TO_THEME.get(key)
         items = curriculum.recommend(limit=10, source=source, focus=selected)
         if not items:
             QMessageBox.information(

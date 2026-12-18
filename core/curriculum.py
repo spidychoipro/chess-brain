@@ -550,3 +550,51 @@ def opportunity_weakness_stats(
     finally:
         conn.close()
     return weakness_vs_opportunity([dict(r) for r in rows], weeks=weeks)
+
+
+# 기회 라벨 키를 기존 실수 테마 키로 되돌려 '선택 훈련'에 쓴다.
+OPPORTUNITY_TO_THEME = {
+    "hanging_piece": "hanging",
+    "fork": "fork",
+    "capture": "missed_capture",
+    "missed_capture": "missed_capture",
+    "back_rank": "back_rank",
+    "mate_in_one": "missed_mate",
+    "in_check": "tactic",
+}
+
+
+def opportunity_rows(result: Dict[str, Any]) -> List[List[str]]:
+    """기회 대비 통계 화면의 표 한 줄들. 표본이 적으면 오류율을 단정하지 않는다."""
+    rows: List[List[str]] = []
+    for p in result.get("patterns", []):
+        rate = f"{round(p['error_rate'] * 100)}%"
+        if p["sample"] == "관찰 중" or p["sample"] == "패턴 후보":
+            rate = "판단 보류"
+        rows.append([
+            p["label"],
+            str(p["opportunities"]),
+            rate,
+            f"{p['avg_loss']:.1f}",
+            p["sample"],
+        ])
+    return rows
+
+
+def opportunity_summary_line(result: Dict[str, Any]) -> str:
+    """화면 상단 요약 문구. 표본이 안정적일 때만 약점으로 단정한다."""
+    patterns = result.get("patterns", [])
+    if not patterns:
+        return "아직 기회 기록이 쌓이지 않았습니다. 실수를 분석하면 패턴별 기회가 표시됩니다."
+    weak = result.get("weak", [])
+    top = weak[0] if weak else patterns[0]
+    if top["sample"] != "안정":
+        return (
+            f"{top['label']} 관찰 중 · 기회 {top['opportunities']}회, "
+            f"큰 손실 {top['big_losses']}회 · 아직 판단하기 이릅니다."
+        )
+    return (
+        f"기회 대비 가장 취약한 패턴: {top['label']} · "
+        f"기회 {top['opportunities']}회 중 큰 손실 {top['big_losses']}회"
+        f"({round(top['error_rate'] * 100)}%) · 평균 손실 {top['avg_loss']:.1f}"
+    )

@@ -280,6 +280,30 @@ class CurriculumTests(unittest.TestCase):
         self.assertEqual(fork['error_rate'], 0.3)
         self.assertEqual(fork['sample'], '안정')
 
+    def test_opportunity_ui_wording_uses_opportunity_basis(self):
+        now = 2_000_000_000
+        records = [
+            {'pattern': 'fork', 'loss': 3.0 if i < 12 else 0.5, 'created_at': now - i * 100}
+            for i in range(40)
+        ]
+        result = curriculum.weakness_vs_opportunity(records, now=now)
+        caption = curriculum.opportunity_summary_line(result)
+        self.assertIn('기회 40회 중 큰 손실 12회(30%)', caption)
+        self.assertIn('평균 손실', caption)
+        row = curriculum.opportunity_rows(result)[0]
+        self.assertEqual(row, ['포크 기회', '40', '30%', '1.2', '안정'])
+
+    def test_opportunity_ui_wording_withholds_verdict_on_small_sample(self):
+        records = [
+            {'pattern': 'fork', 'loss': 3.0, 'created_at': 2_000_000_000}
+            for _ in range(5)
+        ]
+        result = curriculum.weakness_vs_opportunity(records, now=2_000_000_000)
+        caption = curriculum.opportunity_summary_line(result)
+        self.assertIn('아직 판단하기 이릅니다', caption)
+        self.assertNotIn('가장 취약', caption)
+        self.assertEqual(curriculum.opportunity_rows(result)[0][2], '판단 보류')
+
 
 if __name__ == '__main__':
     unittest.main()
