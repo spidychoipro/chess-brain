@@ -31,6 +31,7 @@ class TodayActionTests(unittest.TestCase):
 
     def home(self):
         widget = HomeTab()
+        widget.refresh()  # 시작 시에는 백그라운드로 채운다 (#219)
         self.widgets.append(widget)
         return widget
 

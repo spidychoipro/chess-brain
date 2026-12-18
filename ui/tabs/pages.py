@@ -44,6 +44,10 @@ class TodayPage(QWidget):
         self.home.refresh()
         self.training.refresh()
 
+    def refresh_async(self):
+        self.home.refresh_async()
+        self.training.refresh()
+
 
 class GrowthPage(QWidget):
     openImport = Signal()

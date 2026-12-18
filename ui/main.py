@@ -133,6 +133,9 @@ class MainWindow(QMainWindow):
         header_layout.addWidget(self.btn_refresh)
 
         self.stack = QStackedWidget()
+        # 창이 먼저 뜨도록 홈 페이지는 이벤트 루프가 돈 뒤에 만든다 (#219).
+        self._loading = theme.label("오늘 할 일을 준비하고 있어요…", role="muted")
+        self.stack.addWidget(self._loading)
 
         right_layout.addWidget(header)
         if self._config_warning:
@@ -144,14 +147,11 @@ class MainWindow(QMainWindow):
         self.setCentralWidget(root)
 
         self.nav.currentRowChanged.connect(self._on_nav)
+        self.nav.blockSignals(True)
         self.nav.setCurrentRow(0)
-
-        home = self._page("home")
-        home.openReview.connect(self._goto_review)
-        home.openImport.connect(self._goto_import)
-        home.openSetup.connect(self._goto_setup)
-        home.analyze.connect(self._goto_analyze)
-        home.openTraining.connect(self._goto_training)
+        self.nav.blockSignals(False)
+        self.setWindowTitle("chess-brain · 오늘")
+        QTimer.singleShot(0, self._build_home_deferred)
 
         # 앱을 켜지 않은 사이 쌓인 대국을 자동으로 따라잡는다. 켜져 있는 동안에도
         # 10분마다 한 번씩 확인해서 드라이브에 새 대국이 들어오면 바로 읽는다.
@@ -185,12 +185,26 @@ class MainWindow(QMainWindow):
             page = _tab_classes()[key]()
             self._pages[key] = page
             self.stack.addWidget(page)
+            if key == "home":
+                page.openReview.connect(self._goto_review)
+                page.openImport.connect(self._goto_import)
+                page.openSetup.connect(self._goto_setup)
+                page.analyze.connect(self._goto_analyze)
+                page.openTraining.connect(self._goto_training)
             if key == "settings":
                 page.config_saved.connect(self._refresh_all)
             if key in ("explore", "stats"):
                 page.openImport.connect(self._goto_import)
                 page.openGames.connect(lambda: self._navigate("mistakes"))
         return self._pages[key]
+
+    def _build_home_deferred(self) -> None:
+        """창이 뜬 뒤 홈을 만들고 집계는 백그라운드로 채운다 (#219)."""
+        home = self._page("home")
+        if self.nav.currentRow() == 0:
+            self.stack.setCurrentWidget(home)
+        home.refresh_async()
+        QTimer.singleShot(0, self._update_sub)
 
     # -- behavior -----------------------------------------------------------
 
@@ -299,9 +313,11 @@ class MainWindow(QMainWindow):
         page = self._page(key)
         self.stack.setCurrentWidget(page)
         self._fade_page(page)
-        if hasattr(page, "refresh"):
-            page.refresh()
-        self._update_sub()
+        if hasattr(page, "refresh_async"):
+            page.refresh_async()
+        elif hasattr(page, "refresh"):
+            QTimer.singleShot(0, page.refresh)
+        QTimer.singleShot(0, self._update_sub)
 
     def _update_sub(self) -> None:
         mc = db.mistake_counts()
@@ -312,7 +328,9 @@ class MainWindow(QMainWindow):
 
     def _refresh_all(self) -> None:
         for page in self._pages.values():
-            if hasattr(page, "refresh"):
+            if hasattr(page, "refresh_async"):
+                page.refresh_async()
+            elif hasattr(page, "refresh"):
                 page.refresh()
         self._update_sub()
 
@@ -414,6 +432,10 @@ class MainWindow(QMainWindow):
 
     def closeEvent(self, event) -> None:  # noqa: N802 - Qt name
         running = [getattr(page, "_worker", None) for page in self._pages.values()]
+        running += [
+            getattr(getattr(page, "home", None), "_refresh_worker", None)
+            for page in self._pages.values()
+        ]
         running.append(getattr(self, "_auto_worker", None))
         running = [worker for worker in running if worker is not None and worker.isRunning()]
         if running:

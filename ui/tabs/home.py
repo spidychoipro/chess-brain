@@ -147,6 +147,11 @@ class HomeTab(QWidget):
         layout.addWidget(self.lbl_empty)
         layout.addStretch(1)
 
+        self._refresh_worker = None
+        self._refresh_pending = False
+        self.lbl_now.setText("오늘 할 일을 준비하고 있어요…")
+        self.lbl_reason.setText("대국 기록을 읽는 중입니다. 창은 그대로 쓸 수 있어요.")
+        self.btn_review.setEnabled(False)
         self.btn_review.clicked.connect(self._start_session)
         self.btn_import.clicked.connect(self.openImport.emit)
         self.btn_human.clicked.connect(lambda: self.analyze.emit("human"))
@@ -156,25 +161,61 @@ class HomeTab(QWidget):
         self.btn_setup_sf.clicked.connect(lambda: self.openSetup.emit("stockfish"))
         self.btn_setup_import.clicked.connect(self._start_session)
 
-        self.refresh()
+    def _compute_refresh(self) -> dict:
+        """무거운 집계를 UI 스레드 밖에서 계산한다 (#219)."""
+        cfg = cfg_mod.load_config()
+        limit = cfg_mod.session_problem_limit(cfg)
+        return {
+            "cfg": cfg,
+            "mc": db.mistake_counts(),
+            "pc": db.problem_counts(),
+            "today": db.today_review_counts(),
+            "games": db.game_counts(),
+            "session": coach.compose_today_session(limit=limit, minutes=12),
+            "personal": coach.personalization_summary(),
+        }
+
+    def refresh_async(self) -> None:
+        """창을 막지 않고 백그라운드에서 오늘 화면을 채운다 (#219)."""
+        if self._refresh_worker is not None and self._refresh_worker.isRunning():
+            self._refresh_pending = True
+            return
+        from ui.worker import PipelineWorker
+
+        worker = PipelineWorker(lambda on_progress=None: self._compute_refresh())
+        self._refresh_worker = worker
+        worker.done.connect(self._apply_refresh)
+        worker.failed.connect(
+            lambda msg: self.lbl_reason.setText(f"오늘 화면을 불러오지 못했어요: {msg}")
+        )
+        worker.ended.connect(self._on_refresh_ended)
+        worker.start()
+
+    def _on_refresh_ended(self, _state: str) -> None:
+        self._refresh_worker = None
+        if self._refresh_pending:
+            self._refresh_pending = False
+            self.refresh_async()
 
     def refresh(self) -> None:
-        cfg = cfg_mod.load_config()
-        mc = db.mistake_counts()
-        pc = db.problem_counts()
-        today = db.today_review_counts()
-        games = db.game_counts()
+        self._apply_refresh(self._compute_refresh())
+
+    def _apply_refresh(self, data: dict) -> None:
+        cfg = data["cfg"]
+        mc = data["mc"]
+        pc = data["pc"]
+        today = data["today"]
+        games = data["games"]
         self._set_number(self.card_due_m, str(mc["due"]))
         self._set_number(self.card_due_p, str(pc["due"]))
         self._set_number(self.card_new, str(mc["unreviewed"]))
         self._set_number(self.card_today, str(today["total"]))
 
-        limit = cfg_mod.session_problem_limit(cfg)
-        session = coach.compose_today_session(limit=limit, minutes=12)
+        session = data["session"]
         self._session_items = session["items"]
         self._session_kind = "today" if self._session_items else ""
         count = len(self._session_items)
-        personal = coach.personalization_summary()
+        personal = data["personal"]
         self.lbl_personal.setText("\n".join(personal))
         self.lbl_personal.setVisible(bool(personal))
         self.btn_review.setEnabled(bool(count))
