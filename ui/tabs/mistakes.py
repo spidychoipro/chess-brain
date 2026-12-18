@@ -335,6 +335,7 @@ class MistakesTab(QWidget):
             ply=int(item.get("ply") or 0),
             mistake_id=item["id"],
             context_sans=item.get("context_sans") or "",
+            original_san=item.get("my_san") or "",
             parent=self,
         ).exec()
 

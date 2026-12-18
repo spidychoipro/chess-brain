@@ -217,9 +217,17 @@ class Stockfish:
         self.threads = threads or default_threads()
         self.hash_mb = hash_mb if hash_mb is not None else 256
         self._engine: Optional[chess.engine.SimpleEngine] = None
+        self.engine_name = os.path.basename(resolved)
+        self.engine_version = ""
 
     def __enter__(self) -> "Stockfish":
         self._engine = chess.engine.SimpleEngine.popen_uci(self.path)
+        ident = getattr(self._engine, "id", {}) or {}
+        full = str(ident.get("name") or "").strip()
+        if full:
+            self.engine_name = full
+            parts = full.split()
+            self.engine_version = parts[-1] if len(parts) > 1 else ""
         # 스레드/해시를 안 주면 1스레드라 실수 분석이 오래 걸린다.
         try:
             self._engine.configure({"Threads": int(self.threads), "Hash": int(self.hash_mb)})

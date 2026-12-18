@@ -9,6 +9,8 @@ from ui.tabs.home import HomeTab
 from ui.tabs.training import TrainingTab
 from ui.tabs.stats import StatsTab
 from ui.tabs.curriculum import CurriculumTab
+import chess
+from ui.widgets import ExploreDialog
 
 
 class TodayPage(QWidget):
@@ -103,6 +105,10 @@ class ExplorePage(QWidget):
         self.btn_prepare.setProperty("variant", "ghost")
         self.btn_prepare.clicked.connect(self._prepare)
         layout.addWidget(self.btn_prepare)
+        self.btn_start = QPushButton("시작 국면에서 바로 탐색하기")
+        self.btn_start.setProperty("variant", "primary")
+        self.btn_start.clicked.connect(lambda: ExploreDialog(chess.STARTING_FEN, parent=self).exec())
+        layout.addWidget(self.btn_start)
         layout.addStretch(1)
         self.refresh()
 

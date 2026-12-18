@@ -7,6 +7,10 @@ folder can be copied around as a unit.
 from __future__ import annotations
 
 import json
+import os
+import shutil
+import tempfile
+import time
 from pathlib import Path
 from typing import Any, Dict
 
@@ -78,7 +82,12 @@ def session_problem_limit(cfg: Dict[str, Any]) -> int:
     return max(1, min(10, minutes * 60 // 40))
 
 
+LAST_LOAD_WARNING = ""
+
+
 def load_config() -> Dict[str, Any]:
+    global LAST_LOAD_WARNING
+    LAST_LOAD_WARNING = ""
     p = config_path()
     if not p.exists():
         save_config(DEFAULTS)
@@ -87,7 +96,17 @@ def load_config() -> Dict[str, Any]:
     try:
         with p.open("r", encoding="utf-8") as f:
             data = json.load(f)
+        if not isinstance(data, dict):
+            raise ValueError("config root must be an object")
     except Exception:
+        # 손상 원본을 보존한다. 다음 저장이 복구 기회를 없애면 안 된다 (#177).
+        try:
+            backup = p.with_name(f"config.corrupt-{time.strftime('%Y%m%d%H%M%S')}.json")
+            if not backup.exists():
+                shutil.copy2(p, backup)
+            LAST_LOAD_WARNING = f"손상된 설정을 {backup.name}에 백업하고 기본값으로 시작합니다."
+        except Exception:
+            LAST_LOAD_WARNING = "손상된 설정을 읽지 못해 기본값으로 시작합니다."
         data = {}
 
     merged = json.loads(json.dumps(DEFAULTS))
@@ -100,10 +119,22 @@ def load_config() -> Dict[str, Any]:
 
 
 def save_config(cfg: Dict[str, Any]) -> None:
+    """임시 파일에 쓰고 fsync 후 rename해 원자적으로 교체한다 (#177)."""
     ensure_dirs()
     p = config_path()
-    with p.open("w", encoding="utf-8") as f:
-        json.dump(cfg, f, indent=2, ensure_ascii=False)
+    fd, tmp = tempfile.mkstemp(prefix=".config-", suffix=".tmp", dir=str(p.parent))
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            json.dump(cfg, f, indent=2, ensure_ascii=False)
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(tmp, p)
+    except Exception:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
 
 
 def get(cfg: Dict[str, Any], path: str, default: Any = None) -> Any:
