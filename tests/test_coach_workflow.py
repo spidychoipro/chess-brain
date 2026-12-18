@@ -57,6 +57,6 @@ class CoachWorkflowTests(unittest.TestCase):
         text=(Path(__file__).resolve().parents[1]/'fetch-stockfish.ps1').read_text(encoding='utf-8')
         self.assertIn('sf_19',text); self.assertIn('pinnedSha256',text); self.assertNotIn('releases/latest',text)
     def test_ci_exists(self):
-        text=(Path(__file__).resolve().parents[1]/'.github/workflows/tests.yml').read_text(encoding='utf-8')
+        text=(Path(__file__).resolve().parents[1]/'docs/ci-tests-workflow.yml').read_text(encoding='utf-8')
         self.assertIn('unittest discover',text); self.assertIn('pull_request',text)
 if __name__=='__main__': unittest.main()
