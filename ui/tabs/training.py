@@ -31,6 +31,7 @@ class TrainingTab(QWidget):
         self.cb_mode = QComboBox()
         self.cb_mode.addItem("다음 수 맞추기 (Recall)", "recall")
         self.cb_mode.addItem("실수 집중 훈련 (Drill)", "drill")
+        self.cb_mode.addItem("탐색에서 만든 문제", "exploration")
         self.cb_mode.addItem("기보 읽기 배우기 (기초부터)", "notation")
 
         self.cb_source = QComboBox()
@@ -93,6 +94,7 @@ class TrainingTab(QWidget):
         self.cb_source.setVisible(mode != "notation")
         self.cb_only_wrong.setVisible(mode != "notation")
         descriptions = {
+            "exploration": ("탐색에서 저장한 수 다시 찾기", "직접 지정한 해법을 복습합니다. 엔진 최선수로 검증된 수는 아닙니다."),
             "notation": ("기물 글자부터 기보 읽기까지", "1단계 기물과 글자 → 2단계 칸 이름 → 3단계 수 읽기 → 4단계 머릿속 보드. 진행은 저장됩니다."),
             "recall": ("실제 대국의 기보 재현", "내가 실제로 둔 수를 보드에서 재현합니다. 좋은 수 찾기와는 구분됩니다. 한 번에 최대 10문제를 풉니다."),
             "drill": ("내 실수에서 더 좋은 수 찾기", "복습 시간이 된 실수와 새 실수를 최대 10개씩 풉니다. 정답 뒤에는 상대 응수와 추천 변형을 확인할 수 있습니다."),
@@ -113,19 +115,24 @@ class TrainingTab(QWidget):
             NotationDialog(self).exec()
             return
         soft = mode == "recall"
-        items = (db.problems_due(limit=10, source=self._src(),
-                   only_wrong=self.cb_only_wrong.isChecked(), soft=True, origin="line") if soft else
-                 db.mistakes_due(limit=10, source=self._src(), only_wrong=self.cb_only_wrong.isChecked()))
+        if mode == "exploration":
+            items = db.problems_due(limit=10, source=self._src(),
+                only_wrong=self.cb_only_wrong.isChecked(), exploration_only=True)
+        elif soft:
+            items = db.problems_due(limit=10, source=self._src(),
+                only_wrong=self.cb_only_wrong.isChecked(), soft=True, origin="line", exploration_only=False)
+        else:
+            items = db.mistakes_due(limit=10, source=self._src(), only_wrong=self.cb_only_wrong.isChecked())
         if not items:
             QMessageBox.information(
                 self, "트레이닝", "문제가 없습니다. 홈에서 대국을 가져오거나 분석을 먼저 해보세요."
             )
             return
         cfg = cfg_mod.load_config()
-        title = "다음 수 맞추기" if soft else "실수 집중 훈련"
+        title = "탐색에서 만든 문제" if mode == "exploration" else ("다음 수 맞추기" if soft else "실수 집중 훈련")
         dialog = ReviewDialog(
             items,
-            "problem" if soft else "mistake",
+            "problem" if soft or mode == "exploration" else "mistake",
             wrong_due_seconds=int(cfg_mod.get(cfg, "sr.wrong_due_seconds", 600) or 600),
             title=title,
             parent=self,

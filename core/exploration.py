@@ -172,10 +172,20 @@ def save_exploration_as_problem(
     ply: int = 0,
     origin: str = "line",
     mistake_id: Optional[int] = None,
+    exploration_id: Optional[int] = None,
 ) -> int:
     # 탐색 국면을 훈련 문제로 저장한다. 출처(origin/source/mistake_id)를 남긴다.
     from core import db
 
+    board = chess.Board(fen)
+    move = board.parse_san(target_san)
+    if move not in board.legal_moves:
+        raise ValueError("정답은 현재 국면에서 가능한 수여야 합니다.")
+    target_san = board.san(move)
+    if exploration_id is None:
+        exploration_id = save_exploration_record(
+            ExploreState(start_fen=fen), game_id=source_game_id or None,
+        )
     safe_origin = origin if origin in ("mistake", "line") else "line"
     safe_source = source if source in ("bot", "human") else "human"
     return db.add_problem(
@@ -187,4 +197,5 @@ def save_exploration_as_problem(
         ply=int(ply or 0),
         origin=safe_origin,
         mistake_id=mistake_id,
+        exploration_id=exploration_id,
     )

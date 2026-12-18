@@ -7,6 +7,7 @@ import chess
 from PySide6.QtCore import Qt, Signal
 from PySide6.QtWidgets import QComboBox, QDialog, QHBoxLayout, QLabel, QLineEdit, QMessageBox, QProgressBar, QPushButton, QScrollArea, QVBoxLayout, QWidget
 from core import db, sr as sr_mod
+from core.exploration import ExploreState, save_exploration_record, save_exploration_as_problem
 from core.utils import loss_label
 from ui import theme
 from ui.board import ChessBoard
@@ -72,7 +73,7 @@ class ExploreDialog(QDialog):
         self.prediction.addItem("나쁨", "bad")
 
         self.btn_undo = QPushButton("되돌리기")
-        self.btn_reset = QPushButton("원래 구면")
+        self.btn_reset = QPushButton("원래 국면")
         self.btn_save_record = QPushButton("탐색 기록 저장")
         self.btn_save_record.setProperty("variant", "primary")
         self.lbl_problem = theme.label("현재 국면을 훈련 문제로 저장 (정답 수)", role="small")
@@ -157,10 +158,17 @@ class ExploreDialog(QDialog):
             return
         try:
             board = chess.Board(fen)
-            board.parse_san(target)
-        except Exception:
+            move = board.parse_san(target)
+            if move not in board.legal_moves:
+                raise ValueError("illegal move")
+            target = board.san(move)
+        except ValueError:
             QMessageBox.warning(self, "잘못된 수", "현재 국면에서 가능한 SAN 수를 입력하세요.")
             return
+        exploration_id = save_exploration_record(
+            self.state, prediction=self.prediction.currentData(),
+            game_id=self.game_id or None, decision_id=self.decision_id,
+        )
         origin = "mistake" if self.mistake_id else "line"
         pid = save_exploration_as_problem(
             fen=fen,
@@ -168,9 +176,10 @@ class ExploreDialog(QDialog):
             target_san=target,
             source=self.source,
             source_game_id=self.game_id,
-            ply=self.ply,
+            ply=self.ply + self.state.ply,
             origin=origin,
             mistake_id=self.mistake_id,
+            exploration_id=exploration_id,
         )
         QMessageBox.information(self, "저장됨", f"훈련 문제로 저장했어요. (problem id={pid}, 출처={origin})")
 
@@ -293,7 +302,10 @@ class ReviewPanel(QWidget):
         self.lbl_section.setText(f"{source} · {position.fullmove_number}수째 · {turn_text}\n{mode}")
         self.lbl_context.setText("이전 기보\n" + (item.get("context_sans") or "시작 국면"))
         self.lbl_prompt.setText("이 국면에서 더 좋은 수를 찾아보세요")
-        if self.item_type == "problem" and item.get("origin") == "line":
+        if self.item_type == "problem" and item.get("exploration_id"):
+            self.lbl_prompt.setText("탐색에서 저장한 수를 다시 찾아보세요")
+            self.lbl_context.setText(self.lbl_context.text() + "\n직접 지정한 해법입니다. 엔진 최선수로 검증된 수는 아닙니다.")
+        elif self.item_type == "problem" and item.get("origin") == "line":
             self.lbl_prompt.setText("실제 대국에서 둔 수를 재현하세요")
             self.lbl_context.setText(self.lbl_context.text() + "\n좋은 수를 찾는 게 아니라 기보를 외우는 연습입니다.")
         if item["id"] in self._exposed:
@@ -389,6 +401,8 @@ class ReviewPanel(QWidget):
         self.lbl_replay.setText("변형을 선택하면 한 수씩 비교할 수 있습니다.")
 
     def _reason_text(self, item):
+        if self.item_type == "problem" and item.get("exploration_id"):
+            return "탐색에서 직접 지정한 해법입니다. 엔진 최선수로 검증된 수는 아닙니다."
         if self.item_type != "mistake":
             return "실제 기보의 지정 수를 재현하는 연습입니다." if item.get("origin") == "line" else "실수 분석에서 찾은 추천 수입니다."
         text = f"내 수 {item.get('my_san') or '?'} · {loss_label(item)}"
@@ -420,7 +434,7 @@ class ReviewPanel(QWidget):
             decision_id=None,
             source=item.get("source") or "human",
             ply=int(item.get("ply") or 0),
-            mistake_id=item.get("id") if self.item_type == "mistake" else None,
+            mistake_id=item.get("id") if self.item_type == "mistake" else item.get("mistake_id"),
             context_sans=item.get("context_sans") or "",
             parent=self,
         )
