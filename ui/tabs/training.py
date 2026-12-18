@@ -108,6 +108,7 @@ class TrainingTab(QWidget):
         )
 
     def _start(self) -> None:
+        limit = cfg_mod.session_problem_limit(cfg_mod.load_config())
         mode = self.cb_mode.currentData()
         if mode == "notation":
             from ui.notation import NotationDialog
@@ -116,13 +117,13 @@ class TrainingTab(QWidget):
             return
         soft = mode == "recall"
         if mode == "exploration":
-            items = db.problems_due(limit=10, source=self._src(),
+            items = db.problems_due(limit=limit, source=self._src(),
                 only_wrong=self.cb_only_wrong.isChecked(), exploration_only=True)
         elif soft:
-            items = db.problems_due(limit=10, source=self._src(),
+            items = db.problems_due(limit=limit, source=self._src(),
                 only_wrong=self.cb_only_wrong.isChecked(), soft=True, origin="line", exploration_only=False)
         else:
-            items = db.mistakes_due(limit=10, source=self._src(), only_wrong=self.cb_only_wrong.isChecked())
+            items = db.mistakes_due(limit=limit, source=self._src(), only_wrong=self.cb_only_wrong.isChecked())
         if not items:
             QMessageBox.information(
                 self, "트레이닝", "문제가 없습니다. 홈에서 대국을 가져오거나 분석을 먼저 해보세요."

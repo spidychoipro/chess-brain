@@ -245,7 +245,12 @@ QPlainTextEdit {{
     color: {MUTED};
 }}
 
+QTabWidget::pane {{ background: {BG}; border: 1px solid {BORDER}; border-radius: 8px; }}
+QTabBar::tab {{ background: {SURFACE}; color: {MUTED}; padding: 8px 14px; border: 1px solid {BORDER}; }}
+QTabBar::tab:selected {{ background: {SURFACE_2}; color: {TEXT}; border-bottom: 2px solid {ACCENT}; }}
+QTabBar::tab:focus {{ border: 1px solid {ACCENT}; }}
 QScrollArea {{ background: transparent; border: none; }}
+QScrollArea > QWidget {{ background: {BG}; }}
 QScrollArea > QWidget > QWidget {{ background: transparent; }}
 QWidget#SettingsContent {{ background: transparent; }}
 

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+from pathlib import Path
 
 from PySide6.QtCore import QUrl, Signal
 from PySide6.QtGui import QDesktopServices
@@ -19,6 +20,7 @@ from PySide6.QtWidgets import (
     QPushButton,
     QScrollArea,
     QSpinBox,
+    QTabWidget,
     QVBoxLayout,
     QWidget,
 )
@@ -31,6 +33,23 @@ from core import version
 from ui import theme
 from ui.widgets import collapsible_help
 from ui.worker import PipelineWorker
+
+
+def import_pgn_files(paths, cfg, on_progress=None, is_cancelled=None):
+    """Read user-selected local files; no remote service or path setup required."""
+    from core import pipeline
+    totals = {"games": 0, "new_games": 0, "problems": 0, "files": 0, "errors": 0}
+    for name in paths:
+        if is_cancelled and is_cancelled():
+            raise InterruptedError("가져오기를 중단했어요.")
+        path = Path(name).resolve()
+        source = drive.classify_source(path.parts) or "human"
+        result = pipeline.ingest_pgn_text(path.read_text(encoding="utf-8", errors="replace"), source, cfg,
+            file_id="local:" + str(path), modified_time=str(int(path.stat().st_mtime)), on_progress=on_progress)
+        for key in totals:
+            totals[key] += result.get(key, 0)
+        totals["files"] += 1
+    return totals
 
 
 class SettingsTab(QWidget):
@@ -94,7 +113,6 @@ class SettingsTab(QWidget):
         drive_actions2.addStretch(1)
 
         drive_form = QFormLayout()
-        drive_form.addRow(theme.label("chess.com 아이디 (선택)", role="muted"), self.in_username)
         drive_form.addRow(theme.label("부모 폴더", role="muted"), self.in_parent)
         drive_form.addRow(theme.label("API 키", role="muted"), self.in_api_key)
         drive_form.addRow(theme.label("폴더 상태", role="muted"), self.lbl_folder)
@@ -261,6 +279,14 @@ class SettingsTab(QWidget):
         self.sp_depth = QSpinBox()
         # 예전엔 4..30 이었는데 27 같은 값이 들어가면 분석이 사실상 안 끝난다.
         self.sp_depth.setRange(6, 16)
+        self.cb_quality = QComboBox()
+        for title, depth in (("빠르게", 6), ("균형", 12), ("자세히", 16), ("직접 설정", None)):
+            self.cb_quality.addItem(title, depth)
+        self.cb_quality.currentIndexChanged.connect(self._quality_changed)
+        self.sp_depth.valueChanged.connect(self._sync_quality)
+        self.sp_minutes = QSpinBox()
+        self.sp_minutes.setRange(1, 60)
+        self.sp_minutes.setSuffix("분")
         self.sp_threshold = QDoubleSpinBox()
         self.sp_threshold.setRange(0.1, 10.0)
         self.sp_threshold.setSingleStep(0.1)
@@ -339,13 +365,13 @@ class SettingsTab(QWidget):
         cback.setContentsMargins(18, 16, 18, 16)
         cback.setSpacing(10)
         cback.addWidget(theme.label("백업", role="h2"))
-        cback.addWidget(
-            theme.label(
+        backup_note = theme.label(
                 "앱을 켤 때마다 설정과 학습 DB를 최근 5개까지 따로 저장해요. "
                 "빌드 백업은 프로젝트의 backups 폴더에도 남아요.",
                 role="muted",
             )
-        )
+        backup_note.setWordWrap(True)
+        cback.addWidget(backup_note)
         self.btn_backup_folder = QPushButton("백업 폴더 열기")
         self.btn_backup_folder.setProperty("variant", "ghost")
         self.btn_backup_folder.clicked.connect(self._open_backup)
@@ -372,8 +398,6 @@ class SettingsTab(QWidget):
         layout.addWidget(card_sf)
         layout.addWidget(card_defaults)
         layout.addWidget(card_update)
-        layout.addWidget(card_backup)
-        layout.addWidget(self.btn_save)
         layout.addWidget(theme.label("로그", role="caption"))
         layout.addWidget(self.log, 1)
 
@@ -382,6 +406,27 @@ class SettingsTab(QWidget):
         scroll.setFrameShape(QFrame.NoFrame)
         scroll.setWidget(content)
         self.scroll = scroll
+
+        basic = QWidget()
+        basic_layout = QVBoxLayout(basic)
+        basic_layout.setContentsMargins(0, 0, 8, 0)
+        basic_form = QFormLayout()
+        basic_form.addRow(theme.label("chess.com 아이디 (선택)", role="muted"), self.in_username)
+        self.btn_import_files = QPushButton("PGN 파일 가져오기")
+        self.btn_import_files.clicked.connect(self._import_pgn_files)
+        basic_form.addRow(theme.label("대국 가져오기", role="muted"), self.btn_import_files)
+        basic_form.addRow(theme.label("분석 품질", role="muted"), self.cb_quality)
+        basic_form.addRow(theme.label("오늘 훈련 시간", role="muted"), self.sp_minutes)
+        basic_layout.addLayout(basic_form)
+        basic_layout.addWidget(card_backup)
+        basic_layout.addStretch(1)
+        self.basic_scroll = QScrollArea()
+        self.basic_scroll.setWidgetResizable(True)
+        self.basic_scroll.setFrameShape(QFrame.NoFrame)
+        self.basic_scroll.setWidget(basic)
+        self.settings_tabs = QTabWidget()
+        self.settings_tabs.addTab(self.basic_scroll, "기본")
+        self.settings_tabs.addTab(scroll, "고급")
 
         outer = QVBoxLayout(self)
         outer.setContentsMargins(32, 24, 24, 24)
@@ -392,7 +437,8 @@ class SettingsTab(QWidget):
         self.lbl_status = theme.label("준비됨.", role="muted")
         self.lbl_status.setWordWrap(True)
         outer.addWidget(self.lbl_status)
-        outer.addWidget(scroll, 1)
+        outer.addWidget(self.settings_tabs, 1)
+        outer.addWidget(self.btn_save)
 
         self._load_into_widgets()
 
@@ -408,7 +454,8 @@ class SettingsTab(QWidget):
         widget = widgets.get(target)
         if widget is None:
             return
-        self.scroll.ensureWidgetVisible(widget)
+        self.settings_tabs.setCurrentIndex(0 if target == "username" else 1)
+        (self.basic_scroll if target == "username" else self.scroll).ensureWidgetVisible(widget)
         widget.setFocus()
         widget.selectAll()
         note = (
@@ -438,6 +485,8 @@ class SettingsTab(QWidget):
         self.in_rclone_conf.setText(cfg_mod.get(c, "rclone.config", "") or "")
         self.in_mount_point.setText(cfg_mod.get(c, "rclone.mount_point", "") or "")
         self.sp_depth.setValue(max(6, min(16, int(cfg_mod.get(c, "stockfish.depth", 12) or 12))))
+        self._sync_quality(self.sp_depth.value())
+        self.sp_minutes.setValue(int(cfg_mod.get(c, "training.session_minutes", 7) or 7))
         self.sp_threshold.setValue(float(cfg_mod.get(c, "mistakes.loss_threshold", 0.80) or 0.80))
         idx = self.cb_source.findData(cfg_mod.get(c, "training.default_source", "bot"))
         self.cb_source.setCurrentIndex(idx if idx >= 0 else 0)
@@ -465,6 +514,7 @@ class SettingsTab(QWidget):
         cfg_mod.set_(self.cfg, "mistakes.loss_threshold", float(self.sp_threshold.value()))
         cfg_mod.set_(self.cfg, "training.default_source", self.cb_source.currentData())
         cfg_mod.set_(self.cfg, "training.default_mode", self.cb_mode.currentData())
+        cfg_mod.set_(self.cfg, "training.session_minutes", self.sp_minutes.value())
 
     def _save(self) -> None:
         self._collect()
@@ -473,6 +523,22 @@ class SettingsTab(QWidget):
         self.config_saved.emit()
 
     # -- actions ------------------------------------------------------------
+
+    def _sync_quality(self, depth):
+        index = self.cb_quality.findData(depth)
+        self.cb_quality.setCurrentIndex(index if index >= 0 else self.cb_quality.count() - 1)
+
+    def _quality_changed(self, _index):
+        depth = self.cb_quality.currentData()
+        if depth is not None:
+            self.sp_depth.setValue(depth)
+
+    def _import_pgn_files(self):
+        paths, _ = QFileDialog.getOpenFileNames(self, "대국 파일 선택", "", "PGN (*.pgn);;모든 파일 (*)")
+        if not paths:
+            return
+        self._save()
+        self._run(self.btn_import_files, import_pgn_files, "가져오는 중…", paths=paths, cfg=self.cfg)
 
     def _log(self, msg: str) -> None:
         self.log.appendPlainText(msg)

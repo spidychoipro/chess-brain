@@ -41,7 +41,16 @@ class NavigationTests(unittest.TestCase):
         self.window._navigate("curriculum")
         self.assertIs(self.window._page("stats").tabs.currentWidget(), self.window._page("curriculum"))
         self.window._navigate("home")
-        self.assertIs(self.window._page("home").tabs.currentWidget(), self.window._page("home").home)
+        self.assertIs(self.window._page("home").tabs.currentWidget(), self.window._page("home").home_scroll)
+
+    def test_today_and_basic_settings_fit_a_notebook_window(self):
+        self.window.resize(1080, 720)
+        self.window.show()
+        APP.processEvents()
+        self.assertEqual(self.window.height(), 720)
+        self.window._navigate("settings")
+        APP.processEvents()
+        self.assertEqual(self.window._page("settings").basic_scroll.horizontalScrollBar().maximum(), 0)
 
     def test_today_review_and_setup_signals_route_to_existing_screens(self):
         home = self.window._page("home").home

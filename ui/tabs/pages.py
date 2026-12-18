@@ -1,6 +1,6 @@
 """Group existing learning screens under the five product destinations."""
 from PySide6.QtCore import Signal
-from PySide6.QtWidgets import QTabWidget, QVBoxLayout, QWidget
+from PySide6.QtWidgets import QFrame, QScrollArea, QTabWidget, QVBoxLayout, QWidget
 
 from ui import theme
 from ui.tabs.home import HomeTab
@@ -21,7 +21,11 @@ class TodayPage(QWidget):
         self.home = HomeTab()
         self.training = TrainingTab()
         self.tabs = QTabWidget()
-        self.tabs.addTab(self.home, "오늘 할 일")
+        self.home_scroll = QScrollArea()
+        self.home_scroll.setWidgetResizable(True)
+        self.home_scroll.setFrameShape(QFrame.NoFrame)
+        self.home_scroll.setWidget(self.home)
+        self.tabs.addTab(self.home_scroll, "오늘 할 일")
         self.tabs.addTab(self.training, "기보 연습")
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)

@@ -54,6 +54,7 @@ DEFAULTS: Dict[str, Any] = {
         "source": "human",       # 실수 분석 기본 소스
     },
     "training": {
+        "session_minutes": 7,
         "default_source": "bot",  # bot|human|both
         "default_mode": "recall",  # recall|drill
     },
@@ -69,6 +70,12 @@ DEFAULTS: Dict[str, Any] = {
 def config_path() -> Path:
     ensure_dirs()
     return config_dir() / "config.json"
+
+
+def session_problem_limit(cfg: Dict[str, Any]) -> int:
+    """Small sessions use the same forty-second estimate as the Today screen."""
+    minutes = max(1, int(get(cfg, "training.session_minutes", 7) or 7))
+    return max(1, min(10, minutes * 60 // 40))
 
 
 def load_config() -> Dict[str, Any]:
