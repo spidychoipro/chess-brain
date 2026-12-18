@@ -242,26 +242,29 @@ def extract_user_lines(
     fallback_color: str = "white",
     max_context_ply: int = 12,
     min_ply: int = 1,
+    game_id_value: Optional[str] = None,
 ) -> List[UserLine]:
     """Every move I made, with the readable line leading up to it."""
     colour = user_color(game, username, fallback_color)
-    gid = game_id(game)
+    # 호출자가 이미 계산한 ID를 재사용한다 (#203). game_id()는 링크 없는
+    # 게임에서 전체 메인라인을 다시 순회하므로 게임당 한 번이면 충분하다.
+    gid = game_id_value if game_id_value is not None else game_id(game)
 
     board = game.board()
     sans: List[str] = []
     out: List[UserLine] = []
     ply = 0
 
-    nodes = list(game.mainline())
-    for node in nodes:
+    for node in game.mainline():
         move = node.move
         ply += 1
-        fen_before = board.fen()
         i_am_to_move = board.turn == colour
         san = board.san(move)
         sans.append(san)
 
         if i_am_to_move and ply >= min_ply:
+            # FEN은 내 수에서만 필요하다. 상대 수마다 만들지 않는다 (#203).
+            fen_before = board.fen()
             start = max(1, ply - max_context_ply)
             context = san_line(sans[start - 1 : ply - 1], start_ply=start)
             out.append(

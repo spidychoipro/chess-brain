@@ -144,6 +144,30 @@ class VariantCancelTests(unittest.TestCase):
         with self.assertRaises(InterruptedError):
             pipeline.sync_local_folder(cfg, is_cancelled=lambda: True)
 
+    def test_sync_purges_variants_once_per_sync(self):
+        # #203: 파일마다 전체 DB 변종 정리를 반복하지 않는다.
+        folder = self.root / 'pgn'
+        folder.mkdir()
+        (folder / 'a.pgn').write_text(pgn(), encoding='utf-8')
+        (folder / 'b.pgn').write_text(pgn('1. d4 d5 2. c4 e6'), encoding='utf-8')
+        (folder / 'c.pgn').write_text(pgn('1. c4 e5 2. Nc3 Nf6'), encoding='utf-8')
+        with patch.object(pipeline, 'purge_existing_variant_games',
+                          wraps=pipeline.purge_existing_variant_games) as purge:
+            stats = pipeline.sync_local_folder(self.cfg(folder))
+        self.assertEqual(purge.call_count, 1)
+        self.assertEqual(stats['new_games'], 3)
+
+    def test_add_problems_batch_counts_duplicates_like_add_problem(self):
+        row = {'fen': 'fen', 'context_sans': '', 'target_san': 'e4',
+               'source_game_id': 'g', 'source': 'human', 'ply': 1, 'origin': 'line'}
+        self.assertEqual(db.add_problems_batch([row, dict(row)]), 2)
+        conn = db.connect()
+        try:
+            self.assertEqual(
+                conn.execute('SELECT COUNT(*) c FROM problems').fetchone()['c'], 1)
+        finally:
+            conn.close()
+
     def test_auto_catch_up_cancelled(self):
         folder = self.root / 'pgn'
         folder.mkdir()

@@ -36,7 +36,7 @@ def _real_attacks(board: chess.Board, sq: chess.Square, side: chess.Color):
     return attacks
 
 
-def hanging_piece_opportunities(board: chess.Board, side: chess.Color) -> List[chess.Square]:
+def hanging_piece_opportunities(board: chess.Board, side: chess.Color, moves=None) -> List[chess.Square]:
     """합법 캡처로 공짜로 잡을 수 있는 상대 논폰 기물 칸 (#190).
 
     유사합법 공격이 아니라 합법 수 기준이다: 핀된 공격자의 캡처,
@@ -47,17 +47,24 @@ def hanging_piece_opportunities(board: chess.Board, side: chess.Color) -> List[c
     if board.turn != side:
         return []
     enemy = not side
+    # 합법 캡처를 도착 칸별로 한 번만 모은다. 예전에는 대상 기물마다
+    # legal_moves 전체를 다시 생성했다 (#203).
+    captures_by_target: Dict[chess.Square, List[chess.Move]] = {}
+    for move in (moves if moves is not None else board.legal_moves):
+        if board.is_capture(move):
+            captures_by_target.setdefault(move.to_square, []).append(move)
     out: List[chess.Square] = []
     for piece_type in (chess.KNIGHT, chess.BISHOP, chess.ROOK, chess.QUEEN):
         for sq in board.pieces(piece_type, enemy):
-            for move in board.legal_moves:
-                if move.to_square != sq or not board.is_capture(move):
-                    continue
-                nxt = board.copy(stack=False)
-                nxt.push(move)
-                recapturable = any(
-                    m.to_square == sq and nxt.is_capture(m) for m in nxt.legal_moves
-                )
+            for move in captures_by_target.get(sq, ()):
+                board.push(move)
+                try:
+                    recapturable = any(
+                        m.to_square == sq and board.is_capture(m)
+                        for m in board.legal_moves
+                    )
+                finally:
+                    board.pop()
                 if not recapturable:
                     out.append(sq)
                     break
@@ -91,28 +98,29 @@ def _is_fork_square(board: chess.Board, sq: chess.Square, side: chess.Color) -> 
     return (king and valuable >= 1) or valuable >= 2
 
 
-def fork_opportunities(board: chess.Board, side: chess.Color) -> List[chess.Square]:
+def fork_opportunities(board: chess.Board, side: chess.Color, moves=None) -> List[chess.Square]:
     """``side``의 합법 수를 둔 뒤 도착 칸이 포크가 되는 칸 목록."""
     out = set()
-    for move in board.legal_moves:
-        nxt = board.copy()
-        nxt.push(move)
-        piece = nxt.piece_at(move.to_square)
-        if not piece or piece.color != side:
-            continue
-        if _is_fork_square(nxt, move.to_square, side):
-            out.add(move.to_square)
+    for move in (moves if moves is not None else board.legal_moves):
+        # 수마다 보드를 복사하지 않고 push/pop으로 되돌린다 (#203).
+        board.push(move)
+        try:
+            piece = board.piece_at(move.to_square)
+            if piece and piece.color == side and _is_fork_square(board, move.to_square, side):
+                out.add(move.to_square)
+        finally:
+            board.pop()
     return sorted(out)
 
 
-def capture_opportunities(board: chess.Board, side: chess.Color) -> List[Dict[str, Any]]:
+def capture_opportunities(board: chess.Board, side: chess.Color, moves=None) -> List[Dict[str, Any]]:
     """``side``가 지금 둘 수 있는 합법 캡처 중 기물 이득(gain>0)이 있는 수들.
 
     값은 잡힌 기물 가치에서 잡는 기물 가치를 뺀 것. 엔진 없이 보드만으로
     계산하므로 이후 recapture 같은 2수 전술은 반영하지 않는다.
     """
     out: List[Dict[str, Any]] = []
-    for move in board.legal_moves:
+    for move in (moves if moves is not None else board.legal_moves):
         if not board.is_capture(move):
             continue
         attacker = board.piece_at(move.from_square)
@@ -156,11 +164,16 @@ def _piece_name(piece_type: chess.PieceType) -> str:
 
 def detect(fen: str, played_uci: str = "") -> Dict[str, Any]:
     """한 의사결정의 기회 유무와, 실제 수가 기회를 잡았는지 판정."""
-    board = chess.Board(fen)
+    return _detect_board(chess.Board(fen), played_uci)
+
+
+def _detect_board(board: chess.Board, played_uci: str = "") -> Dict[str, Any]:
     side = board.turn
-    hanging = hanging_piece_opportunities(board, side)
-    forks = fork_opportunities(board, side)
-    captures = capture_opportunities(board, side)
+    # 합법 수 목록을 한 번만 만들어 탐지기들이 공유한다 (#203).
+    moves = list(board.legal_moves)
+    hanging = hanging_piece_opportunities(board, side, moves)
+    forks = fork_opportunities(board, side, moves)
+    captures = capture_opportunities(board, side, moves)
     pins = pin_opportunities(board, side)
 
     took_hanging = False
@@ -172,7 +185,7 @@ def detect(fen: str, played_uci: str = "") -> Dict[str, Any]:
             move = chess.Move.from_uci(played_uci)
         except ValueError:
             move = None
-        if move is not None and move in board.legal_moves:
+        if move is not None and move in moves:
             took_hanging = move.to_square in hanging
             took_fork = move.to_square in forks
             took_capture = any(c["uci"] == played_uci for c in captures)
@@ -216,7 +229,8 @@ def back_rank_risk(board: chess.Board, side: chess.Color) -> bool:
 
 def _mate_in_one(board: chess.Board, side: chess.Color) -> bool:
     """``side``가 (지금 차례라면) 한 수로 메이트를 줄 수 있는지."""
-    test = board.copy(stack=False)
+    # 차례가 이미 side면 복사 없이 push/pop으로 검사한다 (#203).
+    test = board if board.turn == side else board.copy(stack=False)
     test.turn = side
     for move in list(test.legal_moves):
         test.push(move)
@@ -245,18 +259,21 @@ def king_threats(board: chess.Board, side: chess.Color) -> frozenset:
 
 def new_king_threats(fen_before: str, played_uci: str = "") -> Dict[str, Any]:
     """``played_uci``로 새로 생긴 위협만 골라낸다. 원래 있던 건 제외."""
-    before = chess.Board(fen_before)
+    return _new_king_threats_board(chess.Board(fen_before), played_uci)
+
+
+def _new_king_threats_board(before: chess.Board, played_uci: str = "") -> Dict[str, Any]:
     side = before.turn
-    after = before.copy()
+    before_set = king_threats(before, side)
+    after = before.copy(stack=False)
     if played_uci:
         try:
             move = chess.Move.from_uci(played_uci)
         except ValueError:
             move = None
-        if move is not None and move in after.legal_moves:
+        if move is not None and after.is_legal(move):
             after.push(move)
 
-    before_set = king_threats(before, side)
     after_set = king_threats(after, side)
     new = after_set - before_set
     return {
@@ -271,7 +288,12 @@ def new_king_threats(fen_before: str, played_uci: str = "") -> Dict[str, Any]:
 
 def opportunity_labels(fen: str, played_uci: str = "") -> List[Dict[str, Any]]:
     """decision_labels 테이블에 넣을 수 있는 라벨 목록으로 변환."""
-    result = detect(fen, played_uci)
+    return _opportunity_labels_board(chess.Board(fen), played_uci)
+
+
+def _opportunity_labels_board(board: chess.Board, played_uci: str = "") -> List[Dict[str, Any]]:
+    # FEN 파싱을 탐지/위협 판정마다 반복하지 않는다 (#203).
+    result = _detect_board(board, played_uci)
     labels: List[Dict[str, Any]] = []
     if result["hanging"]:
         labels.append({
@@ -299,7 +321,7 @@ def opportunity_labels(fen: str, played_uci: str = "") -> List[Dict[str, Any]]:
     # 킹 위협(back_rank/in_check)은 착수 전후 차이로만 판정한다 (#190):
     # 원래 있던 위협을 이번 수 탓으로 세지 않는다. mate_in_one은 착수 전
     # 국면에 있던 '기회'이므로 착수 전 존재로 라벨링한다.
-    threats = new_king_threats(fen, played_uci)
+    threats = _new_king_threats_board(board, played_uci)
     for key in threats["new"]:
         if key in ("back_rank", "in_check"):
             labels.append({"label_type": "opportunity", "label_key": key, "confidence": 1.0, "source": "board"})
@@ -328,7 +350,7 @@ def backfill_decision_labels(game_id: Optional[str] = None) -> int:
             try:
                 board = chess.Board(row["fen_before"])
                 move = board.parse_san(row["move_san"])
-                labels = opportunity_labels(row["fen_before"], move.uci())
+                labels = _opportunity_labels_board(board, move.uci())
                 phase = "opening" if row["ply"] <= 20 else (
                     "endgame" if sum(len(board.pieces(pt, color)) * value
                         for pt, value in PIECE_VALUE.items() if pt not in (chess.KING, chess.PAWN)

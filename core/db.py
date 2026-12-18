@@ -1599,6 +1599,45 @@ def add_problem(
         conn.close()
 
 
+def add_problems_batch(rows: List[Dict[str, Any]]) -> int:
+    """line 문제들을 연결 1개·커밋 1번으로 저장한다 (#203).
+
+    행마다 add_problem()을 부르면 연결/커밋이 문제 수만큼 반복된다.
+    반환값은 저장 후 존재하는 행 수다. 중복(UNIQUE 충돌)도 기존 행이
+    있으므로 세며, 이는 기존 add_problem()의 pid 반환 의미와 같다.
+    """
+    if not rows:
+        return 0
+    conn = connect()
+    try:
+        conn.executemany(
+            """
+            INSERT OR IGNORE INTO problems (
+                fen, context_sans, target_san, source_game_id, source, ply,
+                origin, mistake_id,
+                ease, interval, reps, lapses, due_at, reviewed_at, weight, enabled
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 2.5, 0.0, 0, 0, 0, 0, 1.0, 1)
+            """,
+            [
+                (
+                    r["fen"],
+                    (r.get("context_sans") or "")[:800],
+                    r["target_san"],
+                    r.get("source_game_id") or "",
+                    r["source"],
+                    int(r["ply"]),
+                    r.get("origin") or "line",
+                    r.get("mistake_id"),
+                )
+                for r in rows
+            ],
+        )
+        conn.commit()
+        return len(rows)
+    finally:
+        conn.close()
+
+
 def get_problem(problem_id: int) -> Optional[Dict[str, Any]]:
     conn = connect()
     try:
