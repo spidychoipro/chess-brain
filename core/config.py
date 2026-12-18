@@ -62,6 +62,7 @@ DEFAULTS: Dict[str, Any] = {
         "recent_full_games": 500,
         "old_sample_games": 500,
         "max_minutes_per_run": 60,  # 0이면 제한 없음. 끊긴 나머지는 다음 실행에 재개
+        "workers": 0,  # 0=자동(CPU 절반, 최대 4). 1스레드 엔진 병렬 개수 (#231)
     },
     "mistakes": {
         "loss_threshold": 0.80,  # pawn 단위 손실 임계값

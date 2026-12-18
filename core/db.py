@@ -2327,6 +2327,55 @@ def save_engine_evaluation(game_id=None, decision_id=None, *, fen, played_uci=""
         conn.close()
 
 
+def get_decisions_map(game_id: str) -> Dict[int, Dict[str, Any]]:
+    """게임의 의사결정을 ply→행으로 한 번에 읽는다 (#231 배치)."""
+    conn = connect()
+    try:
+        return {int(r["ply"]): _row_to_dict(r) for r in conn.execute(
+            "SELECT * FROM decisions WHERE game_id=?", (game_id,))}
+    finally:
+        conn.close()
+
+
+def save_analysis_batch(game_id: str, losses, evaluations) -> None:
+    """한 게임의 손실+엔진 평가를 한 연결·한 커밋으로 저장한다 (#231).
+
+    losses: [(ply, loss)], evaluations: save_engine_evaluation과 같은
+    키워드를 담은 dict 목록(game_id 제외).
+    """
+    if not losses and not evaluations:
+        return
+    conn = connect()
+    try:
+        conn.executemany(
+            "UPDATE decisions SET engine_loss=? WHERE game_id=? AND ply=?",
+            [(max(0.0, float(loss)), game_id, int(ply)) for ply, loss in losses])
+        rows = []
+        for ev in evaluations:
+            candidates = ev.get("candidates")
+            rows.append((
+                game_id, ev.get("decision_id"), ev.get("fen", ""), ev.get("played_uci", ""),
+                ev.get("best_san", ""), ev.get("loss"), ev.get("eval_before"),
+                ev.get("eval_after"), ev.get("engine_name", ""), ev.get("engine_version", ""),
+                ev.get("depth"), 1 if ev.get("cache_hit") else 0,
+                int(ev.get("multipv") or 1), ev.get("options_hash") or "",
+                candidates if isinstance(candidates, str)
+                else json.dumps(candidates or [], ensure_ascii=False), now_ts()))
+        conn.executemany(
+            """INSERT INTO engine_evaluations(game_id,decision_id,fen,played_uci,best_san,loss,eval_before,eval_after,engine_name,engine_version,depth,cache_hit,multipv,options_hash,candidates_json,created_at)
+               VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+               ON CONFLICT(game_id,decision_id) WHERE game_id IS NOT NULL AND decision_id IS NOT NULL
+               DO UPDATE SET fen=excluded.fen, played_uci=excluded.played_uci, best_san=excluded.best_san,
+                 loss=excluded.loss, eval_before=excluded.eval_before, eval_after=excluded.eval_after,
+                 engine_name=excluded.engine_name, engine_version=excluded.engine_version,
+                 depth=excluded.depth, cache_hit=excluded.cache_hit, multipv=excluded.multipv,
+                 options_hash=excluded.options_hash, candidates_json=excluded.candidates_json,
+                 created_at=excluded.created_at""", rows)
+        conn.commit()
+    finally:
+        conn.close()
+
+
 def save_training_attempt(*, item_type="problem", item_id=None, problem_id=None, mistake_id=None,
                           attempts=1, hint_used=False, hint_level=0, revealed=False, time_ms=None,
                           confidence=None, candidate_san="", candidates=None, grade="", created_at=None) -> int:
