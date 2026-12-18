@@ -214,6 +214,8 @@ def init_db() -> None:
     from core import curriculum
 
     curriculum.backfill()
+    from core import opportunities
+    opportunities.backfill_decision_labels()
 
 
 def _migrate(conn: sqlite3.Connection) -> None:
@@ -267,6 +269,10 @@ def _migrate(conn: sqlite3.Connection) -> None:
     )
     conn.execute("CREATE INDEX IF NOT EXISTS idx_decisions_game_id ON decisions(game_id)")
     conn.execute("CREATE UNIQUE INDEX IF NOT EXISTS uq_decisions_game_ply ON decisions(game_id, ply)")
+    dcols = {r["name"] for r in conn.execute("PRAGMA table_info(decisions)")}
+    for name, definition in {"opportunity_scanned": "INTEGER DEFAULT 0", "engine_loss": "REAL"}.items():
+        if name not in dcols:
+            conn.execute(f"ALTER TABLE decisions ADD COLUMN {name} {definition}")
 
     conn.execute(
         """
@@ -539,12 +545,24 @@ def put_engine_cache(
 def replace_decisions(game_id: str, decisions: List[Dict[str, Any]]) -> None:
     conn = connect()
     try:
-        conn.execute("DELETE FROM decisions WHERE game_id=?", (game_id,))
+        existing = {r["ply"]: dict(r) for r in conn.execute("SELECT * FROM decisions WHERE game_id=?", (game_id,))}
+        keep = {int(d.get("ply") or 0) for d in decisions}
+        for ply, old in existing.items():
+            if ply not in keep:
+                conn.execute("DELETE FROM decision_labels WHERE decision_id=?", (old["id"],))
+                conn.execute("DELETE FROM decisions WHERE id=?", (old["id"],))
         for d in decisions:
+            old = existing.get(int(d.get("ply") or 0))
+            if old and any(old[key] != (d.get(key) or "") for key in ("fen_before", "move_san", "source")):
+                conn.execute("DELETE FROM decision_labels WHERE decision_id=? AND source='board'", (old["id"],))
+                conn.execute("UPDATE decisions SET opportunity_scanned=0, engine_loss=NULL WHERE id=?", (old["id"],))
             conn.execute(
                 """
-                INSERT OR IGNORE INTO decisions(game_id, ply, side, move_san, fen_before, source, created_at)
+                INSERT INTO decisions(game_id, ply, side, move_san, fen_before, source, created_at)
                 VALUES (?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(game_id, ply) DO UPDATE SET
+                    side=excluded.side, move_san=excluded.move_san,
+                    fen_before=excluded.fen_before, source=excluded.source
                 """,
                 (
                     game_id,
@@ -556,6 +574,16 @@ def replace_decisions(game_id: str, decisions: List[Dict[str, Any]]) -> None:
                     int(d.get("created_at") or now_ts()),
                 ),
             )
+        conn.commit()
+    finally:
+        conn.close()
+
+
+def save_decision_loss(game_id: str, ply: int, loss: float) -> None:
+    conn = connect()
+    try:
+        conn.execute("UPDATE decisions SET engine_loss=? WHERE game_id=? AND ply=?",
+                     (max(0.0, float(loss)), game_id, int(ply)))
         conn.commit()
     finally:
         conn.close()

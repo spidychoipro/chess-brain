@@ -9,7 +9,7 @@ from __future__ import annotations
 import os
 import shutil
 from dataclasses import dataclass, field
-from typing import Any, Dict, List, Optional
+from typing import Any, Callable, Dict, List, Optional
 
 import chess
 import chess.engine
@@ -266,6 +266,7 @@ def find_mistake(
     depth: int = 12,
     engine: Optional[Stockfish] = None,
     skip_lost: bool = True,
+    on_evaluation: Optional[Callable[[float], None]] = None,
 ) -> Optional[MistakeResult]:
     """Return a MistakeResult when my move lost >= threshold pawns.
 
@@ -312,6 +313,10 @@ def find_mistake(
 
         # 엔진 최선수를 그대로 둔 건 실수가 아니다.
         if my_san in accepted:
+            if on_evaluation and mate_before is None:
+                candidate = next(c for c in candidates if c["best_san"] == my_san)
+                if candidate["info"]["score"].pov(board.turn).mate() is None:
+                    on_evaluation(max(0.0, score_before - candidate["pawns_white"] * sign))
             return None
 
         after_board = board.copy()
@@ -331,6 +336,8 @@ def find_mistake(
             mate_after = after["info"]["score"].pov(board.turn).mate()
 
         loss = score_before - score_after
+        if on_evaluation:
+            on_evaluation(max(0.0, loss))
 
         if loss >= threshold:
             # 왜 나빴는지: 상대가 어떻게 응수했을지(처벌 수)를 같이 남긴다.

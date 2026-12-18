@@ -241,14 +241,54 @@ def opportunity_labels(fen: str, played_uci: str = "") -> List[Dict[str, Any]]:
             "confidence": 1.0 if result["took_fork"] else 0.8,
             "source": "board",
         })
+    if result["capture"]:
+        labels.append({"label_type": "opportunity", "label_key": "capture", "confidence": 1.0, "source": "board"})
+    for key in sorted(king_threats(chess.Board(fen), chess.Board(fen).turn)):
+        labels.append({"label_type": "opportunity", "label_key": key, "confidence": 1.0, "source": "board"})
     if result["missed_capture"]:
         labels.append({
-            "label_type": "opportunity",
+            "label_type": "outcome",
             "label_key": "missed_capture",
             "confidence": 1.0,
             "source": "board",
         })
     return labels
+
+
+def backfill_decision_labels(game_id: Optional[str] = None) -> int:
+    """Persist board opportunities once, including old/already analysed games."""
+    from core import db
+    conn = db.connect()
+    try:
+        sql = "SELECT * FROM decisions WHERE opportunity_scanned=0"
+        rows = conn.execute(sql + (" AND game_id=?" if game_id is not None else ""),
+                            (game_id,) if game_id is not None else ()).fetchall()
+        count = 0
+        for row in rows:
+            try:
+                board = chess.Board(row["fen_before"])
+                move = board.parse_san(row["move_san"])
+                labels = opportunity_labels(row["fen_before"], move.uci())
+                phase = "opening" if row["ply"] <= 20 else (
+                    "endgame" if sum(len(board.pieces(pt, color)) * value
+                        for pt, value in PIECE_VALUE.items() if pt not in (chess.KING, chess.PAWN)
+                        for color in (chess.WHITE, chess.BLACK)) <= 13 else "middlegame")
+                labels.append({"label_type": "context", "label_key": phase, "confidence": 1.0})
+                if board.is_check():
+                    labels.append({"label_type": "process", "label_key": "check_response", "confidence": 1.0})
+            except ValueError:
+                labels = []
+            for label in labels:
+                conn.execute("""INSERT OR IGNORE INTO decision_labels
+                    (decision_id, label_type, label_key, confidence, source, created_at)
+                    VALUES (?, ?, ?, ?, ?, ?)""",
+                    (row["id"], label["label_type"], label["label_key"], label["confidence"], "board", row["created_at"]))
+            conn.execute("UPDATE decisions SET opportunity_scanned=1 WHERE id=?", (row["id"],))
+            count += 1
+        conn.commit()
+        return count
+    finally:
+        conn.close()
 
 
 def analyze_capture_decision(game_id: str, ply: int) -> Optional[int]:
@@ -277,5 +317,5 @@ def analyze_capture_decision(game_id: str, ply: int) -> Optional[int]:
     if result["capture"]:
         db.add_decision_label(decision_id, "opportunity", "capture", 1.0, "board")
     if result["missed_capture"]:
-        db.add_decision_label(decision_id, "opportunity", "missed_capture", 1.0, "board")
+        db.add_decision_label(decision_id, "outcome", "missed_capture", 1.0, "board")
     return decision_id
