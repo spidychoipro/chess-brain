@@ -67,6 +67,8 @@ class StatsTab(QWidget):
         layout.addWidget(self.lbl_tip)
         self.lbl_next = theme.label("", role="small"); self.lbl_next.setWordWrap(True)
         layout.addWidget(self.lbl_next)
+        self.lbl_time_pressure = theme.label("", role="small"); self.lbl_time_pressure.setWordWrap(True)
+        layout.addWidget(self.lbl_time_pressure)
         layout.addWidget(self.table, 1)
 
         self.cb_source.currentIndexChanged.connect(self.refresh)
@@ -81,8 +83,10 @@ class StatsTab(QWidget):
             "기회 대비 큰 손실 비율 · 표본이 30회 이상 쌓인 패턴만 강한 결론으로 표시"
         )
         trends = coach.growth_trends(source=src); cards = trends.get("cards", [])[:3]
-        self.lbl_next.setText("성장 추세\n" + ("\n".join(c["message"] for c in cards) if cards else "아직 추세를 판단할 표본이 없습니다.")
+        self.lbl_next.setText("성장 추세 (기간당 측정 10회부터 패턴 후보, 30회부터 강한 결론)\n"
+            + ("\n".join(coach.growth_card_line(c) for c in cards) if cards else "아직 추세를 판단할 표본이 없습니다.")
             + f"\n다음 행동: {trends.get('next_action','')}\n{trends.get('rating_note','')}")
+        self.lbl_time_pressure.setText(coach.time_pressure_line(source=src))
         rows = curriculum.opportunity_rows(result)
         self.table.setRowCount(0)
         for vals in rows:

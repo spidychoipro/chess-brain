@@ -646,6 +646,18 @@ def unmount_drive(cfg: Dict[str, Any] = None, on_progress: Progress = None) -> D
 
 def _find_mistake_cached(sf, sf_path, fen, played_uci, *, threshold, depth, skip_lost, on_evaluation=None):
     """Stockfish 결과를 engine_cache에 연결한다 (#174). (result, cache_hit)"""
+    res, hit, _prov = _find_mistake_cached_provenance(
+        sf, sf_path, fen, played_uci, threshold=threshold, depth=depth,
+        skip_lost=skip_lost, on_evaluation=on_evaluation)
+    return res, hit
+
+
+def _find_mistake_cached_provenance(sf, sf_path, fen, played_uci, *, threshold, depth, skip_lost, on_evaluation=None):
+    """(result, cache_hit, provenance) — 후보/MultiPV/옵션/손실까지 (#189).
+
+    옛 캐시에 손실이나 후보가 없으면(패배 국면 건너뜀·메이트 수용 시절)
+    측정값이 없는 것으로 보고 다시 측정해 provenance를 채운다.
+    """
     from dataclasses import asdict
     engine_name = getattr(sf, "engine_name", "") or os.path.basename(sf_path)
     engine_version = getattr(sf, "engine_version", "") or ""
@@ -655,23 +667,54 @@ def _find_mistake_cached(sf, sf_path, fen, played_uci, *, threshold, depth, skip
     key_src = {"fen": fen, "engine_name": engine_name, "engine_version": engine_version,
                "depth": depth, "multipv": 3, "options_hash": options_hash}
     cache_key = hashlib.sha256(json.dumps(key_src, sort_keys=True).encode()).hexdigest()
+    prov = {"multipv": 3, "options_hash": options_hash, "candidates": [],
+            "loss": None, "best_san": "", "eval_before": None, "eval_after": None}
     cached = db.get_engine_cache(cache_key)
-    if cached is not None:
-        if on_evaluation is not None and cached.get("loss") is not None:
+    if cached is not None and cached.get("loss") is not None and "candidates" in cached:
+        if on_evaluation is not None:
             on_evaluation(float(cached["loss"]))
         raw = cached.get("result")
-        return (engine_mod.MistakeResult(**raw) if raw else None), True
+        res = engine_mod.MistakeResult(**raw) if raw else None
+        prov.update(candidates=cached.get("candidates") or [], loss=float(cached["loss"]),
+                    best_san=(res.best_san if res else (cached["candidates"][0].get("san", "") if cached["candidates"] else "")),
+                    eval_before=(res.eval_before if res else cached.get("eval_before")),
+                    eval_after=(res.eval_after if res else cached.get("eval_after")))
+        return res, True, prov
     recorded = {}
     def _record(loss):
         recorded["loss"] = float(loss)
         if on_evaluation is not None:
             on_evaluation(loss)
-    res = engine_mod.find_mistake(sf_path, fen, played_uci, threshold=threshold, depth=depth,
-                                  engine=sf, skip_lost=skip_lost, on_evaluation=_record)
+    def _candidates(cands):
+        recorded["candidates"] = cands
+    try:
+        res = engine_mod.find_mistake(sf_path, fen, played_uci, threshold=threshold, depth=depth,
+                                      engine=sf, skip_lost=skip_lost, on_evaluation=_record,
+                                      on_candidates=_candidates)
+    except TypeError:
+        # on_candidates를 모르는 옛/가짜 엔진 경로 호환
+        res = engine_mod.find_mistake(sf_path, fen, played_uci, threshold=threshold, depth=depth,
+                                      engine=sf, skip_lost=skip_lost, on_evaluation=_record)
+    candidates = recorded.get("candidates") or []
+    sign = 1.0
+    try:
+        sign = 1.0 if chess.Board(fen).turn == chess.WHITE else -1.0
+    except Exception:
+        pass
+    eval_before = res.eval_before if res else (
+        round(candidates[0]["pawns_white"] * sign, 3) if candidates else None)
+    loss = recorded.get("loss", res.loss if res else None)
+    eval_after = res.eval_after if res else (
+        round(eval_before - loss, 3) if eval_before is not None and loss is not None else None)
+    prov.update(candidates=candidates, loss=loss,
+                best_san=(res.best_san if res else (candidates[0].get("san", "") if candidates else "")),
+                eval_before=eval_before, eval_after=eval_after)
     db.put_engine_cache(cache_key, fen=fen, engine_name=engine_name, engine_version=engine_version,
                         depth=depth, multipv=3, options_hash=options_hash,
-                        payload={"result": asdict(res) if res else None, "loss": recorded.get("loss")})
-    return res, False
+                        payload={"result": asdict(res) if res else None, "loss": loss,
+                                 "candidates": candidates, "eval_before": eval_before,
+                                 "eval_after": eval_after})
+    return res, False, prov
 
 
 def analyze_mistakes(
@@ -745,34 +788,59 @@ def analyze_mistakes(
             "folder": root,
         }
 
-    # 같은 파일을 두 번 내려받지 않도록 file_id 로 묶는다.
-    by_file: Dict[str, List[Dict[str, Any]]] = {}
+    # canonical pgn_text가 있으면 그걸로 분석한다 (#189): 파일 이동/삭제와
+    # 무관하고 file_id 없는 게임도 된다. pgn_text 없는 옛 게임만 파일을
+    # 다시 읽으며, 같은 파일을 두 번 내려받지 않도록 file_id로 묶는다.
+    groups: List[Dict[str, Any]] = []
+    legacy_by_file: Dict[str, List[Dict[str, Any]]] = {}
     for g in pending:
-        by_file.setdefault(g["file_id"], []).append(g)
+        if (g.get("pgn_text") or "").strip():
+            groups.append({"file_id": g.get("file_id") or "", "games": [g], "text": g["pgn_text"]})
+        elif g.get("file_id"):
+            legacy_by_file.setdefault(g["file_id"], []).append(g)
+        else:
+            _note(on_progress, f"PGN 원본이 없어 분석 건너뜀: {g['game_id']}")
+            try:
+                db.set_game_analysis_status(g["game_id"], "failed", error="canonical PGN 없음",
+                                            finished_at=__import__("time").time_ns() // 1_000_000_000)
+            except Exception:
+                pass
+    for fid, games in legacy_by_file.items():
+        groups.append({"file_id": fid, "games": games, "text": None})
 
     stats = {"games": 0, "mistakes": 0, "problems": 0, "filled": 0}
     total_games = len(pending)
     service = None
-    if any(not fid.startswith("local:") for fid in by_file):
+    if any(gr["text"] is None and not gr["file_id"].startswith("local:") for gr in groups):
         service = drive.build_service()
     try:
         with engine_mod.Stockfish(
             sf_path, depth, threads=threads or None, hash_mb=hash_mb
         ) as sf:
             _note(on_progress, f"분석 시작 (depth {depth}, 스레드 {sf.threads})")
-            for file_id, games in by_file.items():
+            for group in groups:
+                file_id, games = group["file_id"], group["games"]
                 if is_cancelled and is_cancelled():
                     raise InterruptedError("작업이 중단되었습니다.")
-                # PGN 을 옮기거나 드라이브 접근이 끊겨도 나머지 게임 분석은 계속된다.
-                try:
-                    if file_id.startswith("local:"):
-                        with open(file_id[len("local:") :], "r", encoding="utf-8", errors="replace") as f:
-                            text = f.read()
-                    else:
-                        text = drive.read_text(service, file_id)
-                except Exception as exc:
-                    _note(on_progress, f"PGN 읽기 실패, 건너뜀: {os.path.basename(file_id)} ({exc})")
-                    continue
+                if group["text"] is not None:
+                    text = group["text"]
+                else:
+                    # 옛 게임: PGN 을 옮기거나 드라이브 접근이 끊겨도 나머지는 계속된다.
+                    try:
+                        if file_id.startswith("local:"):
+                            with open(file_id[len("local:") :], "r", encoding="utf-8", errors="replace") as f:
+                                text = f.read()
+                        else:
+                            text = drive.read_text(service, file_id)
+                    except Exception as exc:
+                        _note(on_progress, f"PGN 읽기 실패, 건너뜀: {os.path.basename(file_id)} ({exc})")
+                        for g in games:
+                            try:
+                                db.set_game_analysis_status(g["game_id"], "failed", error=str(exc)[:500],
+                                                            finished_at=__import__("time").time_ns() // 1_000_000_000)
+                            except Exception:
+                                pass
+                        continue
 
                 wanted = {g["game_id"] for g in games}
                 for game in parser.iter_games(text):
@@ -780,7 +848,10 @@ def analyze_mistakes(
                         raise InterruptedError("작업이 중단되었습니다.")
                     gid = parser.game_id(game)
                     if gid not in wanted:
-                        continue
+                        if group["text"] is not None and len(games) == 1:
+                            gid = games[0]["game_id"]
+                        else:
+                            continue
                     if db.is_excluded_game(gid) or not parser.is_standard_game(game):
                         _remember_excluded(game, parser.variant_name(game))
                         db.delete_game_cascade(gid)
@@ -793,6 +864,7 @@ def analyze_mistakes(
                         pass
                     cache_hits = 0
                     cache_misses = 0
+                    last_options_hash = ""
                     try:
                         lines = parser.extract_user_lines(
                             game, source=gsource, username=username, fallback_color=fallback
@@ -814,11 +886,12 @@ def analyze_mistakes(
                                 move = board.parse_san(ln.san)
                             except ValueError:
                                 continue
-                            res, cache_hit = _find_mistake_cached(
+                            res, cache_hit, prov = _find_mistake_cached_provenance(
                                 sf, sf_path, ln.fen_before, move.uci(),
                                 threshold=threshold, depth=depth, skip_lost=skip_lost,
-                                on_evaluation=lambda loss: db.save_decision_loss(gid, ln.ply, loss),
+                                on_evaluation=lambda loss, _gid=gid, _ply=ln.ply: db.save_decision_loss(_gid, _ply, loss),
                             )
+                            last_options_hash = prov.get("options_hash", "")
                             if cache_hit:
                                 cache_hits += 1
                             else:
@@ -827,13 +900,17 @@ def analyze_mistakes(
                                 dec = db.get_decision(gid, ln.ply)
                                 db.save_engine_evaluation(
                                     gid, dec["id"] if dec else None, fen=ln.fen_before,
-                                    played_uci=move.uci(), best_san=res.best_san if res else "",
-                                    loss=res.loss if res else None,
-                                    eval_before=res.eval_before if res else None,
-                                    eval_after=res.eval_after if res else None,
+                                    played_uci=move.uci(),
+                                    best_san=res.best_san if res else prov.get("best_san", ""),
+                                    loss=res.loss if res else prov.get("loss"),
+                                    eval_before=res.eval_before if res else prov.get("eval_before"),
+                                    eval_after=res.eval_after if res else prov.get("eval_after"),
                                     engine_name=getattr(sf, "engine_name", "") or os.path.basename(sf.path),
                                     engine_version=getattr(sf, "engine_version", "") or "",
-                                    depth=depth, cache_hit=cache_hit)
+                                    depth=depth, cache_hit=cache_hit,
+                                    multipv=prov.get("multipv", 3),
+                                    options_hash=prov.get("options_hash", ""),
+                                    candidates=prov.get("candidates") or [])
                             except Exception:
                                 pass
                             if res is None:
@@ -888,6 +965,7 @@ def analyze_mistakes(
                                 cache_hits=cache_hits,
                                 cache_misses=cache_misses,
                                 engine_version=getattr(sf, "engine_version", "") or "",
+                                multipv=3, options_hash=last_options_hash,
                             )
                         except Exception:
                             pass
@@ -907,10 +985,13 @@ def analyze_mistakes(
                 _note(on_progress, f"상대 응수 채우기 실패: {exc}")
     except InterruptedError:
         try:
-            still = db.games_needing_analysis(source)
-            for g in still:
+            for g in pending:
                 try:
-                    db.set_game_analysis_status(g["game_id"], "cancelled", finished_at=__import__("time").time_ns() // 1_000_000_000)
+                    status = db.get_game_analysis_status(g["game_id"])
+                    if status.get("analysis_status") != "done" and not status.get("analyzed"):
+                        db.set_game_analysis_status(g["game_id"], "cancelled", finished_at=__import__("time").time_ns() // 1_000_000_000)
+                    elif status.get("analysis_status") == "running":
+                        db.set_game_analysis_status(g["game_id"], "cancelled", finished_at=__import__("time").time_ns() // 1_000_000_000)
                 except Exception:
                     pass
         except Exception:
