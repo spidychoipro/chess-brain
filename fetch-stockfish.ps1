@@ -13,7 +13,9 @@ if (Test-Path $exe) {
     exit 0
 }
 
-$api = "https://api.github.com/repos/official-stockfish/Stockfish/releases/latest"
+$pinnedTag = "sf_19"
+$pinnedSha256 = "3c8bf1f9ea66a09350a40df4f632288285ac206d99f33ab5842c408fc30b48a7"
+$api = "https://api.github.com/repos/official-stockfish/Stockfish/releases/tags/$pinnedTag"
 $release = Invoke-RestMethod -Uri $api -Headers @{ "User-Agent" = "chess-brain" }
 $asset = $release.assets | Where-Object { $_.name -eq "stockfish-windows-x86-64-universal.zip" } | Select-Object -First 1
 if (-not $asset) { throw "공식 릴리스에서 Windows 범용 빌드를 찾지 못했다." }
@@ -21,6 +23,9 @@ if (-not $asset) { throw "공식 릴리스에서 Windows 범용 빌드를 찾지
 $tmp = Join-Path $env:TEMP "chess-brain-stockfish.zip"
 Write-Host "받는 중: $($asset.name) ($([math]::Round($asset.size / 1MB))MB)"
 Invoke-WebRequest -Uri $asset.browser_download_url -OutFile $tmp -UseBasicParsing
+$actualSha256 = (Get-FileHash -Algorithm SHA256 $tmp).Hash.ToLowerInvariant()
+if ($actualSha256 -ne $pinnedSha256) { Remove-Item $tmp -Force -ErrorAction SilentlyContinue; throw "Stockfish 체크섬 불일치: expected $pinnedSha256, got $actualSha256" }
+Write-Host "체크섬 검증 완료: $actualSha256"
 
 $unpack = Join-Path $env:TEMP "chess-brain-stockfish-unpack"
 if (Test-Path $unpack) { Remove-Item $unpack -Recurse -Force }

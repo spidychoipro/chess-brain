@@ -12,7 +12,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from core import curriculum, db
+from core import coach, curriculum, db
 from core.utils import loss_label
 from ui import theme
 
@@ -63,8 +63,10 @@ class StatsTab(QWidget):
         layout.addLayout(toolbar)
         layout.addWidget(summary)
         layout.addWidget(theme.label("패턴별 기회 대비 결과", role="h2"))
-        self.lbl_tip = theme.label("", role="small")
+        self.lbl_tip = theme.label("", role="small"); self.lbl_tip.setWordWrap(True)
         layout.addWidget(self.lbl_tip)
+        self.lbl_next = theme.label("", role="small"); self.lbl_next.setWordWrap(True)
+        layout.addWidget(self.lbl_next)
         layout.addWidget(self.table, 1)
 
         self.cb_source.currentIndexChanged.connect(self.refresh)
@@ -78,6 +80,9 @@ class StatsTab(QWidget):
         self.lbl_acc_caption.setText(
             "기회 대비 큰 손실 비율 · 표본이 30회 이상 쌓인 패턴만 강한 결론으로 표시"
         )
+        trends = coach.growth_trends(source=src); cards = trends.get("cards", [])[:3]
+        self.lbl_next.setText("성장 추세\n" + ("\n".join(c["message"] for c in cards) if cards else "아직 추세를 판단할 표본이 없습니다.")
+            + f"\n다음 행동: {trends.get('next_action','')}\n{trends.get('rating_note','')}")
         rows = curriculum.opportunity_rows(result)
         self.table.setRowCount(0)
         for vals in rows:
