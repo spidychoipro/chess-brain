@@ -941,8 +941,10 @@ def _analyze_mistakes_impl(
     groups: List[Dict[str, Any]] = []
     legacy_by_file: Dict[str, List[Dict[str, Any]]] = {}
     for g in pending:
-        if (g.get("pgn_text") or "").strip():
-            groups.append({"file_id": g.get("file_id") or "", "games": [g], "text": g["pgn_text"]})
+        if g.get("has_pgn") or (g.get("pgn_text") or "").strip():
+            # 본문은 차례가 올 때 하나씩 읽는다 (#213).
+            groups.append({"file_id": g.get("file_id") or "", "games": [g],
+                           "text": (g.get("pgn_text") or None), "lazy_pgn": True})
         elif g.get("file_id"):
             legacy_by_file.setdefault(g["file_id"], []).append(g)
         else:
@@ -958,7 +960,7 @@ def _analyze_mistakes_impl(
     stats = {"games": 0, "mistakes": 0, "problems": 0, "filled": 0}
     total_games = len(pending)
     service = None
-    if any(gr["text"] is None and not gr["file_id"].startswith("local:") for gr in groups):
+    if any(gr["text"] is None and not gr.get("lazy_pgn") and not gr["file_id"].startswith("local:") for gr in groups):
         service = drive.build_service()
     try:
         with engine_mod.Stockfish(
@@ -969,7 +971,9 @@ def _analyze_mistakes_impl(
                 file_id, games = group["file_id"], group["games"]
                 if is_cancelled and is_cancelled():
                     raise InterruptedError("작업이 중단되었습니다.")
-                if group["text"] is not None:
+                if group.get("lazy_pgn"):
+                    text = group["text"] or db.get_game_pgn(games[0]["game_id"])
+                elif group["text"] is not None:
                     text = group["text"]
                 else:
                     # 옛 게임: PGN 을 옮기거나 드라이브 접근이 끊겨도 나머지는 계속된다.
@@ -995,7 +999,7 @@ def _analyze_mistakes_impl(
                         raise InterruptedError("작업이 중단되었습니다.")
                     gid = parser.game_id(game)
                     if gid not in wanted:
-                        if group["text"] is not None and len(games) == 1:
+                        if (group["text"] is not None or group.get("lazy_pgn")) and len(games) == 1:
                             gid = games[0]["game_id"]
                         else:
                             continue
@@ -1132,15 +1136,7 @@ def _analyze_mistakes_impl(
                 _note(on_progress, f"상대 응수 채우기 실패: {exc}")
     except InterruptedError:
         try:
-            for g in pending:
-                try:
-                    status = db.get_game_analysis_status(g["game_id"])
-                    if status.get("analysis_status") != "done" and not status.get("analyzed"):
-                        db.set_game_analysis_status(g["game_id"], "cancelled", finished_at=__import__("time").time_ns() // 1_000_000_000)
-                    elif status.get("analysis_status") == "running":
-                        db.set_game_analysis_status(g["game_id"], "cancelled", finished_at=__import__("time").time_ns() // 1_000_000_000)
-                except Exception:
-                    pass
+            db.mark_analysis_cancelled([g["game_id"] for g in pending])
         except Exception:
             pass
         _note(on_progress, "분석이 중단되었습니다. 남은 게임은 다시 실행할 수 있습니다.")

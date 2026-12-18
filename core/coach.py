@@ -135,9 +135,35 @@ def _records_from_db(source=None):
           WHERE {' AND '.join(where)}""",params).fetchall(); return [dict(r) for r in rows]
     finally: conn.close()
 
-def pattern_period_metrics(records=None,weeks=4,now=None,source=None):
-    rows=list(records) if records is not None else _records_from_db(source)
+def pattern_period_metrics(records=None,weeks=4,now=None,source=None,phase=None):
     now=now_ts() if now is None else int(now); span=weeks*7*86400; groups={}
+    if records is None:
+        # #213: 관찰 행 전체를 가져오지 않고 패턴×기간 집계만 받는다.
+        where=["dl.label_type='opportunity'","dl.label_key<>'missed_capture'"]; params=[now-span,now-2*span,BIG_LOSS]
+        if source in("bot","human"): where.append("d.source=?"); params.append(source)
+        if phase: where.append("d.phase=?"); params.append(phase)
+        conn=db.connect()
+        try:
+            rows=conn.execute(f"""SELECT dl.label_key pattern,
+              CASE WHEN COALESCE(d.created_at,0)>=? THEN 'recent'
+                   WHEN COALESCE(d.created_at,0)>=? THEN 'prior' ELSE 'older' END period,
+              COUNT(*) opportunities,
+              SUM(CASE WHEN COALESCE(d.engine_loss,m.loss) IS NOT NULL THEN 1 ELSE 0 END) measured,
+              SUM(CASE WHEN COALESCE(d.engine_loss,m.loss)>=? THEN 1 ELSE 0 END) big_losses,
+              COALESCE(SUM(COALESCE(d.engine_loss,m.loss)),0) loss_sum
+              FROM decision_labels dl JOIN decisions d ON d.id=dl.decision_id
+              LEFT JOIN mistakes m ON m.source_game_id=d.game_id AND m.ply=d.ply AND m.excluded=0
+              WHERE {' AND '.join(where)} GROUP BY dl.label_key, period""",params).fetchall()
+        finally: conn.close()
+        for r in rows:
+            g=groups.setdefault(r["pattern"],{"pattern":r["pattern"],"label":_label(r["pattern"])})
+            for key in("all",r["period"]):
+                b=g.setdefault(key,{"opportunities":0,"measured":0,"big_losses":0,"loss_sum":0.0})
+                b["opportunities"]+=int(r["opportunities"] or 0); b["measured"]+=int(r["measured"] or 0)
+                b["big_losses"]+=int(r["big_losses"] or 0); b["loss_sum"]+=float(r["loss_sum"] or 0)
+        rows=[]
+    else:
+        rows=list(records)
     for rec in rows:
         pattern=rec.get("pattern") or rec.get("label_key") or ""
         if not pattern: continue
@@ -208,7 +234,39 @@ def time_pressure_line(metrics=None,**kwargs):
             f"{part('정상','normal')} · {part('clock 없음','unknown')}")
 
 def time_pressure_metrics(records=None,threshold=30.0,source=None):
-    rows=list(records) if records is not None else _records_from_db(source)
+    if records is None:
+        # #213: 구간×패턴 집계만 SQL로 받는다.
+        where=["dl.label_type='opportunity'","dl.label_key<>'missed_capture'"]
+        params=[threshold,BIG_LOSS]
+        if source in("bot","human"): where.append("d.source=?"); params.append(source)
+        conn=db.connect()
+        try:
+            agg=conn.execute(f"""SELECT CASE WHEN d.clock_seconds IS NULL THEN 'unknown'
+                WHEN d.clock_seconds<? THEN 'pressure' ELSE 'normal' END bucket,
+                dl.label_key pattern, COUNT(*) opportunities,
+                SUM(CASE WHEN COALESCE(d.engine_loss,m.loss) IS NOT NULL THEN 1 ELSE 0 END) measured,
+                SUM(CASE WHEN COALESCE(d.engine_loss,m.loss)>=? THEN 1 ELSE 0 END) big_losses,
+                COALESCE(SUM(COALESCE(d.engine_loss,m.loss)),0) loss_sum
+                FROM decision_labels dl JOIN decisions d ON d.id=dl.decision_id
+                LEFT JOIN mistakes m ON m.source_game_id=d.game_id AND m.ply=d.ply AND m.excluded=0
+                WHERE {' AND '.join(where)} GROUP BY bucket, dl.label_key""",params).fetchall()
+        finally: conn.close()
+        buckets={k:{"opportunities":0,"measured":0,"big_losses":0,"loss_sum":0.0} for k in("pressure","normal","unknown")}
+        by_pattern={}
+        for r in agg:
+            b=buckets[r["bucket"]]; b["opportunities"]+=int(r["opportunities"] or 0)
+            b["measured"]+=int(r["measured"] or 0); b["big_losses"]+=int(r["big_losses"] or 0)
+            b["loss_sum"]+=float(r["loss_sum"] or 0)
+            if r["bucket"]=="pressure":
+                pp=by_pattern.setdefault(r["pattern"] or "tactic",{"pressure_measured":0,"pressure_big":0})
+                pp["pressure_measured"]+=int(r["measured"] or 0); pp["pressure_big"]+=int(r["big_losses"] or 0)
+        for b in buckets.values():
+            b["error_rate"]=b["big_losses"]/b["measured"] if b["measured"] else None
+            b["avg_loss"]=b["loss_sum"]/b["measured"] if b["measured"] else None; b.pop("loss_sum")
+        enabled=buckets["pressure"]["measured"]+buckets["normal"]["measured"]>0
+        return {"enabled":enabled,"threshold_seconds":threshold,"buckets":buckets,"by_pattern":by_pattern,
+                "message":"시간 압박 구간을 분리해 표시합니다." if enabled else "clock 데이터가 없어 시간 압박 구간은 비활성입니다."}
+    rows=list(records)
     buckets={k:{"opportunities":0,"measured":0,"big_losses":0,"loss_sum":0.0} for k in("pressure","normal","unknown")}
     by_pattern=defaultdict(lambda:{"pressure_measured":0,"pressure_big":0})
     for rec in rows:
@@ -236,28 +294,41 @@ def exploration_topics(limit=5):
              "reason":f"탐색에서 {_label(t)} 유형을 궁금해해 다음 세션 주제로 반영"} for t,c in counts.most_common(limit)]
 
 def opening_personalization(source=None,limit=10):
-    groups={}
-    for rec in _records_from_db(source):
-        name=(rec.get("opening") or rec.get("eco") or "오프닝 미상").strip() or "오프닝 미상"
-        g=groups.setdefault(name,{"opening":name,"eco":rec.get("eco") or "","opportunities":0,"measured":0,"big_losses":0,"loss_sum":0.0,"representative_fen":rec.get("fen_before")})
-        g["opportunities"]+=1
-        if rec.get("loss") is not None:
-            loss=float(rec["loss"]); g["measured"]+=1; g["big_losses"]+=int(loss>=BIG_LOSS); g["loss_sum"]+=loss
-            if loss>=BIG_LOSS: g["representative_fen"]=rec.get("fen_before")
+    # #213: 오프닝별 집계만 SQL로 받는다 (대표 FEN은 큰 손실 국면 우선).
+    where=["dl.label_type='opportunity'","dl.label_key<>'missed_capture'"]; params=[BIG_LOSS]
+    if source in("bot","human"): where.append("d.source=?"); params.append(source)
+    conn=db.connect()
+    try:
+        rows=conn.execute(f"""SELECT COALESCE(NULLIF(TRIM(COALESCE(g.opening,'')),''),NULLIF(TRIM(COALESCE(g.eco,'')),''),'오프닝 미상') opening,
+            COALESCE(g.eco,'') eco, COUNT(*) opportunities,
+            SUM(CASE WHEN COALESCE(d.engine_loss,m.loss) IS NOT NULL THEN 1 ELSE 0 END) measured,
+            SUM(CASE WHEN COALESCE(d.engine_loss,m.loss)>=? THEN 1 ELSE 0 END) big_losses,
+            COALESCE(SUM(COALESCE(d.engine_loss,m.loss)),0) loss_sum,
+            MAX(CASE WHEN COALESCE(d.engine_loss,m.loss)>={BIG_LOSS} THEN d.fen_before END) big_fen,
+            MAX(d.fen_before) any_fen
+            FROM decision_labels dl JOIN decisions d ON d.id=dl.decision_id
+            LEFT JOIN games g ON g.game_id=d.game_id
+            LEFT JOIN mistakes m ON m.source_game_id=d.game_id AND m.ply=d.ply AND m.excluded=0
+            WHERE {' AND '.join(where)} GROUP BY opening, eco""",params).fetchall()
+    finally: conn.close()
     out=[]
-    for g in groups.values():
+    for r in rows:
+        g={"opening":r["opening"],"eco":r["eco"] or "","opportunities":int(r["opportunities"] or 0),
+           "measured":int(r["measured"] or 0),"big_losses":int(r["big_losses"] or 0),
+           "representative_fen":r["big_fen"] or r["any_fen"]}
+        loss_sum=float(r["loss_sum"] or 0)
         g["error_rate"]=g["big_losses"]/g["measured"] if g["measured"] else None
-        g["avg_loss"]=g["loss_sum"]/g["measured"] if g["measured"] else None
-        g["sample"]=curriculum.sample_band(g["measured"]); g.pop("loss_sum"); out.append(g)
+        g["avg_loss"]=loss_sum/g["measured"] if g["measured"] else None
+        g["sample"]=curriculum.sample_band(g["measured"]); out.append(g)
     out.sort(key=lambda x:(-(x["error_rate"] or -1),-x["opportunities"])); return out[:limit]
 
 def endgame_curriculum(source=None):
-    rows=[r for r in _records_from_db(source) if(r.get("phase") or "")=="endgame"]
-    metrics=pattern_period_metrics(rows)
-    return {"opportunities":len(rows),"patterns":metrics["patterns"],
+    metrics=pattern_period_metrics(source=source,phase="endgame")
+    total=sum(p["all"]["opportunities"] for p in metrics["patterns"])
+    return {"opportunities":total,"patterns":metrics["patterns"],
       "sample":curriculum.sample_band(sum(p["all"]["measured"] for p in metrics["patterns"])),
       "training":["킹 중앙화","폰 엔드게임 대조","룩 엔드게임 체크 거리"],"checklist":CHECKLISTS["endgame"],
-      "message":"엔드게임 약점을 다른 패턴과 섞지 않고 표시합니다." if rows else "아직 엔드게임 기회 기록이 없습니다."}
+      "message":"엔드게임 약점을 다른 패턴과 섞지 않고 표시합니다." if total else "아직 엔드게임 기회 기록이 없습니다."}
 
 def time_management_prescription(metrics=None):
     metrics=metrics or time_pressure_metrics(); pressure=metrics["buckets"]["pressure"]; normal=metrics["buckets"]["normal"]

@@ -15,6 +15,10 @@ from pathlib import Path
 from core import utils
 
 KEEP = 5
+# #213: GB 단위 DB에서 사본 5개는 저장공간을 잡아먹는다. 하루 1회만 새로
+# 뜨고, 총량이 상한을 넘으면 최신 1개만 남기고 오래된 것부터 지운다.
+MAX_TOTAL_BYTES = 1024 * 1024 * 1024
+MIN_INTERVAL_SECONDS = 24 * 3600
 _rotated = False
 
 
@@ -43,13 +47,24 @@ def rotate() -> None:
         stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
 
         db_file = folder.parent / "app.db"
-        if db_file.is_file():
+        existing = sorted(folder.glob("app-*.db"))
+        fresh = bool(existing) and (
+            datetime.now().timestamp() - existing[-1].stat().st_mtime
+            < MIN_INTERVAL_SECONDS)
+        if db_file.is_file() and not fresh:
             shutil.copy2(db_file, folder / f"app-{stamp}.db")
         cfg_file = utils.config_dir() / "config.json"
         if cfg_file.is_file():
             write_redacted_config(cfg_file, folder / f"config-{stamp}.json")
 
         _prune(folder, "app-*.db")
+        backups = sorted(folder.glob("app-*.db"))
+        while len(backups) > 1 and sum(f.stat().st_size for f in backups) > MAX_TOTAL_BYTES:
+            try:
+                backups[0].unlink()
+            except OSError:
+                break
+            backups = backups[1:]
         _prune(folder, "config-*.json")
     except Exception:
         # 디스크가 꽉 찼거나 권한이 없어도 학습은 계속돼야 한다.
@@ -86,6 +101,11 @@ def restore_backup(backup_file: Path) -> Path:
     if dest.is_file():
         snap=backup_dir(); snap.mkdir(parents=True,exist_ok=True)
         shutil.copy2(dest, snap/f"pre-restore-{datetime.now():%Y%m%d-%H%M%S-%f}{dest.suffix}")
+    try:
+        from core import db as _db
+        _db.close_pooled()
+    except Exception:
+        pass
     tmp=dest.with_suffix(dest.suffix+".restore-tmp")
     if dest.suffix==".json" and dest.is_file():
         # 가려진 백업 복구가 현재 비밀값을 조용히 지우지 않게 병합한다.
