@@ -87,6 +87,9 @@ class SettingsTab(QWidget):
         self.btn_history_download = QPushButton("전체 대국 공식 다운로드로 가져오기")
         self.btn_history_download.setProperty("variant", "primary")
         self.btn_history_download.clicked.connect(self._history_download)
+        self.lbl_completeness = theme.label(
+            "확보 현황을 확인하는 중…", role="muted")
+        self.lbl_completeness.setWordWrap(True)
         self.lbl_history_help = theme.label(
             "봇 목록 조회가 막힐 때 쓰는 길이에요. 처음 한 번 앱 전용 브라우저에서 "
             "Chess.com에 직접 로그인하면, 이후에는 Game History를 페이지 단위로 "
@@ -205,6 +208,7 @@ class SettingsTab(QWidget):
                 role="muted",
             )
         )
+        cch.addWidget(self.lbl_completeness)
         cch.addWidget(self.chk_auto_fetch)
         cch.addWidget(self.chk_history_fallback)
         cch.addWidget(self.lbl_history_help)
@@ -502,8 +506,17 @@ class SettingsTab(QWidget):
         self._set_status(note, "accent")
 
     def refresh(self) -> None:
-        """탭에 들어올 때마다 마운트 상태를 실제와 맞춘다."""
+        """탭에 들어올 때마다 마운트/확보 상태를 실제와 맞춘다."""
         self._refresh_mount_status()
+        self._refresh_completeness()
+
+    def _refresh_completeness(self, snapshot=None) -> None:
+        try:
+            from core import pipeline, sync_status
+            snap = snapshot or pipeline.completeness_snapshot()
+            self.lbl_completeness.setText(sync_status.format_snapshot(snap))
+        except Exception as exc:
+            self.lbl_completeness.setText(f"확보 현황 확인 실패: {exc}")
 
     def _load_into_widgets(self) -> None:
         c = self.cfg
@@ -534,6 +547,7 @@ class SettingsTab(QWidget):
         idx = self.cb_mode.findData(cfg_mod.get(c, "training.default_mode", "recall"))
         self.cb_mode.setCurrentIndex(idx if idx >= 0 else 0)
         self._refresh_mount_status()
+        self._refresh_completeness()
         # 경로가 비어 있으면 흔한 자리만 훑어 자동으로 채워둔다(빠른 탐색).
         if not self.in_stockfish.text().strip():
             self._detect_stockfish(quick=True)
@@ -629,7 +643,8 @@ class SettingsTab(QWidget):
             if result.get("complete"):
                 return (f"공식 전체 다운로드 완료 · {result.get('pages_done', 0)}페이지 · "
                         f"새 대국 {result.get('new_games', 0)}판 "
-                        f"(봇 {result.get('bot_games', 0)} · 사람 {result.get('human_games', 0)})")
+                        f"(봇 {result.get('bot_games', 0)} · 사람 {result.get('human_games', 0)}) · "
+                        f"{result.get('sync_status_text', '')}")
             return result.get("error") or "공식 전체 다운로드 미완료 — 다시 누르면 이어서 받습니다."
         if result.get("mounted"):
             return f"드라이브 마운트됨: {result.get('mount_point', '')}"
@@ -640,6 +655,11 @@ class SettingsTab(QWidget):
         if "problems" in result and "files" not in result:
             tail = f" · 내려받음 {result['downloaded']}" if "downloaded" in result else ""
             return f"게임 {result.get('games', 0)} · 새 문제 {result.get('problems', 0)}{tail}{variant_tail}"
+        if result.get("sync_status_text"):
+            warnings = result.get("warnings") or []
+            tail = f" · {warnings[0]}" if warnings else ""
+            return (f"새 게임 {result.get('new_games', 0)} · "
+                    f"{result['sync_status_text']}{tail}")
         if "files" in result:
             fetched = int(result.get("fetched", 0) or 0)
             head = f"chess.com {fetched}개 받음 · " if fetched else ""
@@ -1032,5 +1052,14 @@ class SettingsTab(QWidget):
 
     def _on_done(self, result: dict) -> None:
         self._log(f"완료: {result}")
-        self._set_status(f"완료 — {self._summarize(result)}", "success")
+        incomplete = bool(result.get("history_download_recommended")) or (
+            "completeness" in result
+            and not (result.get("completeness") or {}).get("complete"))
+        self._set_status(
+            f"{'미완료' if incomplete else '완료'} — {self._summarize(result)}",
+            "accent" if incomplete else "success")
+        if isinstance(result.get("completeness"), dict):
+            self._refresh_completeness(result["completeness"])
+        else:
+            self._refresh_completeness()
         self.config_saved.emit()

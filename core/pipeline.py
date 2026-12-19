@@ -799,6 +799,35 @@ def _drive_and_local(cfg, result, on_progress, is_cancelled):
     return True
 
 
+def _attach_completeness(result: Dict[str, Any]) -> Dict[str, Any]:
+    """동기화 결과에 확보 현황을 붙이고 다음 실행용으로 저장한다 (#227)."""
+    from core import chesscom as chesscom_mod, sync_status
+    try:
+        counts = db.game_classification_counts()
+    except Exception:
+        counts = {"total": 0, "human": 0, "bot": 0, "unknown": 0}
+    snapshot = sync_status.build_snapshot(
+        counts, chesscom_mod.load_sync_state(), result)
+    result["completeness"] = snapshot
+    result["sync_status_text"] = sync_status.format_snapshot(
+        snapshot, compact=True)
+    result["history_download_recommended"] = bool(
+        snapshot.get("history_download_recommended"))
+    try:
+        chesscom_mod.update_sync_state("completeness", **snapshot)
+    except Exception:
+        pass
+    return result
+
+
+def completeness_snapshot() -> Dict[str, Any]:
+    """설정 화면용 현재 확보 현황 (#227)."""
+    from core import chesscom as chesscom_mod, sync_status
+    db.init_db()
+    return sync_status.build_snapshot(
+        db.game_classification_counts(), chesscom_mod.load_sync_state(), {})
+
+
 def _auto_catch_up_impl(
     cfg: Dict[str, Any], on_progress: Progress = None, fetch_all: bool = False,
     is_cancelled=None,
@@ -823,7 +852,7 @@ def _auto_catch_up_impl(
         "bot_cooldown": False, "full_complete": False,
         "human_listed": 0, "human_known": 0, "human_missing": 0,
         "human_failed": 0, "bot_listed": 0, "bot_known": 0,
-        "bot_failed": 0,
+        "bot_failed": 0, "history_download_recommended": False,
     }
     _check_cancelled(is_cancelled)
     auto = bool(cfg_mod.get(cfg, "chesscom.auto_fetch", False)
@@ -831,7 +860,7 @@ def _auto_catch_up_impl(
     if not root and not auto:
         result["warnings"].append(
             "로컬 PGN 폴더도 chess.com 자동 동기화도 설정되지 않아 건너뛰었어요.")
-        return result
+        return _attach_completeness(result)
 
     def _reconcile():
         def _ingest_month(pgn_text, month_url):
@@ -856,6 +885,8 @@ def _auto_catch_up_impl(
         result["human_known"] = int(rec.get("games_known") or 0)
         result["human_missing"] = int(rec.get("games_missing") or rec.get("missing") or 0)
         result["human_failed"] = int(rec.get("failed") or 0)
+        if rec.get("ok") and int(rec.get("months_total") or 0) == int(rec.get("months_all") or -1):
+            result["expected_human"] = result["human_listed"]
         if rec.get("error"):
             result["warnings"].append(rec["error"])
         return rec
@@ -867,6 +898,12 @@ def _auto_catch_up_impl(
         수동 버튼은 설정과 무관하게 언제든 쓸 수 있다.
         """
         if not cfg_mod.get(cfg, "chesscom.history_download_fallback", False):
+            result["history_download_recommended"] = True
+            guidance = ("봇 목록 조회가 막혀 전체 확보를 확인할 수 없어요. "
+                        "상단의 '공식 전체 다운로드' 버튼을 누르거나 설정에서 "
+                        "자동 fallback을 켜세요.")
+            if guidance not in result["warnings"]:
+                result["warnings"].append(guidance)
             return None
         from core import history_download
         # 전체 다운로드를 자동 동기화마다 반복하지 않는다. 최근 모드에서는
@@ -893,15 +930,18 @@ def _auto_catch_up_impl(
         result["bot_new_games"] += int(hist.get("bot_games") or 0)
         result["problems"] += int(hist.get("problems") or 0)
         result["errors"] += int(hist.get("errors") or 0)
-        result["bot_listed"] = int(hist.get("games") or 0)
         result["bot_failed"] = int(hist.get("errors") or 0)
         if hist.get("complete"):
+            counts = db.game_classification_counts()
+            result["expected_human"] = counts["human"]
+            result["expected_bot"] = counts["bot"]
             result["bot_cooldown"] = False
             chesscom_mod.update_sync_state("bot", status="ok", error="", until="")
             return {"ok": True, "complete": True, "errors": hist.get("errors", 0),
                     "bot_cooldown": False, "history_download": True}
         if hist.get("error"):
             result["warnings"].append(hist["error"])
+        result["history_download_recommended"] = True
         return {"ok": False, "complete": False, "bot_cooldown": True,
                 "history_download": True, "error": hist.get("error", "")}
 
@@ -947,6 +987,8 @@ def _auto_catch_up_impl(
             if fallback is not None:
                 return fallback
         elif bot.get("complete"):
+            if full:
+                result["expected_bot"] = result["bot_listed"]
             chesscom_mod.update_sync_state("bot", status="ok", error="", until="")
         if bot.get("error"):
             result["warnings"].append(bot["error"])
@@ -976,7 +1018,7 @@ def _auto_catch_up_impl(
             chesscom_mod.update_sync_state(
                 "full", status="partial",
                 error="봇/사람 전체 확인이 끝나지 않아 다음에 이어서 합니다")
-    return result
+    return _attach_completeness(result)
 
 
 def mount_drive(cfg: Dict[str, Any], on_progress: Progress = None) -> Dict[str, Any]:
@@ -1790,8 +1832,21 @@ def download_all_history(cfg, on_progress=None, is_cancelled=None):
     db.init_db()
     purge_existing_variant_games(on_progress)
     with jobs.named_job("sync", "가져오기"):
-        return history_download.download_all_history(
+        result = history_download.download_all_history(
             cfg, on_progress=on_progress, is_cancelled=is_cancelled)
+    from core import chesscom as chesscom_mod
+    if result.get("complete"):
+        counts = db.game_classification_counts()
+        result["expected_human"] = counts["human"]
+        result["expected_bot"] = counts["bot"]
+        result["full_complete"] = True
+        chesscom_mod.update_sync_state("bot", status="ok", error="", until="")
+        chesscom_mod.mark_full_fetch()
+    else:
+        result["history_download_recommended"] = True
+        if result.get("error"):
+            result.setdefault("warnings", []).append(result["error"])
+    return _attach_completeness(result)
 
 def analyze_mistakes(*args, **kwargs):
     with jobs.named_job("analysis", "분석"):
