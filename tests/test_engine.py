@@ -96,5 +96,31 @@ class EngineCacheTests(unittest.TestCase):
         self.assertEqual(db.get_engine_cache(key2), {"best": "d4"})
 
 
+class EngineConsoleWindowTests(unittest.TestCase):
+    """#240: 분석 시 Stockfish 터미널 창이 열리면 안 된다."""
+
+    def test_windows_engine_starts_without_console_window(self):
+        from unittest.mock import MagicMock
+
+        with tempfile.TemporaryDirectory() as td:
+            exe = Path(td) / "stockfish.exe"
+            exe.write_bytes(b"stub")
+            fake = MagicMock()
+            fake.id = {}
+            with patch.object(engine.os, "name", "nt"), \
+                    patch.object(engine.subprocess, "CREATE_NO_WINDOW",
+                                 0x08000000, create=True), \
+                    patch.object(engine.chess.engine.SimpleEngine,
+                                 "popen_uci", return_value=fake) as popen:
+                with engine.Stockfish(str(exe)):
+                    pass
+            kw = popen.call_args.kwargs
+            self.assertTrue(kw["creationflags"] & 0x08000000)
+
+    def test_non_windows_engine_kwargs_empty(self):
+        with patch.object(engine.os, "name", "posix"):
+            self.assertEqual(engine.engine_popen_kwargs(), {})
+
+
 if __name__ == "__main__":
     unittest.main()

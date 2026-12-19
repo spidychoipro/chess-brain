@@ -74,6 +74,7 @@ def terminate_tree(proc, timeout=3):
             subprocess.run(
                 ["taskkill", "/PID", str(proc.pid), "/T", "/F"],
                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=timeout,
+                creationflags=creation_flags(),
             )
         else:
             try:

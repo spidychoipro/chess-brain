@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import os
 import shutil
+import subprocess
 from dataclasses import dataclass, field
 from typing import Any, Callable, Dict, List, Optional
 
@@ -210,6 +211,19 @@ class MistakeResult:
     mate_after: Optional[int] = None
 
 
+def engine_popen_kwargs() -> Dict[str, Any]:
+    """엔진 프로세스 실행 옵션 (#240).
+
+    앱은 windowed 빌드(console=False)라 부모 콘솔이 없고, Stockfish는
+    콘솔 실행 파일이라 플래그가 없으면 Windows가 엔진마다 새 터미널
+    창을 연다. 병렬 분석은 워커마다 엔진을 띄우므로 창이 한꺼번에
+    여러 개 열린다. CREATE_NO_WINDOW로 창 없이 실행한다.
+    """
+    if os.name == "nt":
+        return {"creationflags": getattr(subprocess, "CREATE_NO_WINDOW", 0)}
+    return {}
+
+
 class Stockfish:
     """Thin wrapper so callers don't juggle process lifecycles."""
 
@@ -233,7 +247,8 @@ class Stockfish:
         self.engine_version = ""
 
     def __enter__(self) -> "Stockfish":
-        self._engine = chess.engine.SimpleEngine.popen_uci(self.path)
+        self._engine = chess.engine.SimpleEngine.popen_uci(
+            self.path, **engine_popen_kwargs())
         ident = getattr(self._engine, "id", {}) or {}
         full = str(ident.get("name") or "").strip()
         if full:
