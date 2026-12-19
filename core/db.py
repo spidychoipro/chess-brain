@@ -1168,6 +1168,29 @@ def game_classifications() -> Dict[str, str]:
         conn.close()
 
 
+def game_classification_counts() -> Dict[str, int]:
+    """확보한 대국을 가져오기 시점 분류로 센다 (#227).
+
+    provenance가 없는 기존 대국은 human으로 추정하지 않고 unknown이다.
+    """
+    conn = connect()
+    try:
+        conn.execute(_PROVENANCE_DDL)
+        rows = conn.execute(
+            "SELECT COALESCE(p.opponent_type, 'unknown') AS opponent_type, "
+            "COUNT(*) AS c FROM games g "
+            "LEFT JOIN game_classification_provenance p ON p.game_id=g.game_id "
+            "GROUP BY COALESCE(p.opponent_type, 'unknown')").fetchall()
+        counts = {"total": 0, "human": 0, "bot": 0, "unknown": 0}
+        for row in rows:
+            kind = row["opponent_type"] if row["opponent_type"] in counts else "unknown"
+            counts[kind] += int(row["c"] or 0)
+            counts["total"] += int(row["c"] or 0)
+        return counts
+    finally:
+        conn.close()
+
+
 def chesscom_link_ids() -> set:
     """DB에 있는 chess.com 숫자 게임 ID 집합 (아카이브 대조용, #211).
 

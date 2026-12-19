@@ -119,6 +119,12 @@ class MainWindow(QMainWindow):
         self.btn_cancel.setProperty("variant", "ghost")
         self.btn_cancel.setVisible(False)
         self.btn_cancel.clicked.connect(self._cancel_auto)
+        self.btn_history_download = QPushButton("공식 전체 다운로드")
+        self.btn_history_download.setProperty("variant", "primary")
+        self.btn_history_download.setToolTip(
+            "봇 목록 조회가 막혔을 때 Chess.com Game History 전체를 공식 다운로드로 가져옵니다.")
+        self.btn_history_download.setVisible(False)
+        self.btn_history_download.clicked.connect(self._open_history_download)
         self.btn_refresh = QPushButton("새로고침")
         self.btn_refresh.setProperty("variant", "ghost")
         self.btn_refresh.clicked.connect(self._refresh_all)
@@ -129,6 +135,7 @@ class MainWindow(QMainWindow):
         header_layout.addWidget(self.lbl_sync)
         header_layout.addWidget(self.progress)
         header_layout.addWidget(self.btn_cancel)
+        header_layout.addWidget(self.btn_history_download)
         header_layout.addWidget(self.btn_update)
         header_layout.addWidget(self.btn_refresh)
 
@@ -247,6 +254,14 @@ class MainWindow(QMainWindow):
     def _goto_analyze(self, source: str) -> None:
         self._navigate("mistakes")
         self._page("mistakes")._analyze(source)
+
+    def _open_history_download(self) -> None:
+        """401 안내에서 바로 공식 전체 다운로드로 이어진다 (#227)."""
+        self._navigate("settings")
+        settings = self._page("settings")
+        settings.settings_tabs.setCurrentIndex(1)
+        settings.scroll.ensureWidgetVisible(settings.btn_history_download)
+        settings._history_download()
 
     def _check_updates(self) -> None:
         self._navigate("settings")
@@ -412,22 +427,26 @@ class MainWindow(QMainWindow):
         self.progress.setVisible(False)
         self.btn_cancel.setVisible(False)
         new = int(result.get("new_games", 0) or 0)
-        fetched = int(result.get("fetched", 0) or 0)
         if new:
-            self.lbl_sync.setText(f"새 대국 {new}개 가져옴")
             self.show_toast(f"방치한 사이 대국 {new}개를 가져왔어요.")
-        elif fetched:
-            self.lbl_sync.setText(f"chess.com PGN {fetched}개 받음 · 이미 있는 대국")
-        else:
-            self.lbl_sync.setText("새 대국 없음 · 최신 상태")
+        # "최신 상태"라고 단정하지 않고 확보/예상/미완료 이유를 보여준다.
+        status = str(result.get("sync_status_text") or "").strip()
+        if not status:
+            status = f"새 대국 {new}개 가져옴" if new else "새 대국 없음"
+        if new:
+            status = f"새 대국 {new}개 · {status}"
         excluded = int(result.get("skipped_variant", 0) or 0) + int(
             result.get("purged_variant", 0) or 0
         )
         if excluded:
-            self.lbl_sync.setText(self.lbl_sync.text() + f" · 변종 제외 {excluded}개")
+            status += f" · 변종 제외 {excluded}개"
         warnings = result.get("warnings") or []
         if warnings:
-            self.lbl_sync.setText(self.lbl_sync.text() + " · " + str(warnings[0]))
+            status += " · " + str(warnings[0])
+        self.lbl_sync.setText(status)
+        self.lbl_sync.setToolTip(status)
+        self.btn_history_download.setVisible(
+            bool(result.get("history_download_recommended")))
         self._refresh_all()
 
     def closeEvent(self, event) -> None:  # noqa: N802 - Qt name

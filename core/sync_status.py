@@ -1,0 +1,161 @@
+"""대국 확보 completeness 표시 (#227).
+
+동기화 성공/실패 한 줄만으로는 전체 대국이 확보됐는지 알 수 없다.
+이 모듈은 DB에 실제로 있는 분류 건수와 마지막으로 확인한 목록 수를
+합쳐, 모르는 값은 모른다고 표시하는 스냅샷을 만든다.
+"""
+from __future__ import annotations
+
+from typing import Any, Dict, Optional
+
+
+def _int(value: Any) -> int:
+    try:
+        return max(0, int(value or 0))
+    except (TypeError, ValueError):
+        return 0
+
+
+def _section(state: Dict[str, Any], name: str) -> Dict[str, Any]:
+    value = state.get(name)
+    return value if isinstance(value, dict) else {}
+
+
+def build_snapshot(
+    counts: Dict[str, Any],
+    state: Optional[Dict[str, Any]] = None,
+    result: Optional[Dict[str, Any]] = None,
+) -> Dict[str, Any]:
+    """확보 건수/예상 건수/완료 여부를 표시용으로 합친다.
+
+    expected_*는 전체 목록을 실제로 확인했을 때만 채운다. 봇 목록이
+    HTTP 401로 막혀 listed=0이면 예상 봇 수를 지어내지 않고 None으로
+    남겨 UI가 "확인 못 함"이라고 말하게 한다.
+    """
+    state = state or {}
+    result = result or {}
+    previous = _section(state, "completeness")
+    full = _section(state, "full")
+    bot = _section(state, "bot")
+    bot_sync = _section(state, "bot_sync")
+    reconcile = _section(state, "reconcile")
+
+    total = _int(counts.get("total"))
+    human = _int(counts.get("human"))
+    bot_count = _int(counts.get("bot"))
+    unknown = _int(counts.get("unknown"))
+
+    def expected(result_key: str, previous_key: str) -> Optional[int]:
+        if result.get(previous_key) is not None:
+            return _int(result.get(previous_key))
+        # listed는 최근 구간만 본 값일 수 있어 전체 예상으로 쓰지 않는다.
+        # 호출자가 전체 목록 확인을 증명할 때 expected_*를 명시한다.
+        old = previous.get(previous_key)
+        return _int(old) if old is not None else None
+
+    expected_human = expected("human_listed", "expected_human")
+    expected_bot = expected("bot_listed", "expected_bot")
+    if expected_human is not None:
+        expected_human = max(expected_human, human)
+    if expected_bot is not None:
+        expected_bot = max(expected_bot, bot_count)
+    expected_total = None
+    if expected_human is not None and expected_bot is not None:
+        expected_total = expected_human + expected_bot
+
+    last_complete_at = (
+        result.get("last_complete_at")
+        or full.get("completed_at")
+        or previous.get("last_complete_at")
+        or ""
+    )
+    incomplete_reason = ""
+    warnings = result.get("warnings") or []
+    if warnings:
+        incomplete_reason = str(warnings[0])
+    elif result.get("bot_cooldown"):
+        incomplete_reason = str(bot.get("error") or bot_sync.get("error") or
+                                "봇 목록 조회가 막혀 봇 대국을 확인하지 못했습니다.")
+    elif full.get("status") in ("partial", "failed", "cancelled", "running"):
+        incomplete_reason = str(full.get("error") or "전체 확인이 끝나지 않았습니다.")
+    elif bot.get("status") == "cooldown":
+        incomplete_reason = str(bot.get("error") or "봇 목록 조회가 막혔습니다.")
+    elif bot_sync.get("status") in ("partial", "failed", "cancelled", "running"):
+        incomplete_reason = str(bot_sync.get("error") or "봇 대국 확인이 끝나지 않았습니다.")
+    elif reconcile.get("status") in ("partial", "failed", "cancelled", "running"):
+        incomplete_reason = str(reconcile.get("error") or "사람 대국 확인이 끝나지 않았습니다.")
+
+    # 이번 실행이 전체 완료를 증명했거나, 미완료 이유 없이 마지막 전체
+    # 완료 기록이 있을 때만 완료로 표시한다. 최근 구간만 본 실행은
+    # full_complete=False여도 그 자체로 미완료라고 단정하지 않는다.
+    complete = bool(result.get("full_complete")) or (
+        bool(last_complete_at) and not incomplete_reason
+        and not result.get("bot_cooldown"))
+    if result.get("full_complete"):
+        incomplete_reason = ""
+
+    history_recommended = bool(
+        result.get("history_download_recommended")
+        or result.get("bot_cooldown")
+        or bot.get("status") == "cooldown"
+    ) and not complete
+
+    return {
+        "total": total,
+        "human": human,
+        "bot": bot_count,
+        "unknown": unknown,
+        "expected_total": expected_total,
+        "expected_human": expected_human,
+        "expected_bot": expected_bot,
+        "complete": complete,
+        "last_complete_at": str(last_complete_at or ""),
+        "incomplete_reason": incomplete_reason,
+        "history_download_recommended": history_recommended,
+    }
+
+
+def _expected_text(acquired: int, expected: Optional[int]) -> str:
+    if expected is None:
+        return f"{acquired}판 확보 · 예상 확인 못 함"
+    return f"{acquired}/{expected}판 확보"
+
+
+def format_snapshot(snapshot: Dict[str, Any], *, compact: bool = False) -> str:
+    """헤더(compact)와 설정 카드에서 쓰는 한 줄/여러 줄 상태."""
+    total = _int(snapshot.get("total"))
+    human = _int(snapshot.get("human"))
+    bot = _int(snapshot.get("bot"))
+    unknown = _int(snapshot.get("unknown"))
+    expected_total = snapshot.get("expected_total")
+    expected_human = snapshot.get("expected_human")
+    expected_bot = snapshot.get("expected_bot")
+
+    if compact:
+        expected = f"/{expected_total}" if expected_total is not None else ""
+        status = "전체 확보 완료" if snapshot.get("complete") else "전체 확보 미완료"
+        text = (f"{status} · 확보 {total}{expected}판 "
+                f"(사람 {human} · 봇 {bot} · 모름 {unknown})")
+        if snapshot.get("history_download_recommended"):
+            text += " · 공식 전체 다운로드 권장"
+        return text
+
+    lines = [
+        f"확보 현황: 전체 {_expected_text(total, expected_total)}",
+        f"사람 {_expected_text(human, expected_human)} · "
+        f"봇 {_expected_text(bot, expected_bot)} · 분류 모름 {unknown}판",
+    ]
+    if snapshot.get("complete"):
+        when = snapshot.get("last_complete_at") or "시각 기록 없음"
+        lines.append(f"전체 확인 완료: {when}")
+    else:
+        reason = snapshot.get("incomplete_reason") or "아직 전체 확인이 끝나지 않았습니다."
+        lines.append(f"전체 확인 미완료: {reason}")
+        if snapshot.get("last_complete_at"):
+            lines.append(f"마지막 전체 완료: {snapshot['last_complete_at']}")
+    if snapshot.get("history_download_recommended"):
+        lines.append(
+            "봇 목록 조회가 막힌 상태예요. 아래 '전체 대국 공식 다운로드로 "
+            "가져오기'를 누르거나, 자동 fallback을 켜면 다음 동기화에서 "
+            "공식 Game History로 우회합니다.")
+    return "\n".join(lines)
