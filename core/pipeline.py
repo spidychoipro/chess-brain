@@ -155,9 +155,18 @@ def classify_chesscom_link(headers) -> str:
     """
     values = {str(k).lower(): str(v or "") for k, v in dict(headers).items()}
     link = (values.get("link") or values.get("site") or "").lower()
-    if "/game/computer/" in link:
+    if "/game/computer/" in link or "/game/bot/" in link:
         return "bot"
     if "/game/live/" in link or "/game/daily/" in link:
+        return "human"
+    # 공식 아카이브 다운로드 PGN에는 Link가 없고 Event만 있는 경우가
+    # 있다 (2026-12-21 실기기: 새 50판 전부 모름으로 들어감).
+    # 봇 대국은 Event "Vs. Computer", 사람 대국은 "Live Chess"/
+    # "Daily Chess"로 온다. 명시적인 경우만 분류하고 나머지는 unknown.
+    event = (values.get("event") or "").strip().lower()
+    if "computer" in event or event in ("vs bot", "bot chess"):
+        return "bot"
+    if event in ("live chess", "daily chess", "online chess"):
         return "human"
     return "unknown"
 
@@ -283,6 +292,46 @@ def ingest_pgn_text(
         known_chesscom = db.game_ids_by_chesscom_id()
     except Exception:
         known_chesscom = {}
+    # Link 없는 공식 다운로드 PGN은 해시 ID가 API로 받은 같은 대국과
+    # 달라 중복 행이 생겼다 (확보 730 > 전체 450). auto_link에서는
+    # 선수/결과가 같은 기존 대국과 수순(UCI)이 완전히 같으면 같은
+    # 대국으로 합쳐 분류만 해소한다.
+    fingerprint_candidates = {}
+    if auto_link:
+        try:
+            for row in db.game_identity_candidates():
+                try:
+                    h = json.loads(row.get("headers_json") or "{}")
+                except Exception:
+                    h = {}
+                key = ((h.get("White") or "").strip().lower(),
+                       (h.get("Black") or "").strip().lower(),
+                       (h.get("Result") or "").strip())
+                fingerprint_candidates.setdefault(key, []).append(row)
+        except Exception:
+            fingerprint_candidates = {}
+
+    def _fingerprint_match(game):
+        if not fingerprint_candidates:
+            return ""
+        h = game.headers
+        key = ((h.get("White") or "").strip().lower(),
+               (h.get("Black") or "").strip().lower(),
+               (h.get("Result") or "").strip())
+        moves = [m.uci() for m in game.mainline_moves()]
+        if not moves:
+            return ""
+        for row in fingerprint_candidates.get(key, []):
+            try:
+                existing = chess.pgn.read_game(
+                    io.StringIO(row.get("pgn_text") or ""))
+            except Exception:
+                existing = None
+            if existing is None:
+                continue
+            if [m.uci() for m in existing.mainline_moves()] == moves:
+                return row["game_id"]
+        return ""
 
     def _effective(headers):
         if auto_link:
@@ -364,6 +413,10 @@ def ingest_pgn_text(
             # 같은 Chess.com 대국이라도 날짜 등 헤더 표기가 달라
             # 해시 ID가 바뀌면 중복 행이 생겼다. 숫자 ID로 합친다.
             gid = known_chesscom[_cc_id]
+        elif auto_link and gid not in known_canonical:
+            matched = _fingerprint_match(game)
+            if matched:
+                gid = matched
         excluded = gid in known_excluded or (
             legacy != gid and legacy in known_excluded
         )

@@ -1183,6 +1183,17 @@ def game_classifications() -> Dict[str, str]:
         conn.close()
 
 
+def game_identity_candidates() -> List[Dict[str, Any]]:
+    """Link 없는 다운로드 PGN과 기존 대국을 수순으로 대조할 후보."""
+    conn = connect()
+    try:
+        return [_row_to_dict(r) for r in conn.execute(
+            "SELECT game_id, headers_json, pgn_text FROM games "
+            "WHERE pgn_text != ''")]
+    finally:
+        conn.close()
+
+
 def game_classification_counts() -> Dict[str, int]:
     """확보한 대국을 가져오기 시점 분류로 센다 (#227).
 

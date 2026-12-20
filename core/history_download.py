@@ -796,11 +796,27 @@ def run_download_loop(driver, cfg: Dict[str, Any], *, ingest_file=None,
                          cumulative_downloaded_games=0, file_hashes=[])
             _checkpoint("running", 1)
 
-        # 체크포인트 재개: 이미 끝낸 페이지는 다음 버튼으로 건너뛴다.
-        for _ in range(start_page - 1):
+        def _goto_page(page: int, prev_snap, current_page: int = 1) -> bool:
+            # SPA 다음 버튼 이동은 이전 페이지 선택 상태가 남아 있어
+            # 같은 파일이 다시 다운로드됐다 (2026-12-21 실기기: 2페이지
+            # 파일이 1페이지와 동일, 다운로드 버튼이 이미 활성화).
+            # 페이지 URL로 직접 이동해 새로 로드하면 선택이 초기화된다.
+            goto = getattr(driver, "goto_page", None)
+            if callable(goto):
+                if not goto(page):
+                    return False
+            elif page > 1:
+                # goto가 없는 가짜/구 드라이버는 다음 버튼으로 이동한다.
+                for _ in range(page - current_page):
+                    if not driver.click_next():
+                        return False
+            return True
+
+        # 체크포인트 재개: 이미 끝낸 페이지는 건너뛰고 바로 이동한다.
+        if start_page > 1:
             if is_cancelled and is_cancelled():
                 raise InterruptedError("취소됨")
-            if not driver.click_next():
+            if not _goto_page(start_page, snap, current_page=1):
                 result["error"] = _diagnose(
                     f"재개 지점({start_page}페이지)으로 이동하지 못했습니다.")
                 _checkpoint("partial", start_page, result["error"])
@@ -890,6 +906,20 @@ def run_download_loop(driver, cfg: Dict[str, Any], *, ingest_file=None,
                 return result
             path = Path(downloaded)
             digest = hashlib.sha256(path.read_bytes()).hexdigest()
+            if digest in hashes and callable(getattr(driver, "goto_page", None)):
+                # 선택 상태가 남아 같은 파일이 왔을 수 있다. 페이지 URL로
+                # 새로 로드해 선택을 초기화한 뒤 한 번만 다시 받는다.
+                _note(f"{page}페이지 파일이 이전과 같아 새로고침 후 다시 받습니다.")
+                if _goto_page(page, snap, current_page=page):
+                    driver.wait_ready()
+                    if driver.select_all():
+                        before = driver.download_snapshot()
+                        if driver.click_download():
+                            retry = driver.wait_download(before)
+                            if retry:
+                                path = Path(retry)
+                                digest = hashlib.sha256(
+                                    path.read_bytes()).hexdigest()
             if digest in hashes:
                 # 다른 페이지에서 같은 파일이 오면 페이지 이동 실패나
                 # 경계 밀림일 수 있다. 건너뛰고 완료로 만들지 않는다.
@@ -960,7 +990,7 @@ def run_download_loop(driver, cfg: Dict[str, Any], *, ingest_file=None,
                     _checkpoint("partial", page + 1, result["error"])
                     return result
                 break
-            if not driver.click_next():
+            if not _goto_page(page + 1, snap, current_page=page):
                 result["error"] = _diagnose(
                     f"{page}페이지에서 다음 페이지로 이동하지 못했습니다.")
                 _checkpoint("partial", page + 1, result["error"])
@@ -1658,6 +1688,17 @@ class CdpHistoryDriver:
     def click_next(self) -> bool:
         assert self.cdp is not None
         return bool(self.cdp.evaluate(_JS_CLICK_NEXT))
+
+    def goto_page(self, page: int) -> bool:
+        """페이지 URL로 직접 이동해 새로 로드한다 (선택 상태 초기화)."""
+        assert self.cdp is not None
+        base = self.url.split("?")[0]
+        url = base if page <= 1 else f"{base}?page={page}"
+        try:
+            self.cdp.call("Page.navigate", {"url": url})
+        except HistoryDownloadError:
+            return False
+        return True
 
     def download_snapshot(self) -> Dict[str, float]:
         out: Dict[str, float] = {}
