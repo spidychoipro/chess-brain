@@ -155,5 +155,57 @@ class AboutBlankTests(unittest.TestCase):
         self.assertIn(('Page.navigate', {'url': URL}), driver.cdp.calls)
 
 
+class BlankDriver:
+    """about:blank에 머무는 가짜 드라이버 (엉뚱한 총판수 22 포함)."""
+
+    def __init__(self):
+        self.closed_keep_open = None
+
+    def open(self, url):
+        self.opened = url
+
+    def _snap(self):
+        return {'url': 'about:blank', 'login_required': False,
+                'checkbox_count': 0, 'all_tab_selected': False,
+                'filter_active': False, 'total_count': 22,
+                'signature': 'blank'}
+
+    def wait_ready(self, previous_signature=None):
+        return self._snap()
+
+    def snapshot(self):
+        return self._snap()
+
+    def ensure_all_games_view(self):
+        return self._snap()
+
+    def screenshot(self, path):
+        raise RuntimeError('no screenshot')
+
+    def close(self, keep_open=False):
+        self.closed_keep_open = keep_open
+
+
+class BlankSnapshotStateTests(unittest.TestCase):
+    def test_blank_page_does_not_pollute_expected_total(self):
+        from core import db
+        with tempfile.TemporaryDirectory() as tmp:
+            with patch('core.utils.project_root', return_value=Path(tmp)):
+                db.init_db()
+                # 이전 실행이 남긴 오염된 상태 (expected_total=22).
+                hd.save_state({'username': 'Me', 'status': 'partial',
+                               'next_page': 1, 'pages_done': 0,
+                               'file_hashes': [],
+                               'cumulative_downloaded_games': 0,
+                               'expected_total': 22, 'error': 'x'})
+                result = hd.download_all_history(CFG, driver=BlankDriver())
+                state = hd.load_state()
+        self.assertFalse(result['complete'])
+        self.assertIn('빈 페이지', result['error'])
+        self.assertIsNone(result.get('expected_total'))
+        self.assertIsNone(state['expected_total'])
+        self.assertEqual(state['status'], 'partial')
+
+
 if __name__ == '__main__':
     unittest.main()
