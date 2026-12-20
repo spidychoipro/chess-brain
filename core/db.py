@@ -1119,7 +1119,8 @@ _PROVENANCE_DDL = (
 
 def record_game_classification(game_id, opponent_type, classification_source="",
                                opponent_name="", opponent_id="",
-                               confidence=None, observed_at=None) -> bool:
+                               confidence=None, observed_at=None,
+                               force=False) -> bool:
     """가져오기 시점 봇/사람 분류를 박제한다 (#225).
 
     명시 분류(bot/human)는 불변이다. 나중에 봇이 사라지거나 폴더가
@@ -1137,7 +1138,9 @@ def record_game_classification(game_id, opponent_type, classification_source="",
         row = conn.execute(
             "SELECT opponent_type FROM game_classification_provenance WHERE game_id=?",
             (game_id,)).fetchone()
-        if row is not None and not (row["opponent_type"] == "unknown" and otype != "unknown"):
+        if row is not None and not (
+                (row["opponent_type"] == "unknown" and otype != "unknown")
+                or (force and otype != "unknown")):
             return False
         conn.execute(
             "INSERT INTO game_classification_provenance "
@@ -1150,6 +1153,10 @@ def record_game_classification(game_id, opponent_type, classification_source="",
             (game_id, otype, str(classification_source or ""),
              str(opponent_name or ""), str(opponent_id or ""),
              float(confidence), int(observed_at or now_ts())))
+        if otype in ("bot", "human"):
+            # 분석 버킷(games.source)도 확정 분류와 맞춘다.
+            conn.execute("UPDATE games SET source=? WHERE game_id=?",
+                         (otype, game_id))
         conn.commit()
         return True
     finally:

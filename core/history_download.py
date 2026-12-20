@@ -569,9 +569,39 @@ def no_browser_message(cfg: Optional[Dict[str, Any]] = None) -> str:
         "직접 지정하세요. 설치하기 싫으면 " + manual)
 
 
+def _record_header_sample(text: str) -> None:
+    """분류 근거 확인용 헤더 샘플(개인정보 제외: 키와 Event/Site만)."""
+    try:
+        import io as _io
+        import chess.pgn as _pgn
+        game = _pgn.read_game(_io.StringIO(text),
+                              Visitor=_pgn.HeadersBuilder)
+        if game is None:
+            return
+        headers = dict(game.headers)
+        link = str(headers.get("Link") or "")
+        sample = {"keys": sorted(headers.keys()),
+                  "Event": headers.get("Event", ""),
+                  "Site": headers.get("Site", ""),
+                  "Link_kind": ("computer" if "/game/computer/" in link else
+                                "live" if "/game/live/" in link else
+                                "daily" if "/game/daily/" in link else
+                                "other" if link else "none")}
+        (utils.data_dir() / "history-download-header-sample.json").write_text(
+            json.dumps(sample, ensure_ascii=False, indent=1),
+            encoding="utf-8")
+    except Exception:
+        pass
+
+
 def import_download_file(path: Path, cfg: Dict[str, Any], on_progress=None,
-                         is_cancelled=None) -> Dict[str, int]:
-    """다운로드 파일(.pgn/.zip) 하나를 Link 분류로 가져온다."""
+                         is_cancelled=None,
+                         opponent_type: str = "auto_link") -> Dict[str, int]:
+    """다운로드 파일(.pgn/.zip) 하나를 가져온다.
+
+    opponent_type="bot"은 봇 탭에서 받은 파일로, 탭 출처 자체가
+    봇 분류 근거다.
+    """
     from core import pipeline
 
     totals = {"games": 0, "new_games": 0, "problems": 0, "errors": 0,
@@ -579,13 +609,18 @@ def import_download_file(path: Path, cfg: Dict[str, Any], on_progress=None,
               "unknown_games": 0, "files": 0}
 
     def _ingest(text: str, label: str) -> None:
+        _record_header_sample(text)
+        tab = opponent_type in ("bot", "human")
         stats = pipeline.ingest_pgn_text(
-            text, "unknown", cfg,
+            text, opponent_type if tab else "unknown", cfg,
             file_id="chesscom-history-download:" + label,
             on_progress=on_progress, is_cancelled=is_cancelled,
             purge_variants=False,
-            opponent_type="auto_link",
-            classification_source="chesscom-official-history-download:link",
+            opponent_type=opponent_type,
+            classification_source=(
+                f"chesscom-official-history-download:{opponent_type}-tab"
+                if tab else
+                "chesscom-official-history-download:link"),
             classification_confidence=0.99)
         for key in totals:
             if key != "files":
@@ -749,6 +784,59 @@ def run_download_loop(driver, cfg: Dict[str, Any], *, ingest_file=None,
                 snap = driver.wait_ready()
             _record_snapshot(snap)
         return snap
+
+    def _bot_tab_pass(ensure_bot) -> str:
+        """봇 탭을 페이지 단위로 받아 봇으로 확정한다. 오류 문자열 반환."""
+        try:
+            snap = ensure_bot()
+        except Exception as exc:
+            return f"봇 탭으로 이동하지 못했습니다: {exc}"
+        if isinstance(snap, dict) and snap.get("bot_tab_selected") is False:
+            return "봇 탭이 선택됐는지 확인하지 못했습니다."
+        bot_hashes = set()
+        for page in range(1, max_pages + 1):
+            if is_cancelled and is_cancelled():
+                return "취소됨 — 봇 탭 확인이 끝나지 않았습니다."
+            snap = driver.snapshot()
+            if not (snap.get("checkbox_count")
+                    or snap.get("select_all_available")):
+                if page == 1 and not snap.get("next_available"):
+                    return ""  # 봇 대국 없음
+                return f"봇 탭 {page}페이지에서 대국 목록을 찾지 못했습니다."
+            _note(f"봇 탭 {page}페이지 전체 선택 중…")
+            if not driver.select_all():
+                return f"봇 탭 {page}페이지 전체 선택에 실패했습니다."
+            before = driver.download_snapshot()
+            if not driver.click_download():
+                return f"봇 탭 {page}페이지 Download 버튼을 찾지 못했습니다."
+            downloaded = driver.wait_download(before)
+            if not downloaded:
+                return f"봇 탭 {page}페이지 다운로드 파일이 도착하지 않았습니다."
+            path = Path(downloaded)
+            digest = hashlib.sha256(path.read_bytes()).hexdigest()
+            if digest in bot_hashes:
+                return f"봇 탭 {page}페이지 파일이 이전 페이지와 같습니다."
+            bot_hashes.add(digest)
+            stats = import_download_file(
+                path, cfg, on_progress=on_progress,
+                is_cancelled=is_cancelled, opponent_type="bot")
+            result["bot_games"] += int(stats.get("bot_games") or 0)
+            result["bot_tab_games"] = result.get("bot_tab_games", 0) + int(
+                stats.get("games") or 0)
+            _archive_download(path)
+            snap = driver.snapshot()
+            if not snap.get("next_available"):
+                return ""
+            goto = getattr(driver, "goto_page", None)
+            if callable(goto):
+                # 봇 탭 선택을 유지한 채 페이지 이동이 안 될 수 있어
+                # 다음 버튼을 우선한다. 선택 유지 문제는 해시로 잡는다.
+                if not driver.click_next():
+                    return f"봇 탭 {page}페이지에서 다음으로 이동하지 못했습니다."
+            elif not driver.click_next():
+                return f"봇 탭 {page}페이지에서 다음으로 이동하지 못했습니다."
+            driver.wait_ready(previous_signature=snap.get("signature"))
+        return "봇 탭 페이지 상한에 닿았습니다."
 
     keep_open = False
     try:
@@ -1010,6 +1098,15 @@ def run_download_loop(driver, cfg: Dict[str, Any], *, ingest_file=None,
                     "총판수 대조가 맞지 않아 전체 확보를 확정할 수 없습니다.")
                 _checkpoint("partial", start_page, result["error"])
                 return result
+        # 봇 탭 패스: 아카이브 PGN 헤더만으로는 봇/사람을 구분할 수
+        # 없어(실기기 봇 0) 봇 탭에서 따로 받아 탭 출처로 확정한다.
+        ensure_bot = getattr(driver, "ensure_bot_view", None)
+        if callable(ensure_bot):
+            bot_error = _bot_tab_pass(ensure_bot)
+            if bot_error:
+                result["error"] = _diagnose(bot_error)
+                _checkpoint("partial", 1, result["error"])
+                return result
         result["ok"] = True
         result["complete"] = True
         _checkpoint("complete", 1)
@@ -1253,6 +1350,11 @@ const __cbAllTab = () => {
   return __cbButtons().find(el =>
     /^(all|모두|전체|모든 대국)$/i.test(__cbText(el)));
 };
+const __cbBotTab = () => {
+  const byId = document.getElementById('tab-vsbot');
+  if (byId && __cbVisible(byId)) return byId;
+  return __cbButtons().find(el => /^(bot|봇)$/i.test(__cbText(el)));
+};
 const __cbSelected = el => !!el && (
   el.getAttribute('aria-selected') === 'true' ||
   el.getAttribute('aria-current') === 'true' ||
@@ -1321,6 +1423,7 @@ _JS_SNAPSHOT = "(() => {" + _JS_HELPERS + r"""
     selection_available: boxes.length > 0 || !!__cbSelectAllButton(),
     // All 탭 자체를 못 찾으면 false로 두어 완료를 확정하지 않는다.
     all_tab_selected: __cbSelected(allTab),
+    bot_tab_selected: __cbSelected(__cbBotTab()),
     filter_active: __cbFilterActive(),
     total_count: __cbTotalCount(),
     total_pages: __cbTotalPages(),
@@ -1353,6 +1456,12 @@ _JS_ENSURE_ALL = "(() => {" + _JS_HELPERS + r"""
     }
   });
   return changed;
+})()"""
+
+_JS_ENSURE_BOT = "(() => {" + _JS_HELPERS + r"""
+  const tab = __cbBotTab();
+  if (tab && !__cbSelected(tab)) { tab.click(); return true; }
+  return !!tab;
 })()"""
 
 _JS_SELECT_ALL = "(() => {" + _JS_HELPERS + r"""
@@ -1658,6 +1767,19 @@ class CdpHistoryDriver:
         while time.monotonic() < deadline:
             if (snap.get("all_tab_selected") is True
                     and snap.get("filter_active") is False):
+                return snap
+            time.sleep(0.3)
+            snap = self.snapshot()
+        return snap
+
+    def ensure_bot_view(self) -> Dict[str, Any]:
+        """봇 탭을 선택하고 결과를 다시 읽는다."""
+        assert self.cdp is not None
+        self.cdp.evaluate(_JS_ENSURE_BOT)
+        deadline = time.monotonic() + 10
+        snap = self.snapshot()
+        while time.monotonic() < deadline:
+            if snap.get("bot_tab_selected") is True:
                 return snap
             time.sleep(0.3)
             snap = self.snapshot()

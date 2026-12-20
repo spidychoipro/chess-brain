@@ -98,6 +98,16 @@ def build_snapshot(
         and not result.get("bot_cooldown"))
     if result.get("full_complete"):
         incomplete_reason = ""
+    # 확보가 전체를 넘으면 중복 대국이 있다는 뜻이다. 완료로 표시하지
+    # 않고 중복 정리를 안내한다 (실기기 756/450).
+    duplicate_excess = 0
+    if expected_total is not None and total > expected_total:
+        duplicate_excess = total - expected_total
+        complete = False
+        incomplete_reason = (
+            f"확보 {total}판이 전체 {expected_total}판보다 "
+            f"{duplicate_excess}판 많아 중복 대국이 있습니다. "
+            "설정의 '중복 대국 정리'를 실행하세요.")
 
     history_recommended = bool(
         result.get("history_download_recommended")
@@ -117,6 +127,7 @@ def build_snapshot(
         "last_complete_at": str(last_complete_at or ""),
         "incomplete_reason": incomplete_reason,
         "history_download_recommended": history_recommended,
+        "duplicate_excess": duplicate_excess,
     }
 
 
@@ -150,6 +161,11 @@ def format_snapshot(snapshot: Dict[str, Any], *, compact: bool = False) -> str:
         f"사람 {_expected_text(human, expected_human)} · "
         f"봇 {_expected_text(bot, expected_bot)} · 분류 모름 {unknown}판",
     ]
+    if unknown:
+        lines.append(
+            "모름은 Link·봇 탭 등 확정 근거가 아직 없는 대국입니다. "
+            "공식 전체 다운로드를 다시 실행하면 봇 탭 확인으로 "
+            "봇 대국이 확정됩니다.")
     if snapshot.get("complete"):
         when = snapshot.get("last_complete_at") or "시각 기록 없음"
         lines.append(f"전체 확인 완료: {when}")

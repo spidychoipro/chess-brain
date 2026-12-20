@@ -101,16 +101,15 @@ class Page2Tests(unittest.TestCase):
         self.assertTrue(result['complete'], result)
         self.assertEqual(result['pages_done'], 2)
         self.assertEqual(driver.goto_calls, [2])
-        self.assertEqual(result['human_games'], 1)
+        self.assertEqual(result['unknown_games'], 1)
         self.assertEqual(result['bot_games'], 1)
 
     def test_event_classification_without_link(self):
         self.assertEqual(pipeline.classify_chesscom_link(
             {'Event': 'Vs. Computer', 'Site': 'Chess.com'}), 'bot')
+        # Live Chess는 봇 아카이브에도 붙어 사람 근거가 아니다.
         self.assertEqual(pipeline.classify_chesscom_link(
-            {'Event': 'Live Chess', 'Site': 'Chess.com'}), 'human')
-        self.assertEqual(pipeline.classify_chesscom_link(
-            {'Event': 'Daily Chess', 'Site': 'Chess.com'}), 'human')
+            {'Event': 'Live Chess', 'Site': 'Chess.com'}), 'unknown')
         self.assertEqual(pipeline.classify_chesscom_link(
             {'Event': 'Casual game', 'Site': 'Chess.com'}), 'unknown')
 
@@ -133,8 +132,8 @@ class Page2Tests(unittest.TestCase):
         self.assertEqual(stats['new_games'], 0)
         counts = db.game_classification_counts()
         self.assertEqual(counts['total'], 1)
-        self.assertEqual(counts['human'], 1)
-        self.assertEqual(counts['unknown'], 0)
+        # Live Chess Event만으로는 사람으로 확정하지 않는다.
+        self.assertEqual(counts['unknown'], 1)
 
 
 if __name__ == '__main__':
