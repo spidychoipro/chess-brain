@@ -279,11 +279,18 @@ def ingest_pgn_text(
         known_classifications = db.game_classifications()
     except Exception:
         known_classifications = {}
+    try:
+        known_chesscom = db.game_ids_by_chesscom_id()
+    except Exception:
+        known_chesscom = {}
 
     def _effective(headers):
         if auto_link:
             kind = classify_chesscom_link(headers)
-            return kind, kind
+            # games.source CHECK는 bot/human뿐이라 unknown을 그대로 넣으면
+            # 저장 실패로 전체 다운로드가 완료되지 못한다. 분석 버킷은
+            # human으로 두되 provenance는 unknown으로 박제한다 (#225).
+            return kind, kind if kind in ("bot", "human") else "human"
         return opponent_type, source
 
     def _record_classification(gid, headers):
@@ -326,6 +333,9 @@ def ingest_pgn_text(
             stream.seek(pos)
         if headers_only is not None:
             fast_gid = parser.game_id_from_headers(headers_only)
+            _cc = parser.chesscom_id_from_headers(headers_only)
+            if _cc and _cc in known_chesscom:
+                fast_gid = known_chesscom[_cc]
             if (
                 fast_gid
                 and fast_gid in known_canonical
@@ -349,6 +359,11 @@ def ingest_pgn_text(
         # 게임 ID는 게임당 한 번만 계산해 재사용한다 (#203).
         gid = parser.game_id(game)
         legacy = parser.legacy_game_id(game)
+        _cc_id = parser.chesscom_id_from_headers(game.headers)
+        if _cc_id and _cc_id in known_chesscom:
+            # 같은 Chess.com 대국이라도 날짜 등 헤더 표기가 달라
+            # 해시 ID가 바뀌면 중복 행이 생겼다. 숫자 ID로 합친다.
+            gid = known_chesscom[_cc_id]
         excluded = gid in known_excluded or (
             legacy != gid and legacy in known_excluded
         )
@@ -414,6 +429,9 @@ def ingest_pgn_text(
                 headers=headers,
             )
             _record_classification(gid, headers)
+            if _cc_id:
+                known_chesscom[_cc_id] = gid
+            known_canonical.add(gid)
             lines = [ln for ln in decision_lines if ln.ply >= 2]
             side_map = {chess.WHITE: "white", chess.BLACK: "black"}
             # 타임스탬프는 게임 단위 값이라 한 번만 계산한다 (#203).

@@ -190,22 +190,50 @@ def _browser_candidates(browsers) -> List[str]:
     return candidates
 
 
+def detected_browsers(cfg: Optional[Dict[str, Any]] = None) -> List[Dict[str, str]]:
+    """설치된 브라우저 전부 (개수 제한 없음, 경로 중복 제거).
+
+    Chromium/Firefox 계열 몇 개가 깔려 있어도 모두 목록에 넣는다.
+    설정에 지정된 경로는 목록에 없으면 '사용자 지정'으로 포함한다.
+    """
+    found: List[Dict[str, str]] = []
+    seen = set()
+
+    def _add(name: str, family: str, path: str) -> None:
+        if not path or not Path(path).is_file():
+            return
+        key = os.path.normcase(os.path.abspath(path))
+        if key in seen:
+            return
+        seen.add(key)
+        found.append({"name": name, "family": family, "path": path})
+
+    for family, browsers in (("chromium", _CHROMIUM_BROWSERS),
+                             ("firefox", _FIREFOX_BROWSERS)):
+        for label, rels, exes in browsers:
+            for cand in _browser_candidates(((label, rels, exes),)):
+                _add(label, family, cand)
+    configured = _configured_browser(cfg)
+    if configured:
+        _add("사용자 지정", browser_family(configured) or "chromium", configured)
+    return found
+
+
 def find_browser(cfg: Optional[Dict[str, Any]] = None) -> str:
     """CDP 자동화에 쓸 Chromium 계열 브라우저 실행 파일.
 
-    설정 경로가 Chromium 계열이면 그걸 우선한다. Zen/Firefox가
-    설정돼 있어도 자동화에는 못 쓰므로 건너뛰고 다른 Chromium
-    계열을 찾는다 (안내 문구는 no_browser_message 참고).
+    - 설정에서 고른 브라우저가 있으면 그 선택을 존중한다. Firefox
+      계열을 골랐으면 다른 Chromium을 몰래 쓰지 않고 ''를 돌려줘
+      수동 다운로드 안내로 간다.
+    - 고른 게 없고 Chromium이 정확히 1개면 그걸 쓴다.
+    - Chromium이 2개 이상이면 임의로(예: 안 쓰는 Edge) 고르지 않고
+      ''를 돌려줘 설정에서 고르게 한다.
     """
     configured = _configured_browser(cfg)
-    candidates: List[str] = []
-    if configured and browser_family(configured) != "firefox":
-        candidates.append(configured)
-    candidates += _browser_candidates(_CHROMIUM_BROWSERS)
-    for cand in candidates:
-        if cand and Path(cand).is_file() and browser_family(cand) != "firefox":
-            return cand
-    return ""
+    if configured and Path(configured).is_file():
+        return "" if browser_family(configured) == "firefox" else configured
+    chromium = [b for b in detected_browsers(cfg) if b["family"] == "chromium"]
+    return chromium[0]["path"] if len(chromium) == 1 else ""
 
 
 def find_unsupported_browser(cfg: Optional[Dict[str, Any]] = None) -> str:
@@ -214,15 +242,32 @@ def find_unsupported_browser(cfg: Optional[Dict[str, Any]] = None) -> str:
     if configured and browser_family(configured) == "firefox" \
             and Path(configured).is_file():
         return Path(configured).stem
-    for label, _rels, _exes in _FIREFOX_BROWSERS:
-        for cand in _browser_candidates(((label, _rels, _exes),)):
-            if cand and Path(cand).is_file():
-                return label
+    for b in detected_browsers(cfg):
+        if b["family"] == "firefox":
+            return b["name"]
     return ""
 
 
 def no_browser_message(cfg: Optional[Dict[str, Any]] = None) -> str:
-    """Chromium 계열을 못 찾았을 때의 안내 (수동 가져오기 포함)."""
+    """자동 다운로드 브라우저를 못 정했을 때의 안내 (수동 가져오기 포함)."""
+    manual = ("지금 쓰는 브라우저에서 Chess.com Game History를 직접 수동 "
+              "다운로드한 뒤, 설정의 'PGN 파일 가져오기'로 그 PGN/ZIP 파일을 "
+              "넣으세요. 봇/사람 분류는 PGN Link로 자동 판별됩니다.")
+    configured = _configured_browser(cfg)
+    if configured and browser_family(configured) == "firefox" \
+            and Path(configured).is_file():
+        return (f"선택한 {Path(configured).stem}은(는) Firefox 계열이라 "
+                "자동 다운로드(CDP 조종)에 쓸 수 없습니다. 설정의 "
+                "'공식 다운로드 브라우저'에서 Chromium 계열을 고르거나, "
+                + manual)
+    browsers = detected_browsers(cfg)
+    chromium = [b for b in browsers if b["family"] == "chromium"]
+    if len(chromium) > 1:
+        names = ", ".join(b["name"] for b in chromium)
+        return (f"Chromium 계열 브라우저가 {len(chromium)}개 설치돼 있어요"
+                f"({names}). 안 쓰는 브라우저를 임의로 열지 않도록, 설정의 "
+                "'공식 다운로드 브라우저' 목록에서 쓸 브라우저를 골라주세요. "
+                "고른 선택은 저장됩니다.")
     unsupported = find_unsupported_browser(cfg)
     head = ""
     if unsupported:
@@ -232,10 +277,8 @@ def no_browser_message(cfg: Optional[Dict[str, Any]] = None) -> str:
         head
         + "자동 다운로드에는 Chrome·Brave·Vivaldi·Opera·Arc·Whale·Edge 같은 "
         "Chromium 계열 브라우저가 필요합니다. 설치돼 있으면 설정의 "
-        "'공식 다운로드 브라우저'에서 실행 파일(.exe)을 직접 지정하세요. "
-        "설치하기 싫으면 지금 쓰는 브라우저에서 Chess.com Game History를 "
-        "직접 다운로드한 뒤, 설정의 'PGN 파일 가져오기'로 그 PGN/ZIP 파일을 "
-        "넣으세요. 봇/사람 분류는 PGN Link로 자동 판별됩니다.")
+        "'공식 다운로드 브라우저' 목록에서 고르거나 실행 파일(.exe)을 "
+        "직접 지정하세요. 설치하기 싫으면 " + manual)
 
 
 def import_download_file(path: Path, cfg: Dict[str, Any], on_progress=None,
