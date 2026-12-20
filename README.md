@@ -50,6 +50,14 @@ chess-brain은 개인 체스 코치로 발전 중입니다.
 - 유료 LLM이나 종량제 분석 API를 핵심 경로에 넣지 않습니다.
 - 테스트에서 `tests/test_no_paid_services.py`로 과금 서비스 흔적을 검사합니다. CI 워크플로 준비본은 `docs/ci-tests-workflow.yml`에 있으며, `.github/workflows/` 활성화는 아직 안 됐습니다(#141).
 
+## 지원 플랫폼
+
+chess-brain은 **Windows와 Linux만** 지원합니다.
+
+- **Windows**: 현재 안정화 우선순위 1순위입니다. Windows 부분이 안정화된 뒤 Linux 지원을 본격화합니다.
+- **Linux**: Arch 기반 배포판을 우선으로 합니다. 그 외 배포판은 추후 고려합니다. Linux 위에서 Wine으로 실행하는 것도 허용됩니다.
+- **Mac (macOS)**: 지원하지 않으며, 지원 계획도 없습니다. Wine·CrossOver 등 호환 레이어를 통한 실행도 지원 대상이 아니며 앱이 차단합니다. 유일한 예외는, Wine 없이 macOS에서 Windows EXE를 직접 설치·실행할 수 있게 되는 경우입니다. 그때가 오면 지원을 재검토하겠습니다.
+
 ## 설치
 
 ### 실행 파일 (Windows)

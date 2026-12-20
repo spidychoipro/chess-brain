@@ -171,7 +171,7 @@ def main() -> int:
 
 
 def _blocked_environment_screen() -> int:
-    """macOS/Wine이면 Windows 전용 차단 화면만 보여주고 종료한다."""
+    """Mac(네이티브/Wine)이면 차단 화면만 보여주고 종료한다. Linux Wine은 허용."""
     from core.platform_guard import blocking_message, detect_blocked_environment
 
     reason = detect_blocked_environment()
@@ -184,7 +184,7 @@ def _blocked_environment_screen() -> int:
         app = QApplication(sys.argv)
         box = QMessageBox()
         box.setIcon(QMessageBox.Icon.Critical)
-        box.setWindowTitle("chess-brain — Windows 전용")
+        box.setWindowTitle("chess-brain — Windows/Linux 전용")
         box.setText(msg)
         box.setStandardButtons(QMessageBox.StandardButton.Close)
         box.exec()

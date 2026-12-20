@@ -208,12 +208,22 @@ if __name__ == '__main__':
 
 
 class PlatformGuardTest(unittest.TestCase):
-    def test_mac_and_wine_blocked_windows_ok(self):
-        from core.platform_guard import detect_blocked_environment
-        self.assertEqual(detect_blocked_environment('darwin', {}), 'macOS')
+    def test_only_mac_blocked(self):
+        from core.platform_guard import detect_blocked_environment as detect
+        # Mac은 네이티브든 Wine이든 어떤 경우에도 차단.
+        self.assertEqual(detect('darwin', {}), 'macOS')
         self.assertEqual(
-            detect_blocked_environment('win32', {'WINEPREFIX': '/x'}), 'Wine')
-        # Linux 자체는 허용, Linux 위 Wine은 차단.
-        self.assertEqual(detect_blocked_environment('linux', {}), '')
+            detect('win32', {'WINEPREFIX': '/Users/x/.wine'},
+                   wine_present=True, wine_host_system='Darwin'),
+            'macOS (Wine)')
         self.assertEqual(
-            detect_blocked_environment('linux', {'WINEPREFIX': '/x'}), 'Wine')
+            detect('win32', {'WINEPREFIX': '/Users/x/.wine'},
+                   wine_present=True, wine_host_system=''),
+            'macOS (Wine)')
+        # Windows 네이티브, Linux 네이티브, Linux 위 Wine은 허용.
+        self.assertEqual(detect('win32', {}, wine_present=False), '')
+        self.assertEqual(detect('linux', {}), '')
+        self.assertEqual(
+            detect('win32', {'WINEPREFIX': '/home/x/.wine'},
+                   wine_present=True, wine_host_system='Linux'), '')
+        self.assertEqual(detect('linux', {'WINEPREFIX': '/x'}), '')
