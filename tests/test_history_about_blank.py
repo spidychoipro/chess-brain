@@ -73,8 +73,9 @@ class AboutBlankTests(unittest.TestCase):
     def test_open_reuses_running_browser_without_new_process(self):
         (self.profile / 'DevToolsActivePort').write_text('9222\n/x')
         driver = hd.CdpHistoryDriver(CFG)
-        with patch.object(driver, '_probe_page_target',
-                          return_value={'webSocketDebuggerUrl': 'ws://games'}), \
+        targets = [{'id': 'games', 'type': 'page', 'url': URL,
+                    'webSocketDebuggerUrl': 'ws://games'}]
+        with patch.object(driver, '_list_targets', return_value=targets), \
                 patch.object(hd.subprocess, 'Popen') as popen:
             driver.open(URL)
         popen.assert_not_called()
@@ -84,6 +85,39 @@ class AboutBlankTests(unittest.TestCase):
                       FakeCdp.instances[0].calls)
         # 살아 있는 브라우저의 포트 파일을 지우지 않는다.
         self.assertTrue((self.profile / 'DevToolsActivePort').exists())
+
+    def test_repeated_open_does_not_accumulate_tabs(self):
+        """버튼을 여러 번 눌러도 새 프로세스/탭이 생기지 않고,
+        이전 실행이 남긴 빈 탭은 정리된다."""
+        (self.profile / 'DevToolsActivePort').write_text('9222\n/x')
+        targets = [
+            {'id': 'blank1', 'type': 'page', 'url': 'about:blank',
+             'webSocketDebuggerUrl': 'ws://blank1'},
+            {'id': 'blank2', 'type': 'page', 'url': 'about:blank',
+             'webSocketDebuggerUrl': 'ws://blank2'},
+            {'id': 'games', 'type': 'page', 'url': URL,
+             'webSocketDebuggerUrl': 'ws://games'},
+        ]
+        closed = []
+
+        def fake_urlopen(url, timeout=None):
+            closed.append(url)
+            return MagicMock(__enter__=lambda s: s, __exit__=lambda *a: False)
+
+        with patch.object(hd.subprocess, 'Popen') as popen, \
+                patch.object(hd.urllib.request, 'urlopen', fake_urlopen):
+            for _ in range(3):
+                driver = hd.CdpHistoryDriver(CFG)
+                with patch.object(driver, '_list_targets',
+                                  return_value=targets):
+                    driver.open(URL)
+                self.assertTrue(driver.reused)
+        popen.assert_not_called()
+        # 매번 같은 작업 탭에 붙고, 빈 탭 2개만 닫으려 한다.
+        self.assertEqual([c.ws_url for c in FakeCdp.instances],
+                         ['ws://games'] * 3)
+        self.assertTrue(all('/json/close/blank' in u for u in closed))
+        self.assertEqual(len(closed), 6)
 
     def test_open_fresh_launch_passes_url_not_about_blank(self):
         driver = hd.CdpHistoryDriver(CFG)
