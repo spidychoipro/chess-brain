@@ -646,6 +646,11 @@ def run_download_loop(driver, cfg: Dict[str, Any], *, ingest_file=None,
         state.get("cumulative_downloaded_games") or 0)
     if state.get("expected_total") is not None:
         result["expected_total"] = int(state["expected_total"])
+    if result["pages_done"] == 0 and result["cumulative_downloaded_games"] == 0:
+        # 진행이 없으면 저장된 총판수를 믿지 않는다. 빈/엉뚱한
+        # 페이지에서 잡은 숫자(실기기에서 22)가 상태에 남았던 적이
+        # 있어, 이번 실행에서 제대로 된 화면으로 다시 읽는다.
+        result["expected_total"] = None
     hashes = set(state.get("file_hashes") or [])
 
     def _note(msg: str) -> None:
@@ -689,13 +694,25 @@ def run_download_loop(driver, cfg: Dict[str, Any], *, ingest_file=None,
         return (f"{reason} 진단 화면: {paths['screenshot']} · "
                 f"진단 로그: {paths['log']} — 이 두 파일을 보여주세요.")
 
+    def _on_games_page(snap: Dict[str, Any]) -> bool:
+        url = str(snap.get("url") or "")
+        if not url:
+            return True  # url 없는 가짜/구 드라이버는 기존 동작 유지
+        return "chess.com/member/" in url and "/games" in url
+
     def _record_snapshot(snap: Dict[str, Any]) -> None:
-        if snap.get("total_count") is not None:
+        # 총판수는 All 탭·필터 없음이 확인된 Game History 화면에서만
+        # 기록한다. 빈 페이지나 다른 탭에서 잡은 숫자로 상태를
+        # 오염시키지 않는다.
+        trusted = (_on_games_page(snap)
+                   and snap.get("all_tab_selected") is not False
+                   and snap.get("filter_active") is not True)
+        if trusted and snap.get("total_count") is not None:
             try:
                 result["expected_total"] = max(0, int(snap["total_count"]))
             except (TypeError, ValueError):
                 pass
-        if snap.get("total_pages") is not None:
+        if trusted and snap.get("total_pages") is not None:
             try:
                 result["total_pages"] = max(0, int(snap["total_pages"]))
             except (TypeError, ValueError):
@@ -706,6 +723,10 @@ def run_download_loop(driver, cfg: Dict[str, Any], *, ingest_file=None,
         result["filter_verified"] = snap.get("filter_active") is False
 
     def _view_error(snap: Dict[str, Any]) -> str:
+        if not _on_games_page(snap):
+            return ("Game History 페이지가 아니라 빈 페이지"
+                    f"({snap.get('url') or 'about:blank'})에 있습니다. "
+                    "브라우저를 닫고 버튼을 다시 눌러주세요.")
         if snap.get("all_tab_selected") is False:
             return ("Game History의 All 탭이 선택됐는지 확인하지 못했습니다. "
                     "일부 대국만 받을 수 있어 완료로 처리하지 않습니다.")
