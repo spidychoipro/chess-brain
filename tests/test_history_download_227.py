@@ -170,6 +170,31 @@ class HistoryDownloadTests(unittest.TestCase):
         self.assertTrue(driver.closed_keep_open)
         self.assertEqual(history_download.load_state()['status'], 'needs_login')
 
+    def test_snapshot_js_detects_logged_out_profile_page(self):
+        # 2026-12-20 Windows 실기기: 로그아웃 공개 프로필 페이지는
+        # 비밀번호 칸도 /login 경로도 없이 상단에 Sign Up / Log In
+        # 버튼만 있어 login_required=false로 오판했고, 체크박스를
+        # 못 찾았다며 브라우저를 닫았다. 두 버튼이 헤더에서 함께
+        # 보일 때만 로그인 필요로 판단해야 한다.
+        js = history_download._JS_HELPERS
+        self.assertIn('__cbLoginRequired', js)
+        self.assertIn('log in|로그인', js)
+        self.assertIn('sign up|회원가입', js)
+        self.assertIn("kinds.has('login') && kinds.has('signup')", js)
+        self.assertIn('input[type="password"]', js)
+        self.assertIn('login_required: __cbLoginRequired()',
+                      history_download._JS_SNAPSHOT)
+
+    def test_snapshot_js_accepts_custom_checkbox_elements(self):
+        # 로그아웃 페이지의 체크박스 모양 요소는 input이 아닐 수 있다.
+        # 커스텀 요소도 후보로 보되 중첩 후보는 가장 안쪽만 세어
+        # 행 수 검증을 부풀리지 않는다.
+        js = history_download._JS_HELPERS
+        self.assertIn('[class*="checkbox" i]', js)
+        self.assertIn('[data-testid*="checkbox" i]', js)
+        self.assertIn('el.contains(other)', js)
+        self.assertIn("getAttribute('aria-checked') === 'true'", js)
+
     def test_checkpoint_resume_skips_done_pages(self):
         # 1페이지까지 끝낸 상태에서 재개하면 2페이지부터 받는다.
         history_download.save_state({
