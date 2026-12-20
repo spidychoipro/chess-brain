@@ -83,7 +83,7 @@ class SettingsTab(QWidget):
         self.btn_fetch_log.setProperty("variant", "ghost")
         self.btn_fetch_log.clicked.connect(self._open_fetch_log)
         self.chk_history_fallback = QCheckBox(
-            "봇 조회가 막히면 로그인 브라우저로 전체 다운로드")
+            "공식 Game History 전체 다운로드를 봇 대국 주 경로로 사용")
         self.btn_history_download = QPushButton("전체 대국 공식 다운로드로 가져오기")
         self.btn_history_download.setProperty("variant", "primary")
         self.btn_history_download.clicked.connect(self._history_download)
@@ -91,7 +91,8 @@ class SettingsTab(QWidget):
             "확보 현황을 확인하는 중…", role="muted")
         self.lbl_completeness.setWordWrap(True)
         self.lbl_history_help = theme.label(
-            "봇 목록 조회가 막힐 때 쓰는 길이에요. 처음 한 번 앱 전용 브라우저에서 "
+            "봇 대국은 로그인해야 보이는 본인 전용 자료라 이 공식 경로가 기본이에요. "
+            "처음 한 번 앱 전용 브라우저에서 "
             "Chess.com에 직접 로그인하면, 이후에는 Game History를 페이지 단위로 "
             "전체 선택해 다운로드하고 봇/사람으로 나눠 가져옵니다. "
             "비밀번호는 앱이 저장하지 않습니다.",
@@ -203,7 +204,7 @@ class SettingsTab(QWidget):
             theme.label(
                 "앱을 켜면 최근 7일치만 빠르게 확인해서 바로 훈련을 시작할 수 있게 해요. "
                 "과거 전부는 6시간에 한 번 자동으로 훑고, 아래 버튼으로 언제든 직접 받을 수 있어요. "
-                "사람 게임은 공개 API, 봇 게임은 아카이브에서 가져옵니다. "
+                "사람 게임은 공개 API, 봇 게임은 공식 Game History 전체 다운로드로 가져옵니다. "
                 "3일치 30판이든 5개월치 300판이든 똑같이 처리되고, 이미 받은 게임은 다시 받지 않습니다.",
                 role="muted",
             )
@@ -522,7 +523,7 @@ class SettingsTab(QWidget):
         c = self.cfg
         self.in_username.setText(cfg_mod.get(c, "chesscom.username", "") or "")
         self.chk_auto_fetch.setChecked(bool(cfg_mod.get(c, "chesscom.auto_fetch", False)))
-        self.chk_history_fallback.setChecked(bool(cfg_mod.get(c, "chesscom.history_download_fallback", False)))
+        self.chk_history_fallback.setChecked(bool(cfg_mod.get(c, "chesscom.history_download_fallback", True)))
         self.in_fetch_script.setText(cfg_mod.get(c, "chesscom.sync_script", "") or "")
         self.in_parent.setText(cfg_mod.get(c, "google_drive.parent_folder_id", "") or "")
         self.in_api_key.setText(cfg_mod.get(c, "google_drive.api_key", "") or "")
@@ -918,7 +919,7 @@ class SettingsTab(QWidget):
         )
 
     def _history_download(self) -> None:
-        """공식 Game History 전체 다운로드 (#227 fallback)."""
+        """공식 Game History 전체 다운로드 (#227/#243 주 경로)."""
         from core import pipeline as pipeline_mod
         self._save()
         if not self.in_username.text().strip():

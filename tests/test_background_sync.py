@@ -125,7 +125,8 @@ class BackgroundSyncTests(unittest.TestCase):
                          {str(i) for i in range(1, 12)})
 
     def test_full_catch_up_human_reconcile_then_native_bot(self):
-        # #227: 외부 도구 없이 사람 아카이브 대조 + 앱 내장 봇 동기화.
+        # #243: 공식 다운로드를 끈 경우에만 RPC 보조 경로를 쓴다.
+        self.cfg['chesscom']['history_download_fallback'] = False
         order = []
 
         def fake_bot(cfg, known, ingest, full=False, **kwargs):

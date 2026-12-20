@@ -1,6 +1,8 @@
-"""공식 Game History 전체 다운로드 자동화 (#227 fallback).
+"""공식 Game History 전체 다운로드 자동화 (#227/#243 주 경로).
 
-봇 목록 RPC가 401/403 등으로 막힐 때 쓰는 경로다. 앱 전용 브라우저
+봇 대국은 로그인 세션이 필요한 본인 전용 자료라, 세션 없는 비공식
+봇 목록 RPC는 401로 거절될 수 있다. 그래서 공식 다운로드를 주 경로로
+두고 RPC는 보조/쿨다운 경로로만 쓴다. 앱 전용 브라우저
 프로필에서 사용자가 처음 한 번 직접 로그인하면, 이후에는 설치된
 Edge/Chrome을 CDP(DevTools Protocol)로 조종해 Game History의
 페이지 단위 전체 선택 → Download → 다음 페이지를 반복한다.
@@ -36,6 +38,10 @@ from core import utils
 
 HISTORY_URL = "https://www.chess.com/member/{username}/games"
 MAX_PAGES = 10000
+# Chess.com Game History는 한 검색 조건에서 최대 100페이지까지만
+# 표시한다. 100페이지에서 Next가 사라져도 총판수 대조 없이는
+# 마지막 페이지라고 단정하지 않는다 (#243).
+HISTORY_PAGE_CAP = 100
 DOWNLOAD_TIMEOUT_SECONDS = 90
 PAGE_TIMEOUT_SECONDS = 30
 
@@ -165,6 +171,10 @@ def run_download_loop(driver, cfg: Dict[str, Any], *, ingest_file=None,
         "pages_done": 0, "games": 0, "new_games": 0, "problems": 0,
         "bot_games": 0, "human_games": 0, "unknown_games": 0,
         "skipped_variant": 0, "errors": 0, "downloaded_files": 0,
+        "expected_total": None, "downloaded_games": 0,
+        "cumulative_downloaded_games": 0, "total_pages": None,
+        "page_cap_reached": False, "all_tab_verified": False,
+        "filter_verified": False, "reconciled": False,
     }
     if not username:
         result["error"] = "설정에서 chess.com 아이디를 먼저 입력하세요."
@@ -178,9 +188,14 @@ def run_download_loop(driver, cfg: Dict[str, Any], *, ingest_file=None,
     state = load_state()
     if state.get("username") != username or state.get("status") == "complete":
         state = {"username": username, "status": "running", "next_page": 1,
-                 "pages_done": 0, "file_hashes": []}
+                 "pages_done": 0, "file_hashes": [],
+                 "cumulative_downloaded_games": 0, "expected_total": None}
     start_page = max(1, int(state.get("next_page") or 1))
     result["pages_done"] = int(state.get("pages_done") or 0)
+    result["cumulative_downloaded_games"] = int(
+        state.get("cumulative_downloaded_games") or 0)
+    if state.get("expected_total") is not None:
+        result["expected_total"] = int(state["expected_total"])
     hashes = set(state.get("file_hashes") or [])
 
     def _note(msg: str) -> None:
@@ -190,6 +205,9 @@ def run_download_loop(driver, cfg: Dict[str, Any], *, ingest_file=None,
     def _checkpoint(status: str, next_page: int, error: str = "") -> None:
         state.update(status=status, next_page=next_page,
                      pages_done=result["pages_done"],
+                     cumulative_downloaded_games=(
+                         result["cumulative_downloaded_games"]),
+                     expected_total=result.get("expected_total"),
                      file_hashes=sorted(hashes), error=error,
                      updated_at=time.strftime("%Y-%m-%dT%H:%M:%S"))
         save_state(state)
@@ -208,12 +226,58 @@ def run_download_loop(driver, cfg: Dict[str, Any], *, ingest_file=None,
                  "checked_count": snap.get("checked_count"),
                  "download_available": snap.get("download_available"),
                  "next_available": snap.get("next_available"),
-                 "login_required": snap.get("login_required")},
+                 "login_required": snap.get("login_required"),
+                 "all_tab_selected": snap.get("all_tab_selected"),
+                 "filter_active": snap.get("filter_active"),
+                 "total_count": snap.get("total_count"),
+                 "total_pages": snap.get("total_pages"),
+                 "row_checkbox_count": snap.get("row_checkbox_count"),
+                 "row_checked_count": snap.get("row_checked_count")},
                 ensure_ascii=False, indent=1), encoding="utf-8")
         except Exception:
             pass
         return (f"{reason} 진단 화면: {paths['screenshot']} · "
                 f"진단 로그: {paths['log']} — 이 두 파일을 보여주세요.")
+
+    def _record_snapshot(snap: Dict[str, Any]) -> None:
+        if snap.get("total_count") is not None:
+            try:
+                result["expected_total"] = max(0, int(snap["total_count"]))
+            except (TypeError, ValueError):
+                pass
+        if snap.get("total_pages") is not None:
+            try:
+                result["total_pages"] = max(0, int(snap["total_pages"]))
+            except (TypeError, ValueError):
+                pass
+        # 필드가 아예 없는 가짜/구 드라이버는 미확인으로 남긴다.
+        # 실제 CDP 드라이버는 항상 bool을 돌려준다.
+        result["all_tab_verified"] = snap.get("all_tab_selected") is True
+        result["filter_verified"] = snap.get("filter_active") is False
+
+    def _view_error(snap: Dict[str, Any]) -> str:
+        if snap.get("all_tab_selected") is False:
+            return ("Game History의 All 탭이 선택됐는지 확인하지 못했습니다. "
+                    "일부 대국만 받을 수 있어 완료로 처리하지 않습니다.")
+        if snap.get("filter_active") is True:
+            return ("Game History 필터가 적용된 상태입니다. "
+                    "일부 대국만 받을 수 있어 완료로 처리하지 않습니다.")
+        return ""
+
+    def _ensure_view(snap: Dict[str, Any]) -> Dict[str, Any]:
+        _record_snapshot(snap)
+        ensure = getattr(driver, "ensure_all_games_view", None)
+        if callable(ensure) and _view_error(snap):
+            try:
+                ensured = ensure()
+            except Exception:
+                ensured = None
+            if isinstance(ensured, dict) and ensured:
+                snap = ensured
+            else:
+                snap = driver.wait_ready()
+            _record_snapshot(snap)
+        return snap
 
     keep_open = False
     try:
@@ -228,6 +292,38 @@ def run_download_loop(driver, cfg: Dict[str, Any], *, ingest_file=None,
             _checkpoint("needs_login", start_page, result["error"])
             keep_open = True
             return result
+
+        snap = _ensure_view(snap)
+        view_error = _view_error(snap)
+        if view_error:
+            result["error"] = _diagnose(view_error)
+            _checkpoint("partial", start_page, result["error"])
+            return result
+        # 재개 사이에 새 대국이 생겨 총판수가 바뀌면 페이지 경계가
+        # 밀려 일부를 건너뛸 수 있다. 중복은 가져오기에서 걸러지므로
+        # 처음부터 다시 훑는 쪽이 안전하다 (#243).
+        saved_expected = state.get("expected_total")
+        if (start_page > 1 and result["pages_done"] > 0
+                and result["cumulative_downloaded_games"] == 0):
+            # 누적 다운로드 수를 기록하기 전 체크포인트는 총판수 대조를
+            # 할 수 없다. 처음부터 다시 훑어 확정한다.
+            _note("이전 체크포인트에 누적 건수가 없어 처음부터 다시 확인합니다.")
+            start_page = 1
+            result["pages_done"] = 0
+            hashes.clear()
+            state.update(next_page=1, pages_done=0, file_hashes=[])
+            _checkpoint("running", 1)
+        if (start_page > 1 and saved_expected is not None
+                and result.get("expected_total") is not None
+                and int(saved_expected) != int(result["expected_total"])):
+            _note("총 대국 수가 바뀌어 공식 다운로드를 처음부터 다시 확인합니다.")
+            start_page = 1
+            result["pages_done"] = 0
+            result["cumulative_downloaded_games"] = 0
+            hashes.clear()
+            state.update(next_page=1, pages_done=0,
+                         cumulative_downloaded_games=0, file_hashes=[])
+            _checkpoint("running", 1)
 
         # 체크포인트 재개: 이미 끝낸 페이지는 다음 버튼으로 건너뛴다.
         for _ in range(start_page - 1):
@@ -254,18 +350,49 @@ def run_download_loop(driver, cfg: Dict[str, Any], *, ingest_file=None,
                 _checkpoint("needs_login", page, result["error"])
                 keep_open = True
                 return result
+            snap = _ensure_view(snap)
+            view_error = _view_error(snap)
+            if view_error:
+                result["error"] = _diagnose(view_error)
+                _checkpoint("partial", page, result["error"])
+                return result
             if not snap.get("checkbox_count"):
-                if page == 1 and result["pages_done"] == 0:
-                    result["error"] = _diagnose(
-                        "대국 목록 체크박스를 찾지 못했습니다. "
-                        "Game History 화면이 맞는지 확인이 필요합니다.")
-                    _checkpoint("failed", page, result["error"])
-                    return result
-                break  # 빈 페이지 = 끝
+                # 빈 페이지는 끝이라는 증거가 아니다. 총판수 0이거나
+                # 이미 총판수만큼 받았을 때만 끝으로 인정한다 (#243).
+                expected = result.get("expected_total")
+                if expected == 0 and result["pages_done"] == 0:
+                    break
+                if (expected is not None
+                        and result["cumulative_downloaded_games"] >= expected
+                        and not result["errors"]):
+                    break
+                result["error"] = _diagnose(
+                    f"{page}페이지에서 대국 목록 체크박스를 찾지 못했습니다. "
+                    "빈 페이지를 마지막 페이지로 단정하지 않습니다.")
+                _checkpoint("partial", page, result["error"])
+                return result
             _note(f"공식 다운로드 {page}페이지 전체 선택 중…")
             if not driver.select_all():
                 result["error"] = _diagnose(
                     f"{page}페이지 전체 선택에 실패했습니다.")
+                _checkpoint("partial", page, result["error"])
+                return result
+            selected_snap = driver.snapshot()
+            _record_snapshot(selected_snap)
+            row_count = selected_snap.get("row_checkbox_count")
+            row_checked = selected_snap.get("row_checked_count")
+            if row_count is None:
+                row_count = selected_snap.get("checkbox_count")
+                row_checked = selected_snap.get("checked_count")
+            try:
+                row_count = int(row_count or 0)
+                row_checked = int(row_checked or 0)
+            except (TypeError, ValueError):
+                row_count, row_checked = 0, 0
+            if row_count <= 0 or row_checked < row_count:
+                result["error"] = _diagnose(
+                    f"{page}페이지 전체 선택이 완전하지 않습니다 "
+                    f"({row_checked}/{row_count}행 선택).")
                 _checkpoint("partial", page, result["error"])
                 return result
             before = driver.download_snapshot()
@@ -283,23 +410,74 @@ def run_download_loop(driver, cfg: Dict[str, Any], *, ingest_file=None,
             path = Path(downloaded)
             digest = hashlib.sha256(path.read_bytes()).hexdigest()
             if digest in hashes:
-                _note(f"{page}페이지 파일은 이미 가져온 파일이라 건너뜁니다.")
-            else:
-                stats = ingest_file(path)
-                hashes.add(digest)
-                for key in ("games", "new_games", "problems", "bot_games",
-                            "human_games", "unknown_games", "skipped_variant",
-                            "errors"):
-                    result[key] += int(stats.get(key) or 0)
-                result["downloaded_files"] += 1
-                _archive_download(path)
+                # 다른 페이지에서 같은 파일이 오면 페이지 이동 실패나
+                # 경계 밀림일 수 있다. 건너뛰고 완료로 만들지 않는다.
+                result["error"] = _diagnose(
+                    f"{page}페이지 다운로드 파일이 이전 페이지와 같습니다. "
+                    "페이지 이동이 실제로 됐는지 확인이 필요합니다.")
+                _checkpoint("partial", page, result["error"])
+                return result
+            stats = ingest_file(path)
+            page_games = int(stats.get("games") or 0)
+            page_errors = int(stats.get("errors") or 0)
+            for key in ("games", "new_games", "problems", "bot_games",
+                        "human_games", "unknown_games", "skipped_variant",
+                        "errors"):
+                result[key] += int(stats.get(key) or 0)
+            result["downloaded_games"] += page_games
+            result["cumulative_downloaded_games"] += page_games
+            result["downloaded_files"] += 1
+            if page_errors:
+                result["error"] = _diagnose(
+                    f"{page}페이지 PGN {page_errors}개를 읽지 못했습니다. "
+                    "같은 페이지를 다시 받아야 합니다.")
+                _checkpoint("partial", page, result["error"])
+                return result
+            if row_count and page_games != row_count:
+                result["error"] = _diagnose(
+                    f"{page}페이지 선택 {row_count}행과 다운로드 PGN "
+                    f"{page_games}판이 어긋납니다.")
+                _checkpoint("partial", page, result["error"])
+                return result
+            hashes.add(digest)
+            _archive_download(path)
             result["pages_done"] += 1
             _checkpoint("running", page + 1)
             _note(f"공식 다운로드 {page}페이지 완료 · 누적 새 대국 "
                   f"{result['new_games']}판 (봇 {result['bot_games']} · "
                   f"사람 {result['human_games']} · 모름 {result['unknown_games']})")
             snap = driver.snapshot()
+            _record_snapshot(snap)
             if not snap.get("next_available"):
+                expected = result.get("expected_total")
+                total_pages = result.get("total_pages")
+                reconciled = (
+                    expected is not None
+                    and result["cumulative_downloaded_games"] >= expected)
+                result["reconciled"] = bool(reconciled)
+                if total_pages is not None and page < total_pages:
+                    result["error"] = _diagnose(
+                        f"전체 {total_pages}페이지 중 {page}페이지에서 "
+                        "다음 버튼이 사라졌습니다.")
+                    _checkpoint("partial", page + 1, result["error"])
+                    return result
+                if page >= HISTORY_PAGE_CAP and not reconciled:
+                    # 날짜 범위 분할은 실제 필터 UI 검증 전에는 흉내 내지
+                    # 않는다. 대신 미완료로 명시해 거짓 완료를 막는다.
+                    result["page_cap_reached"] = True
+                    result["error"] = _diagnose(
+                        "Game History 100페이지 표시 상한에 닿았을 수 있어 "
+                        "전체 확보를 확정할 수 없습니다. 날짜 범위를 나눠 "
+                        "받는 처리가 필요합니다.")
+                    _checkpoint("partial", page + 1, result["error"])
+                    return result
+                if expected is not None and not reconciled:
+                    result["error"] = _diagnose(
+                        f"Chess.com 총 {expected}판 중 다운로드 PGN은 "
+                        f"{result['cumulative_downloaded_games']}판이라 "
+                        "전체 확보를 확정할 수 없습니다.")
+                    _checkpoint("partial", page + 1, result["error"])
+                    return result
                 break
             if not driver.click_next():
                 result["error"] = _diagnose(
@@ -312,6 +490,15 @@ def run_download_loop(driver, cfg: Dict[str, Any], *, ingest_file=None,
             _checkpoint("partial", max_pages + 1, result["error"])
             return result
 
+        if result.get("expected_total") is not None:
+            result["reconciled"] = bool(
+                result["cumulative_downloaded_games"]
+                >= result["expected_total"] and not result["errors"])
+            if not result["reconciled"]:
+                result["error"] = _diagnose(
+                    "총판수 대조가 맞지 않아 전체 확보를 확정할 수 없습니다.")
+                _checkpoint("partial", start_page, result["error"])
+                return result
         result["ok"] = True
         result["complete"] = True
         _checkpoint("complete", 1)
@@ -474,7 +661,7 @@ class _Cdp:
 _JS_HELPERS = r"""
 const __cbText = el => ((el.getAttribute && (el.getAttribute('aria-label') ||
   el.getAttribute('title'))) || el.innerText || el.textContent || el.value || '')
-  .trim();
+  .trim().replace(/\s+/g, ' ');
 const __cbVisible = el => { const r = el.getBoundingClientRect();
   const s = getComputedStyle(el);
   return r.width > 0 && r.height > 0 && s.visibility !== 'hidden' &&
@@ -483,8 +670,15 @@ const __cbBoxes = () => Array.from(document.querySelectorAll(
   'input[type="checkbox"], [role="checkbox"]')).filter(__cbVisible);
 const __cbChecked = el => el.checked === true ||
   el.getAttribute('aria-checked') === 'true';
+const __cbIsSelectAll = el => /select all|모두 선택|전체 선택/i.test(__cbText(el)) ||
+  !!el.closest('thead');
+const __cbRowBoxes = () => {
+  const rows = __cbBoxes().filter(el => !__cbIsSelectAll(el));
+  return rows.length ? rows : __cbBoxes();
+};
 const __cbButtons = () => Array.from(document.querySelectorAll(
-  'button, a, [role="button"], input[type="button"], input[type="submit"]'))
+  'button, a, [role="button"], [role="tab"], input[type="button"], ' +
+  'input[type="submit"]'))
   .filter(el => __cbVisible(el) && !el.disabled &&
     el.getAttribute('aria-disabled') !== 'true');
 const __cbDownload = () => __cbButtons().find(el =>
@@ -494,23 +688,105 @@ const __cbNext = () => __cbButtons().find(el =>
   /^(next|다음|›|»|>)$/i.test(__cbText(el))) ||
   __cbButtons().find(el =>
     /(next page|다음 페이지)/i.test(__cbText(el)));
+const __cbAllTab = () => __cbButtons().find(el =>
+  /^(all|전체|모든 대국)$/i.test(__cbText(el)));
+const __cbSelected = el => !!el && (
+  el.getAttribute('aria-selected') === 'true' ||
+  el.getAttribute('aria-current') === 'true' ||
+  el.getAttribute('aria-current') === 'page' ||
+  /(^|[-_\s])(active|selected|current)([-_\s]|$)/i.test(
+    String(el.className || '')));
+const __cbFilterControls = () => Array.from(document.querySelectorAll(
+  'select, input[type="search"], input[type="date"], input[type="text"]'))
+  .filter(el => __cbVisible(el) && /filter|search|date|opponent|type|result|time|필터|검색|날짜|상대|종류|결과|시간/i.test(
+    [el.name, el.id, el.getAttribute('aria-label'), el.placeholder]
+      .filter(Boolean).join(' ')));
+const __cbFilterActive = () => __cbFilterControls().some(el => {
+  const value = String(el.value || '').trim().toLowerCase();
+  return value && !['all', 'any', 'default', '전체'].includes(value);
+});
+const __cbNumber = text => {
+  const n = parseInt(String(text).replace(/[^0-9]/g, ''), 10);
+  return Number.isFinite(n) ? n : null;
+};
+const __cbTotalCount = () => {
+  const text = (document.body && document.body.innerText || '')
+    .replace(/\s+/g, ' ');
+  const patterns = [
+    /([0-9][0-9,]*)\s*(?:games?|대국|판)\b/i,
+    /(?:games?|대국)\s*\(?\s*([0-9][0-9,]*)\s*\)?/i,
+    /\bof\s+([0-9][0-9,]*)\b/i,
+    /총\s*([0-9][0-9,]*)\s*(?:판|대국)/i,
+  ];
+  for (const pattern of patterns) {
+    const match = text.match(pattern);
+    if (match) return __cbNumber(match[1]);
+  }
+  return null;
+};
+const __cbTotalPages = () => {
+  const text = (document.body && document.body.innerText || '')
+    .replace(/\s+/g, ' ');
+  const match = text.match(/(?:page|페이지)\s*[0-9,]+\s*(?:of|\/)\s*([0-9,]+)/i);
+  if (match) return __cbNumber(match[1]);
+  const nums = __cbButtons().map(el => __cbText(el))
+    .filter(text => /^[0-9,]+$/.test(text)).map(__cbNumber)
+    .filter(n => n !== null && n > 0 && n <= 10000);
+  return nums.length ? Math.max(...nums) : null;
+};
 """
 
 _JS_SNAPSHOT = "(() => {" + _JS_HELPERS + r"""
   const boxes = __cbBoxes();
+  const rowBoxes = __cbRowBoxes();
   const rows = Array.from(document.querySelectorAll(
     'tr, [class*="game"], [class*="archive"]')).slice(0, 5)
     .map(el => (el.innerText || '').slice(0, 120)).join('|');
+  const allTab = __cbAllTab();
   return {
     url: location.href,
     login_required: !!document.querySelector('input[type="password"]') ||
       /\/login(\/|$|\?)/.test(location.pathname),
     checkbox_count: boxes.length,
     checked_count: boxes.filter(__cbChecked).length,
+    row_checkbox_count: rowBoxes.length,
+    row_checked_count: rowBoxes.filter(__cbChecked).length,
     download_available: !!__cbDownload(),
     next_available: !!__cbNext(),
+    // All 탭 자체를 못 찾으면 false로 두어 완료를 확정하지 않는다.
+    all_tab_selected: __cbSelected(allTab),
+    filter_active: __cbFilterActive(),
+    total_count: __cbTotalCount(),
+    total_pages: __cbTotalPages(),
     signature: location.href + '#' + rows,
   };
+})()"""
+
+_JS_ENSURE_ALL = "(() => {" + _JS_HELPERS + r"""
+  let changed = false;
+  const allTab = __cbAllTab();
+  if (allTab && !__cbSelected(allTab)) { allTab.click(); changed = true; }
+  const clear = __cbButtons().find(el =>
+    /^(clear|reset|clear filters?|reset filters?|필터 초기화|초기화)$/i
+      .test(__cbText(el)));
+  if (clear && __cbFilterActive()) { clear.click(); changed = true; }
+  __cbFilterControls().forEach(el => {
+    if (el.tagName === 'SELECT') {
+      const option = Array.from(el.options).find(o =>
+        /^(all|any|전체)$/i.test(String(o.textContent || '').trim()) ||
+        ['', 'all', 'any'].includes(String(o.value || '').toLowerCase()));
+      if (option && el.value !== option.value) {
+        el.value = option.value; changed = true;
+      }
+    } else if (el.value) {
+      el.value = ''; changed = true;
+    }
+    if (changed) {
+      el.dispatchEvent(new Event('input', {bubbles: true}));
+      el.dispatchEvent(new Event('change', {bubbles: true}));
+    }
+  });
+  return changed;
 })()"""
 
 _JS_SELECT_ALL = "(() => {" + _JS_HELPERS + r"""
@@ -518,14 +794,11 @@ _JS_SELECT_ALL = "(() => {" + _JS_HELPERS + r"""
   if (!boxes.length) return false;
   const all = boxes.find(el =>
     /select all|모두 선택|전체 선택/i.test(__cbText(el)));
-  if (all) {
-    if (!__cbChecked(all)) all.click();
-  } else {
-    // 전체선택 체크박스가 없으면 이 페이지 행들을 모두 체크한다.
-    // (한 판씩 여는 게 아니라 페이지 단위 다운로드 준비다.)
-    boxes.forEach(el => { if (!__cbChecked(el)) el.click(); });
-  }
-  return __cbBoxes().some(__cbChecked);
+  if (all && !__cbChecked(all)) all.click();
+  // 헤더 전체선택이 일부만 체크해도 행을 직접 채워 전부 선택한다.
+  __cbRowBoxes().forEach(el => { if (!__cbChecked(el)) el.click(); });
+  const rows = __cbRowBoxes();
+  return rows.length > 0 && rows.every(__cbChecked);
 })()"""
 
 _JS_CLICK_DOWNLOAD = "(() => {" + _JS_HELPERS + r"""
@@ -650,13 +923,30 @@ class CdpHistoryDriver:
             time.sleep(0.5)
         return snap
 
+    def ensure_all_games_view(self) -> Dict[str, Any]:
+        """All 탭 선택과 필터 해제를 시도하고 결과를 다시 읽는다."""
+        assert self.cdp is not None
+        self.cdp.evaluate(_JS_ENSURE_ALL)
+        deadline = time.monotonic() + 10
+        snap = self.snapshot()
+        while time.monotonic() < deadline:
+            if (snap.get("all_tab_selected") is True
+                    and snap.get("filter_active") is False):
+                return snap
+            time.sleep(0.3)
+            snap = self.snapshot()
+        return snap
+
     def select_all(self) -> bool:
         assert self.cdp is not None
         if not self.cdp.evaluate(_JS_SELECT_ALL):
             return False
         deadline = time.monotonic() + 10
         while time.monotonic() < deadline:
-            if self.snapshot().get("checked_count"):
+            snap = self.snapshot()
+            row_count = int(snap.get("row_checkbox_count") or 0)
+            row_checked = int(snap.get("row_checked_count") or 0)
+            if row_count > 0 and row_checked >= row_count:
                 return True
             time.sleep(0.3)
         return False
