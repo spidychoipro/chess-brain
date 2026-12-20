@@ -44,6 +44,8 @@ class MistakesTab(QWidget):
     def __init__(self, parent=None):
         super().__init__(parent)
         self._worker = None
+        self._refresh_worker = None
+        self._refresh_pending = False
         self._rows: list = []
         self._previewed = set()
         self._limit = 100
@@ -229,7 +231,7 @@ class MistakesTab(QWidget):
         layout.addWidget(split, 1)
         layout.addWidget(self.btn_more)
 
-        self.btn_refresh.clicked.connect(self.refresh)
+        self.btn_refresh.clicked.connect(self.refresh_async)
         self.btn_analyze_h.clicked.connect(lambda: self._analyze("human"))
         self.btn_analyze_b.clicked.connect(lambda: self._analyze("bot"))
         self.btn_analyze_all.clicked.connect(lambda: self._analyze("both"))
@@ -239,12 +241,12 @@ class MistakesTab(QWidget):
         self.btn_cancel.clicked.connect(self._cancel)
         self.btn_more.clicked.connect(self._show_more)
         self.btn_explore.clicked.connect(self._explore_current)
-        self.cb_source.currentIndexChanged.connect(self.refresh)
-        self.cb_grade.currentIndexChanged.connect(self.refresh)
-        self.cb_only_wrong.stateChanged.connect(self.refresh)
+        self.cb_source.currentIndexChanged.connect(self.refresh_async)
+        self.cb_grade.currentIndexChanged.connect(self.refresh_async)
+        self.cb_only_wrong.stateChanged.connect(self.refresh_async)
         self.table.currentCellChanged.connect(lambda *_: self._on_row())
         self.table.itemDoubleClicked.connect(lambda *_: self._review_current())
-        self.refresh()
+        self.lbl_stats.setText("실수 목록을 불러오는 중…")
 
     def _on_row(self) -> None:
         idx = self.table.currentRow()
@@ -286,17 +288,66 @@ class MistakesTab(QWidget):
 
     # -- data ---------------------------------------------------------------
 
-    def refresh(self) -> None:
+    def _filter_state(self):
         source = self.cb_source.currentData()
-        src = None if source == "both" else source
-        only_wrong = self.cb_only_wrong.isChecked()
+        return {
+            "source": source,
+            "src": None if source == "both" else source,
+            "only_wrong": self.cb_only_wrong.isChecked(),
+            "grade": self.cb_grade.currentData(),
+            "limit": self._limit,
+        }
+
+    @staticmethod
+    def _compute_refresh(state: dict) -> dict:
+        """백그라운드 계산: 카운트 + 목록 조회 (테이블 채우기는 UI에서)."""
+        src, only_wrong = state["src"], state["only_wrong"]
         counts = db.mistake_counts(src)
         gc = db.game_counts(src)
+        rows = db.list_mistakes(limit=state["limit"], source=src,
+                                only_wrong=only_wrong)
+        has_any = bool(rows) or bool(
+            db.list_mistakes(limit=1, source=src, only_wrong=only_wrong))
+        return {"state": state, "counts": counts, "gc": gc,
+                "rows": rows, "has_any": has_any}
+
+    def refresh_async(self, *_args) -> None:
+        """탭 전환은 즉시 반응하고, 카운트·목록 조회는 백그라운드로."""
+        if self._refresh_worker is not None and self._refresh_worker.isRunning():
+            self._refresh_pending = True
+            return
+        state = self._filter_state()
+        worker = PipelineWorker(
+            lambda on_progress=None: self._compute_refresh(state))
+        self._refresh_worker = worker
+        worker.done.connect(self._apply_refresh)
+        worker.failed.connect(
+            lambda msg: self.lbl_stats.setText(f"목록을 불러오지 못했어요: {msg}"))
+        worker.ended.connect(self._on_refresh_ended)
+        worker.start()
+
+    def _on_refresh_ended(self, _state: str) -> None:
+        self._refresh_worker = None
+        if self._refresh_pending:
+            self._refresh_pending = False
+            self.refresh_async()
+
+    def refresh(self) -> None:
+        self._apply_refresh(self._compute_refresh(self._filter_state()))
+
+    def _apply_refresh(self, data: dict) -> None:
+        # 계산 중에 필터가 바뀌었으면 낡은 결과를 버리고 다시 계산한다.
+        if data["state"] != self._filter_state():
+            self._refresh_pending = True
+            if self._refresh_worker is None or not self._refresh_worker.isRunning():
+                self.refresh_async()
+            return
+        counts, gc = data["counts"], data["gc"]
         self.lbl_stats.setText(
             f"전체 {counts['total']}  ·  지금 복습 {counts['due']}  ·  "
             f"새 실수 {counts['unreviewed']}  ·  미분석 대국 {gc['pending']}"
         )
-        rows = db.list_mistakes(limit=self._limit, source=src, only_wrong=only_wrong)
+        rows = data["rows"]
         self.btn_more.setText(f"{self._limit}개 더 보기 · 전체 {counts['total']}개")
         self.btn_more.setVisible(len(rows) >= self._limit)
         rows = self._filter_by_grade(rows)
@@ -304,10 +355,9 @@ class MistakesTab(QWidget):
         self.lbl_empty.setVisible(not rows)
         self.empty_icon.setVisible(not rows)
         if not rows:
-            has_any = bool(db.list_mistakes(limit=1, source=src, only_wrong=only_wrong))
             self.lbl_empty.setText(
                 "이 조건에 맞는 실수가 없어요. 필터를 바꿔보세요."
-                if has_any
+                if data["has_any"]
                 else "아직 쌓인 실수가 없어요. Stockfish 경로를 확인한 뒤 "
                      "'사람전 분석'이나 '봇전 분석'을 눌러보세요."
             )
@@ -355,7 +405,7 @@ class MistakesTab(QWidget):
 
     def _show_more(self) -> None:
         self._limit += 100
-        self.refresh()
+        self.refresh_async()
 
     def _filter_by_grade(self, rows: list) -> list:
         want = self.cb_grade.currentData()

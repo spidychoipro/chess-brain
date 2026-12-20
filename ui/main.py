@@ -494,6 +494,9 @@ class MainWindow(QMainWindow):
         resumable = [
             getattr(getattr(page, "home", None), "_refresh_worker", None)
             for page in self._pages.values()
+        ] + [
+            getattr(page, "_refresh_worker", None)
+            for page in self._pages.values()
         ]
         resumable.append(getattr(self, "_auto_worker", None))
         running = lambda ws: [w for w in ws if w is not None and w.isRunning()]
