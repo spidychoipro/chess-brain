@@ -34,8 +34,12 @@ class BrowserDetectionTest(unittest.TestCase):
         self.registry = patch.object(
             history_download, '_registry_browser_paths', return_value=[])
         self.registry.start()
+        self.default_browser = patch.object(
+            history_download, 'default_browser_path', return_value='')
+        self.default_browser.start()
 
     def tearDown(self):
+        self.default_browser.stop()
         self.registry.stop()
         self.which.stop()
         self.env.stop()
@@ -122,6 +126,51 @@ class BrowserDetectionTest(unittest.TestCase):
                          'chromium')
         self.assertEqual(history_download.browser_family('C:/x/unknown.exe'),
                          '')
+
+    def test_default_chromium_wins_over_edge_first_order(self):
+        # 기본 브라우저가 Brave면 Edge가 깔려 있어도 Brave를 쓴다.
+        self._exe('Microsoft/Edge/Application/msedge.exe')
+        brave = self._exe('BraveSoftware/Brave-Browser/Application/brave.exe')
+        self._exe('Vivaldi/Application/vivaldi.exe')
+        with patch.object(history_download, 'default_browser_path',
+                          return_value=str(brave)):
+            self.assertEqual(history_download.find_browser(CFG), str(brave))
+            browsers = history_download.detected_browsers(CFG)
+            self.assertEqual(browsers[0]['path'], str(brave))
+            self.assertTrue(browsers[0]['default'])
+            self.assertEqual(browsers[0]['name'], 'Brave')
+
+    def test_default_firefox_manual_guidance_picker_override(self):
+        # 기본이 Zen이면 Brave를 몰래 쓰지 않고 수동 안내, picker 선택은 우선.
+        zen = self._exe('Programs/Zen Browser/zen.exe')
+        brave = self._exe('BraveSoftware/Brave-Browser/Application/brave.exe')
+        with patch.object(history_download, 'default_browser_path',
+                          return_value=str(zen)):
+            self.assertEqual(history_download.find_browser(CFG), '')
+            msg = history_download.no_browser_message(CFG)
+            self.assertIn('기본 브라우저인 Zen Browser', msg)
+            self.assertIn('PGN 파일 가져오기', msg)
+            cfg = {'chesscom': {'browser_path': str(brave)}}
+            self.assertEqual(history_download.find_browser(cfg), str(brave))
+
+    def test_picker_override_beats_default_chromium(self):
+        brave = self._exe('BraveSoftware/Brave-Browser/Application/brave.exe')
+        vivaldi = self._exe('Vivaldi/Application/vivaldi.exe')
+        cfg = {'chesscom': {'browser_path': str(vivaldi)}}
+        with patch.object(history_download, 'default_browser_path',
+                          return_value=str(brave)):
+            self.assertEqual(history_download.find_browser(cfg), str(vivaldi))
+
+    def test_parse_browser_command(self):
+        parse = history_download._parse_browser_command
+        self.assertEqual(
+            parse(r'"C:\Program Files\BraveSoftware\brave.exe" -- "%1"'),
+            r'C:\Program Files\BraveSoftware\brave.exe')
+        self.assertEqual(
+            parse(r'C:\Program Files\Zen Browser\zen.exe -osint -url "%1"'),
+            r'C:\Program Files\Zen Browser\zen.exe')
+        self.assertEqual(parse('/usr/bin/brave %U'), '/usr/bin/brave')
+        self.assertEqual(parse(''), '')
 
 
 class ManualImportClassificationTest(unittest.TestCase):

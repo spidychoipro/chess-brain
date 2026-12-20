@@ -24,6 +24,8 @@ import base64
 import hashlib
 import json
 import os
+import re
+import shlex
 import shutil
 import socket
 import struct
@@ -148,6 +150,121 @@ def _configured_browser(cfg: Optional[Dict[str, Any]]) -> str:
     return os.path.expandvars(os.path.expanduser(configured)) if configured else ""
 
 
+
+def _parse_browser_command(command: str) -> str:
+    """레지스트리/.desktop 실행 명령에서 실행 파일 경로만 뽑는다."""
+    command = os.path.expandvars((command or "").strip())
+    if not command:
+        return ""
+    if command.startswith('"'):
+        end = command.find('"', 1)
+        return command[1:end] if end > 1 else ""
+    # 따옴표 없는 Windows 경로(C:\Program Files\...\brave.exe %1) 대응
+    m = re.match(r"(.+?\.exe)(?:\s|$)", command, re.IGNORECASE)
+    if m:
+        return m.group(1).strip()
+    try:
+        parts = shlex.split(command)
+    except ValueError:
+        parts = command.split()
+    parts = [x for x in parts if not x.startswith("%")]
+    return parts[0] if parts else ""
+
+
+def _windows_default_browser_path() -> str:
+    try:
+        import winreg
+    except ImportError:
+        return ""
+    for scheme in ("https", "http"):
+        try:
+            with winreg.OpenKey(
+                    winreg.HKEY_CURRENT_USER,
+                    r"Software\Microsoft\Windows\Shell\Associations"
+                    r"\UrlAssociations" + "\\" + scheme + r"\UserChoice") as k:
+                prog_id, _ = winreg.QueryValueEx(k, "ProgId")
+        except OSError:
+            continue
+        if not prog_id:
+            continue
+        for hive in (winreg.HKEY_CURRENT_USER, winreg.HKEY_LOCAL_MACHINE,
+                     winreg.HKEY_CLASSES_ROOT):
+            try:
+                with winreg.OpenKey(
+                        hive, str(prog_id) + r"\shell\open\command") as k:
+                    command, _ = winreg.QueryValueEx(k, None)
+            except OSError:
+                continue
+            path = _parse_browser_command(str(command or ""))
+            if path:
+                return path
+    return ""
+
+
+def _linux_default_browser_path() -> str:
+    # BROWSER 환경변수(콜론 구분 첫 항목) 우선, 그다음 xdg-settings.
+    env_browser = (os.environ.get("BROWSER") or "").split(":")[0].strip()
+    if env_browser:
+        path = _parse_browser_command(env_browser)
+        resolved = shutil.which(path) if path and "/" not in path else path
+        if resolved:
+            return resolved
+    desktop_id = ""
+    try:
+        out = subprocess.run(
+            ["xdg-settings", "get", "default-web-browser"],
+            capture_output=True, text=True, timeout=5)
+        desktop_id = (out.stdout or "").strip()
+    except (OSError, subprocess.SubprocessError):
+        pass
+    if not desktop_id:
+        for mimeapps in (
+                Path.home() / ".config/mimeapps.list",
+                Path("/etc/xdg/mimeapps.list")):
+            try:
+                for line in mimeapps.read_text(
+                        encoding="utf-8", errors="ignore").splitlines():
+                    if line.startswith(("x-scheme-handler/https=",
+                                        "x-scheme-handler/http=")):
+                        desktop_id = line.split("=", 1)[1].split(";")[0].strip()
+                        break
+            except OSError:
+                continue
+            if desktop_id:
+                break
+    if not desktop_id:
+        return ""
+    if not desktop_id.endswith(".desktop"):
+        desktop_id += ".desktop"
+    for base in (Path.home() / ".local/share/applications",
+                 Path("/usr/local/share/applications"),
+                 Path("/usr/share/applications")):
+        desktop_file = base / desktop_id
+        try:
+            for line in desktop_file.read_text(
+                    encoding="utf-8", errors="ignore").splitlines():
+                if line.startswith("Exec="):
+                    path = _parse_browser_command(line[5:])
+                    if path:
+                        return shutil.which(path) or path \
+                            if "/" not in path else path
+        except OSError:
+            continue
+    return ""
+
+
+def default_browser_path() -> str:
+    """시스템 기본 브라우저 실행 파일 (못 찾으면 '')."""
+    if os.name == "nt":
+        path = _windows_default_browser_path()
+    elif os.name == "posix":
+        path = _linux_default_browser_path()
+    else:
+        path = ""
+    path = os.path.expandvars(os.path.expanduser(path or ""))
+    return path if path and Path(path).is_file() else ""
+
+
 def _registry_browser_paths(exe_names) -> List[str]:
     """Windows App Paths 레지스트리에서 설치 경로를 찾는다 (없으면 빈 목록)."""
     if os.name != "nt":
@@ -190,14 +307,18 @@ def _browser_candidates(browsers) -> List[str]:
     return candidates
 
 
-def detected_browsers(cfg: Optional[Dict[str, Any]] = None) -> List[Dict[str, str]]:
+def detected_browsers(cfg: Optional[Dict[str, Any]] = None) -> List[Dict[str, Any]]:
     """설치된 브라우저 전부 (개수 제한 없음, 경로 중복 제거).
 
+    시스템 기본 브라우저를 맨 앞에 두고 ``default=True``로 표시한다.
     Chromium/Firefox 계열 몇 개가 깔려 있어도 모두 목록에 넣는다.
     설정에 지정된 경로는 목록에 없으면 '사용자 지정'으로 포함한다.
     """
-    found: List[Dict[str, str]] = []
+    found: List[Dict[str, Any]] = []
     seen = set()
+    default = default_browser_path()
+    default_key = (os.path.normcase(os.path.abspath(default))
+                   if default else "")
 
     def _add(name: str, family: str, path: str) -> None:
         if not path or not Path(path).is_file():
@@ -206,7 +327,17 @@ def detected_browsers(cfg: Optional[Dict[str, Any]] = None) -> List[Dict[str, st
         if key in seen:
             return
         seen.add(key)
-        found.append({"name": name, "family": family, "path": path})
+        found.append({"name": name, "family": family, "path": path,
+                      "default": key == default_key})
+
+    if default:
+        label = Path(default).stem
+        for _family, browsers in (("chromium", _CHROMIUM_BROWSERS),
+                                  ("firefox", _FIREFOX_BROWSERS)):
+            for name, _rels, exes in browsers:
+                if Path(default).name.lower() in {e.lower() for e in exes}:
+                    label = name
+        _add(label, browser_family(default), default)
 
     for family, browsers in (("chromium", _CHROMIUM_BROWSERS),
                              ("firefox", _FIREFOX_BROWSERS)):
@@ -222,16 +353,24 @@ def detected_browsers(cfg: Optional[Dict[str, Any]] = None) -> List[Dict[str, st
 def find_browser(cfg: Optional[Dict[str, Any]] = None) -> str:
     """CDP 자동화에 쓸 Chromium 계열 브라우저 실행 파일.
 
-    - 설정에서 고른 브라우저가 있으면 그 선택을 존중한다. Firefox
-      계열을 골랐으면 다른 Chromium을 몰래 쓰지 않고 ''를 돌려줘
-      수동 다운로드 안내로 간다.
-    - 고른 게 없고 Chromium이 정확히 1개면 그걸 쓴다.
-    - Chromium이 2개 이상이면 임의로(예: 안 쓰는 Edge) 고르지 않고
-      ''를 돌려줘 설정에서 고르게 한다.
+    우선순위: ① 설정 picker에서 고른 브라우저(override) ② 시스템
+    기본 브라우저 ③ Chromium이 정확히 1개일 때 그 브라우저.
+
+    - picker에서 Firefox 계열을 골랐으면 다른 Chromium을 몰래 쓰지
+      않고 ''를 돌려줘 수동 다운로드 안내로 간다.
+    - 기본 브라우저가 Chromium이면 개수와 무관하게 그걸 쓴다
+      (안 쓰는 Edge를 고정 순서로 먼저 여는 일 없음).
+    - 기본 브라우저가 Firefox/Zen이면 ''를 돌려줘 수동 안내로 간다.
+      다른 Chromium을 쓰려면 picker에서 직접 고르면 된다.
+    - 기본 브라우저를 못 찾고 Chromium이 2개 이상이면 임의로 고르지
+      않고 ''를 돌려줘 설정에서 고르게 한다.
     """
     configured = _configured_browser(cfg)
     if configured and Path(configured).is_file():
         return "" if browser_family(configured) == "firefox" else configured
+    default = default_browser_path()
+    if default:
+        return default if browser_family(default) == "chromium" else ""
     chromium = [b for b in detected_browsers(cfg) if b["family"] == "chromium"]
     return chromium[0]["path"] if len(chromium) == 1 else ""
 
@@ -242,6 +381,13 @@ def find_unsupported_browser(cfg: Optional[Dict[str, Any]] = None) -> str:
     if configured and browser_family(configured) == "firefox" \
             and Path(configured).is_file():
         return Path(configured).stem
+    if not configured:
+        default = default_browser_path()
+        if default and browser_family(default) == "firefox":
+            for b in detected_browsers(cfg):
+                if b.get("default"):
+                    return b["name"]
+            return Path(default).stem
     for b in detected_browsers(cfg):
         if b["family"] == "firefox":
             return b["name"]
@@ -259,6 +405,14 @@ def no_browser_message(cfg: Optional[Dict[str, Any]] = None) -> str:
         return (f"선택한 {Path(configured).stem}은(는) Firefox 계열이라 "
                 "자동 다운로드(CDP 조종)에 쓸 수 없습니다. 설정의 "
                 "'공식 다운로드 브라우저'에서 Chromium 계열을 고르거나, "
+                + manual)
+    default = default_browser_path()
+    if default and browser_family(default) == "firefox":
+        name = find_unsupported_browser(cfg) or Path(default).stem
+        return (f"기본 브라우저인 {name}은(는) Firefox 계열이라 "
+                "자동 다운로드(CDP 조종)에 쓸 수 없습니다. 설정의 "
+                "'공식 다운로드 브라우저'에서 Chromium 계열을 고르면 "
+                "그 선택이 기본 브라우저보다 우선합니다. 아니면 "
                 + manual)
     browsers = detected_browsers(cfg)
     chromium = [b for b in browsers if b["family"] == "chromium"]
