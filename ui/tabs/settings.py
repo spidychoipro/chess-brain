@@ -81,6 +81,8 @@ class SettingsTab(QWidget):
         super().__init__(parent)
         self.cfg = cfg_mod.load_config()
         self._worker = None
+        self._refresh_worker = None
+        self._refresh_pending = False
 
         self.in_username = QLineEdit()
         self.in_username.setPlaceholderText("chess.com 아이디 (내가 둔 수 판별용)")
@@ -564,9 +566,75 @@ class SettingsTab(QWidget):
         self._set_status(note, "accent")
 
     def refresh(self) -> None:
-        """탭에 들어올 때마다 마운트/확보 상태를 실제와 맞춘다."""
-        self._refresh_mount_status()
-        self._refresh_completeness()
+        """탭에 들어올 때마다 마운트/확보 상태를 실제와 맞춘다 (비동기)."""
+        self.refresh_async()
+
+    def refresh_async(self, *_args) -> None:
+        """탭 전환은 즉시 반응하고, 무거운 확인은 백그라운드에서 채운다.
+
+        브라우저 감지(tasklist·레지스트리·경로 확인), Stockfish 폴더
+        탐색, 확보 현황 DB 조회는 Windows에서 수백 ms~수 초 걸릴 수
+        있어 UI 스레드에서 하면 설정 탭 진입이 프리징처럼 느껴진다.
+        """
+        self._refresh_mount_status()  # poll() 한 번이라 싸다
+        if self._refresh_worker is not None and self._refresh_worker.isRunning():
+            self._refresh_pending = True
+            return
+        if not hasattr(self, "_completeness_loaded"):
+            self.lbl_completeness.setText("확보 현황을 확인하는 중…")
+        browser_path = self.in_browser_path.text().strip()
+        need_stockfish = not self.in_stockfish.text().strip()
+        cfg = self.cfg
+        worker = PipelineWorker(
+            lambda on_progress=None: self._compute_refresh(
+                cfg, browser_path, need_stockfish))
+        self._refresh_worker = worker
+        worker.done.connect(self._apply_refresh)
+        worker.failed.connect(
+            lambda msg: self.lbl_completeness.setText(
+                f"확보 현황 확인 실패: {msg}"))
+        worker.ended.connect(self._on_refresh_ended)
+        worker.start()
+
+    @staticmethod
+    def _compute_refresh(cfg, browser_path, need_stockfish) -> dict:
+        """백그라운드 계산: 확보 현황 + 브라우저 목록 + Stockfish 빠른 탐색."""
+        from core import history_download, pipeline, sync_status
+        data = {"browser_path": browser_path, "browsers": None,
+                "completeness_text": None, "stockfish_path": None}
+        try:
+            data["completeness_text"] = sync_status.format_snapshot(
+                pipeline.completeness_snapshot())
+        except Exception as exc:  # noqa: BLE001
+            data["completeness_text"] = f"확보 현황 확인 실패: {exc}"
+        try:
+            data["browsers"] = history_download.detected_browsers(cfg)
+        except Exception:  # noqa: BLE001
+            data["browsers"] = []
+        if need_stockfish:
+            try:
+                from core import engine as engine_mod
+                data["stockfish_path"] = engine_mod.find_stockfish(fast=True)
+            except Exception:  # noqa: BLE001
+                data["stockfish_path"] = None
+        return data
+
+    def _on_refresh_ended(self, _state: str) -> None:
+        self._refresh_worker = None
+        if self._refresh_pending:
+            self._refresh_pending = False
+            self.refresh_async()
+
+    def _apply_refresh(self, data: dict) -> None:
+        if data.get("completeness_text"):
+            self.lbl_completeness.setText(data["completeness_text"])
+            self._completeness_loaded = True
+        # 계산 중에 사용자가 경로를 바꿨으면 낡은 목록으로 덮지 않는다.
+        if (data.get("browsers") is not None
+                and self.in_browser_path.text().strip() == data["browser_path"]):
+            self._apply_browser_picker(data["browsers"])
+        if data.get("stockfish_path") and not self.in_stockfish.text().strip():
+            self._apply_stockfish(data["stockfish_path"], quiet=True)
 
     def _refresh_completeness(self, snapshot=None) -> None:
         try:
@@ -583,7 +651,7 @@ class SettingsTab(QWidget):
         self.chk_history_fallback.setChecked(bool(cfg_mod.get(c, "chesscom.history_download_fallback", True)))
         self.in_fetch_script.setText(cfg_mod.get(c, "chesscom.sync_script", "") or "")
         self.in_browser_path.setText(cfg_mod.get(c, "chesscom.browser_path", "") or "")
-        self._refresh_browser_picker()
+        self._seed_browser_picker()
         self.in_parent.setText(cfg_mod.get(c, "google_drive.parent_folder_id", "") or "")
         self.in_api_key.setText(cfg_mod.get(c, "google_drive.api_key", "") or "")
         name = cfg_mod.get(c, "google_drive.parent_folder_name", "") or ""
@@ -607,10 +675,8 @@ class SettingsTab(QWidget):
         idx = self.cb_mode.findData(cfg_mod.get(c, "training.default_mode", "recall"))
         self.cb_mode.setCurrentIndex(idx if idx >= 0 else 0)
         self._refresh_mount_status()
-        self._refresh_completeness()
-        # 경로가 비어 있으면 흔한 자리만 훑어 자동으로 채워둔다(빠른 탐색).
-        if not self.in_stockfish.text().strip():
-            self._detect_stockfish(quick=True)
+        # 확보 현황·브라우저 목록·Stockfish 빠른 탐색은 refresh_async가
+        # 백그라운드로 채운다. 생성자에서 동기 실행하면 첫 진입이 멈춘다.
 
     def _collect(self) -> None:
         self.cfg = cfg_mod.load_config()
@@ -653,19 +719,26 @@ class SettingsTab(QWidget):
         if depth is not None:
             self.sp_depth.setValue(depth)
 
-    def _refresh_browser_picker(self):
-        """설치된 브라우저 전부(개수 무관)를 목록으로 보여준다."""
-        from core import history_download
+    def _seed_browser_picker(self):
+        """감지 전에도 현재 선택이 보이도록 자동/사용자 지정 항목만 넣는다."""
+        current = self.in_browser_path.text().strip()
+        self.cb_browser.blockSignals(True)
+        self.cb_browser.clear()
+        self.cb_browser.addItem(
+            "자동 (기본 브라우저 우선 · 없으면 최근에 쓴 브라우저 · 직접 고르면 그 선택이 우선)", "")
+        if current:
+            self.cb_browser.addItem(f"사용자 지정 — {current}", current)
+            self.cb_browser.setCurrentIndex(1)
+        self.cb_browser.blockSignals(False)
+
+    def _apply_browser_picker(self, browsers):
+        """백그라운드로 감지한 브라우저 전부(개수 무관)를 목록으로 보여준다."""
         current = self.in_browser_path.text().strip()
         self.cb_browser.blockSignals(True)
         self.cb_browser.clear()
         self.cb_browser.addItem(
             "자동 (기본 브라우저 우선 · 없으면 최근에 쓴 브라우저 · 직접 고르면 그 선택이 우선)", "")
         seen = set()
-        try:
-            browsers = history_download.detected_browsers(self.cfg)
-        except Exception:
-            browsers = []
         for b in browsers:
             kind = ("Chromium · 자동 다운로드 가능" if b["family"] == "chromium"
                     else "Firefox 계열 · 수동 다운로드 안내"
@@ -699,7 +772,7 @@ class SettingsTab(QWidget):
             "실행 파일 (*.exe);;모든 파일 (*)")
         if path:
             self.in_browser_path.setText(path)
-            self._refresh_browser_picker()
+            self.refresh_async()
 
     def _import_pgn_files(self):
         paths, _ = QFileDialog.getOpenFileNames(self, "대국 파일 선택", "", "PGN/ZIP (*.pgn *.zip);;모든 파일 (*)")
@@ -1206,6 +1279,7 @@ class SettingsTab(QWidget):
             "accent" if incomplete else "success")
         if isinstance(result.get("completeness"), dict):
             self._refresh_completeness(result["completeness"])
+            self._completeness_loaded = True
         else:
-            self._refresh_completeness()
+            self.refresh_async()
         self.config_saved.emit()
