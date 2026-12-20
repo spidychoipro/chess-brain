@@ -120,7 +120,7 @@ class SettingsTab(QWidget):
         self.cb_browser.currentIndexChanged.connect(self._browser_picked)
         self.in_browser_path = QLineEdit()
         self.in_browser_path.setPlaceholderText(
-            "공식 다운로드 브라우저 .exe (비우면 Chromium 계열 자동 탐색 · Zen/Firefox 불가)")
+            "공식 다운로드 브라우저 .exe (비우면 기본 브라우저 우선 · Zen/Firefox는 수동 안내)")
         self.btn_browse_browser = QPushButton("브라우저 선택")
         self.btn_browse_browser.setProperty("variant", "ghost")
         self.btn_browse_browser.clicked.connect(self._browse_browser)
@@ -635,7 +635,7 @@ class SettingsTab(QWidget):
         self.cb_browser.blockSignals(True)
         self.cb_browser.clear()
         self.cb_browser.addItem(
-            "자동 (Chromium 1개면 자동 · 여러 개면 직접 선택)", "")
+            "자동 (기본 브라우저 우선 · 직접 고르면 그 선택이 우선)", "")
         seen = set()
         try:
             browsers = history_download.detected_browsers(self.cfg)
@@ -643,7 +643,10 @@ class SettingsTab(QWidget):
             browsers = []
         for b in browsers:
             kind = ("Chromium · 자동 다운로드 가능" if b["family"] == "chromium"
-                    else "Firefox 계열 · 수동 다운로드 안내")
+                    else "Firefox 계열 · 수동 다운로드 안내"
+                    if b["family"] == "firefox" else "계열 미확인")
+            if b.get("default"):
+                kind += " · 기본 브라우저"
             self.cb_browser.addItem(f"{b['name']} ({kind}) — {b['path']}",
                                     b["path"])
             seen.add(b["path"])
