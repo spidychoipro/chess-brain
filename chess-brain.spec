@@ -30,7 +30,10 @@ exe = EXE(
     debug=False,
     bootloader_ignore_signals=False,
     strip=False,
-    upx=True,
+    # UPX 압축은 빌드 때 모든 바이너리를 다시 압축해 시간을 쓰고,
+    # 백신 오탐과 시작 지연의 원인이 되기도 한다. 압축을 꺼도 동작은
+    # 같고 파일 크기만 커지므로 안전하게 끈다 (#217).
+    upx=False,
     console=False,
     icon='assets/chess-brain.ico',
     disable_windowed_traceback=False,
@@ -44,7 +47,7 @@ coll = COLLECT(
     a.binaries,
     a.datas,
     strip=False,
-    upx=True,
+    upx=False,
     upx_exclude=[],
     name='chess-brain',
 )

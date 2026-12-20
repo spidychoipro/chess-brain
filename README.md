@@ -110,10 +110,15 @@ python main.py
 
 ## 개발
 
+코드 수정 확인은 빌드를 기다리지 말고 개발 실행으로 바로 확인하세요. `dist\chess-brain`이 있으면 같은 데이터/설정을 공유합니다.
+
 ```powershell
+.\run-dev.ps1
 python -m unittest discover -s tests -v
 powershell -ExecutionPolicy Bypass -File .\build.ps1
 ```
+
+릴리스 빌드(`build.ps1`)는 코드가 바뀌면 PyInstaller 분석을 다시 해서 수 분 걸립니다. 검증은 `run-dev.ps1`로 하고, 빌드는 릴리스할 때만 돌리는 게 빠릅니다.
 
 UI 테스트(PySide6)는 로컬 환경에 Qt가 없으면 일부 테스트가 스킵되거나 실패할 수 있습니다.
 

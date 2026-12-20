@@ -4,6 +4,8 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 BUILD = (ROOT / "build.ps1").read_text(encoding="utf-8")
+SPEC = (ROOT / "chess-brain.spec").read_text(encoding="utf-8")
+RUN_DEV = (ROOT / "run-dev.ps1").read_text(encoding="utf-8")
 
 
 class BuildSpeed217Test(unittest.TestCase):
@@ -47,6 +49,18 @@ class BuildSpeed217Test(unittest.TestCase):
         self.assertLess(BUILD.index("CloseMainWindow"),
                         BUILD.index("Stop-Process -Id $proc.Id -Force"))
         self.assertIn("열려 있는 chess-brain 앱을 닫습니다", BUILD)
+
+    def test_upx_disabled(self):
+        # UPX 는 빌드 시간과 백신 오탐만 늘린다. 꺼도 동작은 같다.
+        self.assertNotIn("upx=True", SPEC)
+        self.assertEqual(SPEC.count("upx=False"), 2)
+
+    def test_run_dev_shares_dist_data_without_building(self):
+        # 개발 실행은 빌드 없이 소스를 돌리고, 기존 빌드본 데이터를 공유한다.
+        self.assertIn("CHESS_BRAIN_HOME", RUN_DEV)
+        self.assertIn(r"dist\chess-brain", RUN_DEV)
+        self.assertIn("main.py", RUN_DEV)
+        self.assertNotIn("-m PyInstaller", RUN_DEV)
 
     def test_verification_and_selftest_kept(self):
         # 속도를 검증 생략으로 얻지 않는다.
