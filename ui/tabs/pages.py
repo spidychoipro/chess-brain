@@ -73,19 +73,76 @@ class GrowthPage(QWidget):
         empty.addWidget(self.btn_prepare)
         layout.addWidget(self.empty_card)
         layout.addWidget(self.tabs)
-        self.refresh()
+        self._refresh_worker = None
+        self._refresh_pending = False
+        # 두 탭의 상대 선택이 바뀌면 공유 집계로 한 번에 다시 계산한다.
+        self.stats.on_refresh_requested = self.refresh_async
+        self.curriculum.on_refresh_requested = self.refresh_async
+        self.empty_card.setVisible(False)
+
+    def _compute(self, stats_src, curr_src) -> dict:
+        """같은 상대 기준의 기회 집계는 한 번만 계산해 세 곳이 공유한다."""
+        cache = {}
+
+        def result_for(src):
+            if src not in cache:
+                cache[src] = curriculum.opportunity_weakness_stats(weeks=4, source=src)
+            return cache[src]
+
+        overall = result_for(None)
+        return {
+            "stats_src": stats_src,
+            "curr_src": curr_src,
+            "stats": StatsTab.compute(stats_src, result_for(stats_src)),
+            "curriculum": CurriculumTab.compute(curr_src, result_for(curr_src)),
+            "measured": sum(p.get("measured", 0) for p in overall.get("patterns", [])),
+            "games_total": db.game_counts()["total"],
+        }
+
+    def refresh_async(self):
+        """탭 전환은 즉시 반응하고, 집계는 백그라운드에서 채운다."""
+        if self._refresh_worker is not None and self._refresh_worker.isRunning():
+            self._refresh_pending = True
+            return
+        self.stats.set_loading()
+        self.curriculum.set_loading()
+        from ui.worker import PipelineWorker
+        stats_src, curr_src = self.stats._src(), self.curriculum._src()
+        worker = PipelineWorker(
+            lambda on_progress=None: self._compute(stats_src, curr_src))
+        self._refresh_worker = worker
+        worker.done.connect(self._apply)
+        worker.failed.connect(self._apply_failed)
+        worker.ended.connect(self._on_refresh_ended)
+        worker.start()
+
+    def _on_refresh_ended(self, _state: str) -> None:
+        self._refresh_worker = None
+        if self._refresh_pending:
+            self._refresh_pending = False
+            self.refresh_async()
+
+    def _apply_failed(self, msg: str) -> None:
+        self.stats.lbl_tip.setText(f"성장 지표를 불러오지 못했어요: {msg}")
+        self.curriculum.lbl_note.setText(f"패턴을 불러오지 못했어요: {msg}")
 
     def refresh(self):
-        self.stats.refresh()
-        self.curriculum.refresh()
-        result = curriculum.opportunity_weakness_stats()
-        measured = sum(p.get("measured", 0) for p in result.get("patterns", []))
-        self.empty_card.setVisible(not measured)
+        self._apply(self._compute(self.stats._src(), self.curriculum._src()))
+
+    def _apply(self, data: dict) -> None:
+        # 계산 중에 상대 선택이 바뀌었으면 낡은 결과를 버리고 다시 계산한다.
+        if (data["stats_src"] != self.stats._src()
+                or data["curr_src"] != self.curriculum._src()):
+            self._refresh_pending = True
+            return
+        self.stats.apply_data(data["stats"])
+        self.curriculum.apply_data(data["curriculum"])
+        self.empty_card.setVisible(not data["measured"])
         self.lbl_empty.setText(
             "대국 기록을 모으고 있어요. 가져온 대국을 분석하면 기회 대비 손실을 관찰할 수 있어요. "
             "기록이 부족할 때는 실력의 향상이나 약점을 단정하지 않아요."
         )
-        self.btn_prepare.setText("내 대국에서 분석 준비하기" if db.game_counts()["total"] else "대국 파일 가져오기")
+        self.btn_prepare.setText("내 대국에서 분석 준비하기" if data["games_total"] else "대국 파일 가져오기")
 
     def _prepare(self):
         (self.openGames if db.game_counts()["total"] else self.openImport).emit()
