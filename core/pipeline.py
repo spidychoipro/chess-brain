@@ -159,15 +159,15 @@ def classify_chesscom_link(headers) -> str:
         return "bot"
     if "/game/live/" in link or "/game/daily/" in link:
         return "human"
-    # 공식 아카이브 다운로드 PGN에는 Link가 없고 Event만 있는 경우가
-    # 있다 (2026-12-21 실기기: 새 50판 전부 모름으로 들어감).
-    # 봇 대국은 Event "Vs. Computer", 사람 대국은 "Live Chess"/
-    # "Daily Chess"로 온다. 명시적인 경우만 분류하고 나머지는 unknown.
+    # 공식 아카이브 PGN에는 Link가 없는 경우가 있다. Event
+    # "Vs. Computer"는 봇 근거로 쓰지만, "Live Chess"는 사람 근거로
+    # 쓰지 않는다: 2026-12-21 실기기에서 전체 다운로드 후 사람만
+    # 374->623으로 늘고 봇은 0으로 남아, 아카이브 Event가 봇/사람을
+    # 구분하지 못함이 확인됐다. 사람/봇 확정은 Link나 봇 탭처럼
+    # 출처가 명시된 경로로만 한다.
     event = (values.get("event") or "").strip().lower()
     if "computer" in event or event in ("vs bot", "bot chess"):
         return "bot"
-    if event in ("live chess", "daily chess", "online chess"):
-        return "human"
     return "unknown"
 
 
@@ -297,7 +297,7 @@ def ingest_pgn_text(
     # 선수/결과가 같은 기존 대국과 수순(UCI)이 완전히 같으면 같은
     # 대국으로 합쳐 분류만 해소한다.
     fingerprint_candidates = {}
-    if auto_link:
+    if auto_link or opponent_type in ("bot", "human"):
         try:
             for row in db.game_identity_candidates():
                 try:
@@ -345,8 +345,11 @@ def ingest_pgn_text(
     def _record_classification(gid, headers):
         kind, _src = _effective(headers)
         existing = known_classifications.get(gid)
-        if existing in ("bot", "human"):
-            return  # 명시 분류는 불변 (#225)
+        # 봇 탭처럼 출처 자체가 분류 근거인 경로는 Event 기반 오분류를
+        # 바로잡을 수 있다. 그 외 명시 분류는 불변이다 (#225).
+        force = ":tab" in classification_source and kind in ("bot", "human")
+        if existing in ("bot", "human") and not force:
+            return
         if existing == "unknown" and kind == "unknown":
             return
         try:
@@ -355,6 +358,7 @@ def ingest_pgn_text(
                 opponent_name=_opponent_name(headers, username),
                 # opponent_id: PGN 헤더에는 상대 계정 ID가 없어 비워 둔다.
                 confidence=0.0 if kind == "unknown" else classification_confidence,
+                force=force,
             ):
                 known_classifications[gid] = kind
         except Exception:
@@ -413,7 +417,7 @@ def ingest_pgn_text(
             # 같은 Chess.com 대국이라도 날짜 등 헤더 표기가 달라
             # 해시 ID가 바뀌면 중복 행이 생겼다. 숫자 ID로 합친다.
             gid = known_chesscom[_cc_id]
-        elif auto_link and gid not in known_canonical:
+        elif gid not in known_canonical:
             matched = _fingerprint_match(game)
             if matched:
                 gid = matched

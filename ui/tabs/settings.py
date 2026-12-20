@@ -104,6 +104,9 @@ class SettingsTab(QWidget):
         self.btn_everyday_browser = QPushButton("평소 브라우저로 가져오기")
         self.btn_everyday_browser.setProperty("variant", "ghost")
         self.btn_everyday_browser.clicked.connect(self._everyday_browser)
+        self.btn_dedupe = QPushButton("중복 대국 정리")
+        self.btn_dedupe.setProperty("variant", "ghost")
+        self.btn_dedupe.clicked.connect(self._dedupe_games)
         self.btn_userscript_install = QPushButton("유저스크립트 설치")
         self.btn_userscript_install.setProperty("variant", "ghost")
         self.btn_userscript_install.clicked.connect(self._userscript_install)
@@ -269,6 +272,7 @@ class SettingsTab(QWidget):
         fetch_actions.addWidget(self.btn_history_download)
         fetch_actions.addWidget(self.btn_everyday_browser)
         fetch_actions.addWidget(self.btn_userscript_install)
+        fetch_actions.addWidget(self.btn_dedupe)
         fetch_actions.addStretch(1)
         cch.addLayout(fetch_actions)
         cch.addWidget(self.lbl_everyday_help)
@@ -1035,6 +1039,18 @@ class SettingsTab(QWidget):
             "공식 전체 다운로드 중… 브라우저가 열리면 로그인만 직접 해주세요",
             cfg=self.cfg,
         )
+
+    def _dedupe_games(self) -> None:
+        """중복 대국을 합친다. 실행 전 DB 백업을 남긴다."""
+        if QMessageBox.question(
+                self, "중복 대국 정리",
+                "같은 대국이 여러 개 저장된 경우 하나로 합칩니다. "
+                "분석·카드·학습 기록은 보존되고, 실행 전 DB 백업을 "
+                "남깁니다. 계속할까요?") != QMessageBox.Yes:
+            return
+        from core import dedupe
+        self._run(self.btn_dedupe, dedupe.merge_duplicate_games,
+                  "중복 대국 정리 중…")
 
     def _everyday_browser(self) -> None:
         """평소 브라우저로 가져오기: 기본 브라우저로 열고 폴더 감시."""
