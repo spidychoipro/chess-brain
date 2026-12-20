@@ -27,6 +27,27 @@ class BuildSpeed217Test(unittest.TestCase):
         self.assertIn("/R:2", BUILD)  # 기본 무한 재시도 방지
         self.assertIn("$LASTEXITCODE -ge 8", BUILD)
 
+    def test_running_app_closed_before_backup_and_build(self):
+        # 앱이 켜진 채 빌드하면 app.db 잠금(WinError 32)으로 실패하므로
+        # 백업/PyInstaller 전에 닫아야 한다.
+        self.assertIn("function Close-RunningApp", BUILD)
+        call = BUILD.index("Close-RunningApp (Join-Path")
+        self.assertLess(call, BUILD.index("설정/DB 백업"))
+        self.assertLess(call, BUILD.index('Write-Host "== 빌드 =="'))
+
+    def test_only_this_dist_exe_is_closed(self):
+        # 이름만으로 죽이면 다른 폴더/설치본의 chess-brain 까지 종료된다.
+        # 실행 파일 전체 경로가 이 저장소 dist 와 일치할 때만 대상이다.
+        self.assertIn("$proc.Path -ieq $fullExe", BUILD)
+        self.assertNotIn("Stop-Process -Name", BUILD)
+        self.assertNotIn("taskkill", BUILD)
+
+    def test_graceful_close_before_force(self):
+        # 정상 종료를 먼저 시도하고, 남아 있을 때만 강제 종료한다.
+        self.assertLess(BUILD.index("CloseMainWindow"),
+                        BUILD.index("Stop-Process -Id $proc.Id -Force"))
+        self.assertIn("열려 있는 chess-brain 앱을 닫습니다", BUILD)
+
     def test_verification_and_selftest_kept(self):
         # 속도를 검증 생략으로 얻지 않는다.
         self.assertIn("--selftest", BUILD)
