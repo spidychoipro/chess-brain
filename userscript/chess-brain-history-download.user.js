@@ -43,6 +43,7 @@
     var candidates = Array.from(document.querySelectorAll(
       'input[type="checkbox"], [role="checkbox"], ' +
       '[class*="checkbox" i], [data-testid*="checkbox" i]'))
+      .filter(function (el) { return el.id !== 'sidebar-toggle'; })
       .filter(visible);
     return candidates.filter(function (el) {
       return !candidates.some(function (other) {
@@ -79,9 +80,17 @@
       return /(next page|다음 페이지)/i.test(text(el));
     });
   }
-  function allTab() {
+  function selectAllButton() {
     return buttons().find(function (el) {
-      return /^(all|전체|모든 대국)$/i.test(text(el));
+      return /^(select all|모두 선택|전체 선택)$/i.test(text(el));
+    });
+  }
+  function allTab() {
+    // 실기기 DOM: <button id="tab-all" aria-selected="true">모두</button>
+    var byId = document.getElementById('tab-all');
+    if (byId && visible(byId)) return byId;
+    return buttons().find(function (el) {
+      return /^(all|모두|전체|모든 대국)$/i.test(text(el));
     });
   }
   function selected(el) {
@@ -207,31 +216,40 @@
       return;
     }
 
-    var rows = await waitFor(function () {
-      var found = rowBoxes();
-      return found.length ? found : null;
+    // 실기기 구조: 행 체크박스 input이 없고 "모두 선택" 버튼이
+    // 전체 선택을 담당한다. 선택 전 다운로드 버튼은 비활성이라
+    // 선택 후 활성화가 확인 신호다.
+    var ready = await waitFor(function () {
+      return (selectAllButton() || rowBoxes().length) ? true : null;
     }, 15000);
-    if (!rows) {
-      fail('대국 목록 체크박스를 찾지 못했습니다. 페이지 구조가 ' +
+    if (!ready) {
+      fail('전체 선택 버튼을 찾지 못했습니다. 페이지 구조가 ' +
         '바뀌었을 수 있습니다. chess-brain에 이 화면을 알려주세요.');
       return;
     }
 
-    say(state.page + '페이지 전체 선택 중… (' + rows.length + '개)');
+    say(state.page + '페이지 전체 선택 중…');
+    var selectAllBtn = selectAllButton();
+    if (selectAllBtn) selectAllBtn.click();
     var selectAll = boxes().find(isSelectAll);
     if (selectAll && !checked(selectAll)) selectAll.click();
     await sleep(500);
-    // 전체 선택이 행까지 안 닿았으면 행을 직접 클릭한다.
     rowBoxes().forEach(function (el) {
       if (!checked(el)) el.click();
     });
     await sleep(500);
     var after = rowBoxes();
-    var checkedCount = after.filter(checked).length;
-    if (!after.length || checkedCount < after.length) {
-      fail(state.page + '페이지에서 ' + after.length + '개 중 ' +
-        checkedCount + '개만 선택됐습니다. 일부만 받지 않기 위해 ' +
-        '중단합니다.');
+    if (after.length) {
+      var checkedCount = after.filter(checked).length;
+      if (checkedCount < after.length) {
+        fail(state.page + '페이지에서 ' + after.length + '개 중 ' +
+          checkedCount + '개만 선택됐습니다. 일부만 받지 않기 위해 ' +
+          '중단합니다.');
+        return;
+      }
+    } else if (!downloadButton()) {
+      fail(state.page + '페이지 전체 선택 후에도 다운로드 버튼이 ' +
+        '활성화되지 않았습니다. 중단합니다.');
       return;
     }
 
