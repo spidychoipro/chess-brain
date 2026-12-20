@@ -192,32 +192,54 @@ def _merge_into(conn, rep_id: str, dup_id: str) -> None:
     conn.execute("DELETE FROM games WHERE game_id=?", (dup_id,))
 
 
-def merge_duplicate_games() -> Dict[str, Any]:
-    """중복 그룹을 합치고 결과 요약을 돌려준다. 실행 전 DB 백업."""
+def merge_duplicate_games(on_progress=None, is_cancelled=None) -> Dict[str, Any]:
+    """중복 그룹을 합치고 결과 요약을 돌려준다. 실행 전 DB 백업.
+
+    UI 워커(PipelineWorker)가 on_progress/is_cancelled를 넘기므로
+    다른 파이프라인 함수와 같은 시그니처를 받는다. 진행은 문자열
+    또는 {done,total,message} dict로 흘려보낸다.
+    """
+    def note(msg):
+        if on_progress:
+            on_progress(msg)
+
+    def cancelled():
+        return bool(is_cancelled and is_cancelled())
+
     db.init_db()
     path = db.db_path()
     backup = ""
     if path.exists():
+        note("중복 정리 전 DB 백업 중…")
         db.close_pooled()
         stamp = time.strftime("%Y%m%d-%H%M%S")
         dest = path.with_name(f"app-before-dedupe-{stamp}.db")
         shutil.copy2(path, dest)
         backup = str(dest)
     conn = db.connect()
+    note("중복 대국 찾는 중…")
     groups = duplicate_groups(conn)
     removed = 0
     try:
-        for group in groups:
+        for i, group in enumerate(groups, 1):
+            if cancelled():
+                raise InterruptedError("중복 대국 정리가 중단되었습니다.")
             rep = max(group, key=lambda r: _score(conn, r))
             for row in group:
                 if row["game_id"] == rep["game_id"]:
                     continue
                 _merge_into(conn, rep["game_id"], row["game_id"])
                 removed += 1
+            if on_progress:
+                on_progress({
+                    "done": i, "total": len(groups),
+                    "message": f"중복 그룹 합치는 중 {i}/{len(groups)}",
+                })
         conn.commit()
     except Exception:
         conn.rollback()
         raise
     counts = db.game_classification_counts()
+    note(f"중복 정리 완료: 그룹 {len(groups)}개, 중복 {removed}판 제거")
     return {"groups": len(groups), "removed": removed,
             "backup": backup, "counts": counts}
