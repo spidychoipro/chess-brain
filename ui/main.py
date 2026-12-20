@@ -23,7 +23,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from core import config as cfg_mod, db
+from core import config as cfg_mod, db, timing
 from ui import theme
 
 PAGES = [
@@ -73,7 +73,10 @@ class MainWindow(QMainWindow):
         self.resize(1080, 680)
         self._pages = {}
 
-        db.init_db()
+        # DB 초기화는 창이 뜬 뒤(_deferred_startup)로 미룬다. 창 표시 전에
+        # 하면 백업 회전·마이그레이션·백필만큼 첫 화면이 늦어진다.
+        self._db_ready = False
+        self._closing = False
         cfg_mod.load_config()
         self._config_warning=cfg_mod.LAST_LOAD_WARNING
 
@@ -158,26 +161,51 @@ class MainWindow(QMainWindow):
         self.nav.setCurrentRow(0)
         self.nav.blockSignals(False)
         self.setWindowTitle("chess-brain · 오늘")
+        self._auto_worker = None
+        self._sync_timer = None
+        # 창이 먼저 뜨도록 DB 초기화와 동기화 예약은 이벤트 루프가 돈 뒤에 한다.
+        QTimer.singleShot(0, self._deferred_startup)
         QTimer.singleShot(0, self._build_home_deferred)
 
-        # 앱을 켜지 않은 사이 쌓인 대국을 자동으로 따라잡는다. 켜져 있는 동안에도
-        # 10분마다 한 번씩 확인해서 드라이브에 새 대국이 들어오면 바로 읽는다.
-        self._auto_worker = None
+    def _ensure_db(self) -> None:
+        """DB 초기화를 한 번만, 필요해지는 첫 순간에 한다.
+
+        평소에는 창이 뜬 뒤 _deferred_startup 에서 끝나지만, 그 전에
+        탭을 누르는 등 DB 가 먼저 필요해지면 여기서 동기적으로 끝낸다.
+        """
+        if getattr(self, "_db_ready", False):
+            return
+        db.init_db()
+        self._db_ready = True
+        timing.log("db-ready")
+
+    def _deferred_startup(self) -> None:
+        """창 표시 뒤: DB 초기화 → 자동 동기화 예약.
+
+        앱을 켜지 않은 사이 쌓인 대국을 자동으로 따라잡는다. 켜져 있는
+        동안에도 10분마다 한 번씩 확인한다. 자동 동기화 자체는 끄지
+        않는다. 시작만 창 표시 뒤로 미룰 뿐이다.
+        """
+        if self._closing:
+            return
+        self._ensure_db()
         # 켜질 때마다 과거 전부를 훑으면 시작이 늘어진다. 평소에는 최근 7일만
         # 빠르게 확인하고, 전체는 마지막 전체 수집이 6시간 넘었을 때만 한다.
         # 전체 수집은 설정의 '지금 가져오기'로 언제든 직접 실행할 수 있다.
-        from core import chesscom as chesscom_mod
-
-        full_due = chesscom_mod.should_full_fetch()
-        # 앱은 즉시 쓸 수 있고, 동기화는 백그라운드 워커에서 단계별로 돈다.
-        # 전체 확인이 필요하면 최근 대국 먼저 반영한 뒤 과거를 대조한다.
-        QTimer.singleShot(700, lambda: self._auto_catch_up(fetch_all=full_due))
+        QTimer.singleShot(700, self._start_auto_sync)
         self._sync_timer = QTimer(self)
         self._sync_timer.setInterval(10 * 60 * 1000)
         # 부분 진행이 남아 있으면 주기 확인에서도 이어서 재개한다 (#211).
-        self._sync_timer.timeout.connect(
-            lambda: self._auto_catch_up(fetch_all=chesscom_mod.should_full_fetch()))
+        self._sync_timer.timeout.connect(self._start_auto_sync)
         self._sync_timer.start()
+
+    def _start_auto_sync(self) -> None:
+        if self._closing:
+            return
+        from core import chesscom as chesscom_mod
+
+        timing.log("sync-check")
+        self._auto_catch_up(fetch_all=chesscom_mod.should_full_fetch())
 
     # -- pages (lazy) -------------------------------------------------------
 
@@ -189,6 +217,7 @@ class MainWindow(QMainWindow):
         if key == "curriculum":
             return self._page("stats").curriculum
         if key not in self._pages:
+            self._ensure_db()
             page = _tab_classes()[key]()
             self._pages[key] = page
             self.stack.addWidget(page)
@@ -207,6 +236,8 @@ class MainWindow(QMainWindow):
 
     def _build_home_deferred(self) -> None:
         """창이 뜬 뒤 홈을 만들고 집계는 백그라운드로 채운다 (#219)."""
+        if self._closing:
+            return
         home = self._page("home")
         if self.nav.currentRow() == 0:
             self.stack.setCurrentWidget(home)
@@ -335,6 +366,7 @@ class MainWindow(QMainWindow):
         QTimer.singleShot(0, self._update_sub)
 
     def _update_sub(self) -> None:
+        self._ensure_db()
         mc = db.mistake_counts()
         pc = db.problem_counts()
         self.lbl_sub.setText(
@@ -342,6 +374,7 @@ class MainWindow(QMainWindow):
         )
 
     def _refresh_all(self) -> None:
+        self._ensure_db()
         for page in self._pages.values():
             if hasattr(page, "refresh_async"):
                 page.refresh_async()
@@ -363,6 +396,7 @@ class MainWindow(QMainWindow):
             return
         if self._auto_worker is not None and self._auto_worker.isRunning():
             return
+        timing.log("sync-start")
         self.lbl_sync.setText("백그라운드 동기화 중… 앱은 그대로 쓸 수 있어요")
         self._auto_start = time.monotonic()
         self.progress.setRange(0, 0)
@@ -449,36 +483,23 @@ class MainWindow(QMainWindow):
             bool(result.get("history_download_recommended")))
         self._refresh_all()
 
-    def closeEvent(self, event) -> None:  # noqa: N802 - Qt name
-        running = [getattr(page, "_worker", None) for page in self._pages.values()]
-        running += [
+    def _running_workers(self):
+        """(사용자가 직접 시작한 작업, 재개 가능한 백그라운드 작업) 워커 목록.
+
+        자동 동기화와 홈 새로고침은 진행분이 저장돼 다음 실행에서
+        이어지므로 종료를 막을 이유가 없다. 분석처럼 사용자가 직접
+        시작한 작업만 짧게 기다린다.
+        """
+        page_workers = [getattr(page, "_worker", None) for page in self._pages.values()]
+        resumable = [
             getattr(getattr(page, "home", None), "_refresh_worker", None)
             for page in self._pages.values()
         ]
-        running.append(getattr(self, "_auto_worker", None))
-        running = [worker for worker in running if worker is not None and worker.isRunning()]
-        if running:
-            now = time.monotonic()
-            deadline = getattr(self, "_close_deadline", None)
-            if deadline is None:
-                # 취소 후 최대 5초만 기다린다. 무한 재시도 금지 (#171).
-                self._close_deadline = now + 5.0
-                deadline = self._close_deadline
-            if now < deadline:
-                for worker in running:
-                    worker.requestInterruption()
-                self.lbl_sub.setText("진행 중인 작업을 정리한 뒤 종료합니다… (최대 5초)")
-                event.ignore()
-                QTimer.singleShot(400, self.close)
-                return
-            # 워커가 취소를 무시하면 작업 관리자 없이도 닫혀야 한다.
-            try:
-                from core import rclone as rclone_mod
-                rclone_mod.stop_mount()
-            except Exception:
-                pass
-            event.accept()
-            os._exit(0)
+        resumable.append(getattr(self, "_auto_worker", None))
+        running = lambda ws: [w for w in ws if w is not None and w.isRunning()]
+        return running(page_workers), running(resumable)
+
+    def _stop_mount(self) -> None:
         # 붙여둔 드라이브가 있으면 앱을 닫을 때 함께 해제한다.
         try:
             from core import rclone as rclone_mod
@@ -486,4 +507,63 @@ class MainWindow(QMainWindow):
             rclone_mod.stop_mount()
         except Exception:
             pass
+
+    def closeEvent(self, event) -> None:  # noqa: N802 - Qt name
+        if getattr(self, "_force_close", False):
+            timing.log("close-accepted")
+            self._stop_mount()
+            super().closeEvent(event)
+            return
+        timing.log("close-requested")
+        self._closing = True
+        if self._sync_timer is not None:
+            self._sync_timer.stop()
+        page_workers, resumable = self._running_workers()
+        if page_workers:
+            now = time.monotonic()
+            deadline = getattr(self, "_close_deadline", None)
+            if deadline is None:
+                # 취소 후 최대 2.5초만 기다린다. 무한 재시도 금지 (#171).
+                self._close_deadline = now + 2.5
+                deadline = self._close_deadline
+            if now < deadline:
+                for worker in page_workers + resumable:
+                    worker.requestInterruption()
+                self.lbl_sub.setText("진행 중인 작업을 정리한 뒤 종료합니다… (최대 2.5초)")
+                event.ignore()
+                QTimer.singleShot(200, self.close)
+                return
+            # 워커가 취소를 무시하면 작업 관리자 없이도 닫혀야 한다.
+            timing.log("close-forced")
+            self._stop_mount()
+            event.accept()
+            os._exit(0)
+        if resumable:
+            # 재개 가능한 동기화만 돌고 있으면 창부터 바로 사라지게 한다.
+            # 진행분은 저장돼 다음 실행에서 이어지므로 기다릴 필요가 없고,
+            # 취소가 닿을 짧은 유예(0.8초) 뒤에는 프로세스를 끝낸다.
+            for worker in resumable:
+                worker.requestInterruption()
+            timing.log("close-hidden-sync-running")
+            event.ignore()
+            self.hide()
+            self._close_deadline = time.monotonic() + 0.8
+            QTimer.singleShot(100, self._finish_close_when_idle)
+            return
+        timing.log("close-accepted")
+        self._stop_mount()
         super().closeEvent(event)
+
+    def _finish_close_when_idle(self) -> None:
+        _page_workers, resumable = self._running_workers()
+        if resumable and time.monotonic() < self._close_deadline:
+            QTimer.singleShot(100, self._finish_close_when_idle)
+            return
+        if resumable:
+            # 동기화가 취소에 응하지 않아도 종료가 늘어지면 안 된다.
+            # 커밋된 진행분은 WAL 에 남아 다음 실행에서 복구·재개된다.
+            timing.log("close-forced")
+            self._stop_mount()
+            os._exit(0)
+        self._force_close = True
+        self.close()
