@@ -89,8 +89,48 @@ class CurriculumTab(QWidget):
         layout.addWidget(self.table, 1)
         layout.addWidget(report)
 
-        self.cb_source.currentIndexChanged.connect(self.refresh)
-        self.refresh()
+        self._refresh_worker = None
+        self._refresh_pending = False
+        self.on_refresh_requested = None
+        self.cb_source.currentIndexChanged.connect(self._refresh_requested)
+        self.set_loading()
+
+    def _refresh_requested(self) -> None:
+        if self.on_refresh_requested is not None:
+            self.on_refresh_requested()
+        else:
+            self.refresh_async()
+
+    def set_loading(self) -> None:
+        self.lbl_summary.setText("패턴을 불러오는 중…")
+        self.lbl_note.setText("대국 기록을 집계하고 있어요. 창은 그대로 쓸 수 있어요.")
+
+    @staticmethod
+    def compute(source, result=None) -> dict:
+        if result is None:
+            result = curriculum.opportunity_weakness_stats(weeks=4, source=source)
+        return {"result": result}
+
+    def refresh_async(self) -> None:
+        if self._refresh_worker is not None and self._refresh_worker.isRunning():
+            self._refresh_pending = True
+            return
+        self.set_loading()
+        from ui.worker import PipelineWorker
+        source = self._src()
+        worker = PipelineWorker(lambda on_progress=None: self.compute(source))
+        self._refresh_worker = worker
+        worker.done.connect(self.apply_data)
+        worker.failed.connect(
+            lambda msg: self.lbl_note.setText(f"패턴을 불러오지 못했어요: {msg}"))
+        worker.ended.connect(self._on_refresh_ended)
+        worker.start()
+
+    def _on_refresh_ended(self, _state: str) -> None:
+        self._refresh_worker = None
+        if self._refresh_pending:
+            self._refresh_pending = False
+            self.refresh_async()
 
     def _src(self):
         source = self.cb_source.currentData()
@@ -100,8 +140,10 @@ class CurriculumTab(QWidget):
         self.btn_theme.setEnabled(bool(self.table.selectedItems()))
 
     def refresh(self) -> None:
-        source = self._src()
-        result = curriculum.opportunity_weakness_stats(weeks=4, source=source)
+        self.apply_data(self.compute(self._src()))
+
+    def apply_data(self, data: dict) -> None:
+        result = data["result"]
         self._opportunity_rows = result.get("patterns", [])
         self.table.setRowCount(0)
         for p in self._opportunity_rows:
@@ -164,4 +206,4 @@ class CurriculumTab(QWidget):
             wrong_due_seconds=int(cfg_mod.get(cfg, "sr.wrong_due_seconds", 600) or 600),
             title="커리큘럼 훈련", parent=self,
         ).exec()
-        self.refresh()
+        self._refresh_requested()

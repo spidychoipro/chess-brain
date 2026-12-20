@@ -272,7 +272,6 @@ class SettingsTab(QWidget):
         fetch_actions.addWidget(self.btn_history_download)
         fetch_actions.addWidget(self.btn_everyday_browser)
         fetch_actions.addWidget(self.btn_userscript_install)
-        fetch_actions.addWidget(self.btn_dedupe)
         fetch_actions.addStretch(1)
         cch.addLayout(fetch_actions)
         cch.addWidget(self.lbl_everyday_help)
@@ -512,6 +511,8 @@ class SettingsTab(QWidget):
         self.btn_import_files = QPushButton("PGN 파일 가져오기")
         self.btn_import_files.clicked.connect(self._import_pgn_files)
         basic_form.addRow(theme.label("대국 가져오기", role="muted"), self.btn_import_files)
+        # 중복 정리는 확보 수가 전체를 넘을 때 바로 찾아야 해서 기본 탭 위쪽에 둔다.
+        basic_form.addRow(theme.label("중복 대국", role="muted"), self.btn_dedupe)
         basic_form.addRow(theme.label("분석 품질", role="muted"), self.cb_quality)
         basic_form.addRow(theme.label("오늘 훈련 시간", role="muted"), self.sp_minutes)
         basic_layout.addLayout(basic_form)

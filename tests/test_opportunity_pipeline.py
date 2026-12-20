@@ -125,6 +125,7 @@ class OpportunityPipelineTests(unittest.TestCase):
         result = curriculum.weakness_vs_opportunity(records, now=now)
         with patch("core.curriculum.opportunity_weakness_stats", return_value=result):
             tab = CurriculumTab()
+            tab.refresh()
         self.assertIn("강점 후보", tab.lbl_note.text())
         self.assertIn("큰 손실 0회", tab.lbl_note.text())
         self.assertIn("포크", tab.lbl_summary.text())
