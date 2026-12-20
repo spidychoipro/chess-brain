@@ -37,8 +37,18 @@ class BrowserDetectionTest(unittest.TestCase):
         self.default_browser = patch.object(
             history_download, 'default_browser_path', return_value='')
         self.default_browser.start()
+        # 최근 사용 신호는 실제 머신 상태와 분리한다.
+        self.running = patch.object(
+            history_download, '_running_process_names',
+            return_value=frozenset())
+        self.running.start()
+        self.profile_mtime = patch.object(
+            history_download, '_profile_dir_mtime', return_value=0.0)
+        self.profile_mtime.start()
 
     def tearDown(self):
+        self.profile_mtime.stop()
+        self.running.stop()
         self.default_browser.stop()
         self.registry.stop()
         self.which.stop()
@@ -160,6 +170,55 @@ class BrowserDetectionTest(unittest.TestCase):
         with patch.object(history_download, 'default_browser_path',
                           return_value=str(brave)):
             self.assertEqual(history_download.find_browser(cfg), str(vivaldi))
+
+    def test_no_default_picks_most_recently_used_chromium(self):
+        # 기본 브라우저 없음 + Chromium 3개: 프로필이 가장 최근에
+        # 바뀐 Brave를 자동 선택한다 (방문 기록은 읽지 않음).
+        self._exe('Microsoft/Edge/Application/msedge.exe')
+        brave = self._exe('BraveSoftware/Brave-Browser/Application/brave.exe')
+        self._exe('Vivaldi/Application/vivaldi.exe')
+        mtimes = {'msedge.exe': 100.0, 'brave.exe': 300.0,
+                  'vivaldi.exe': 200.0}
+        with patch.object(history_download, '_profile_dir_mtime',
+                          side_effect=lambda p: mtimes.get(
+                              Path(p).name.lower(), 0.0)):
+            self.assertEqual(history_download.find_browser(CFG), str(brave))
+            browsers = history_download.detected_browsers(CFG)
+            last = [b for b in browsers if b['last_active']]
+            self.assertEqual([b['name'] for b in last], ['Brave'])
+
+    def test_no_default_running_browser_wins(self):
+        # 실행 중인 브라우저가 프로필 시각보다 우선한다.
+        self._exe('Microsoft/Edge/Application/msedge.exe')
+        brave = self._exe('BraveSoftware/Brave-Browser/Application/brave.exe')
+        with patch.object(history_download, '_running_process_names',
+                          return_value=frozenset({'brave.exe'})), \
+                patch.object(history_download, '_profile_dir_mtime',
+                             side_effect=lambda p: 999.0
+                             if Path(p).name.lower() == 'msedge.exe'
+                             else 1.0):
+            self.assertEqual(history_download.find_browser(CFG), str(brave))
+
+    def test_no_default_last_used_zen_manual_guidance(self):
+        # 최근에 쓴 게 Zen이면 Brave를 몰래 쓰지 않고 수동 안내.
+        self._exe('Programs/Zen Browser/zen.exe')
+        self._exe('BraveSoftware/Brave-Browser/Application/brave.exe')
+        with patch.object(history_download, '_running_process_names',
+                          return_value=frozenset({'zen.exe'})):
+            self.assertEqual(history_download.find_browser(CFG), '')
+            msg = history_download.no_browser_message(CFG)
+            self.assertIn('최근에 쓴 Zen Browser', msg)
+            self.assertIn('PGN 파일 가져오기', msg)
+
+    def test_default_browser_beats_last_active(self):
+        # 기본 브라우저가 있으면 최근 사용보다 우선한다.
+        brave = self._exe('BraveSoftware/Brave-Browser/Application/brave.exe')
+        vivaldi = self._exe('Vivaldi/Application/vivaldi.exe')
+        with patch.object(history_download, 'default_browser_path',
+                          return_value=str(brave)), \
+                patch.object(history_download, '_running_process_names',
+                             return_value=frozenset({'vivaldi.exe'})):
+            self.assertEqual(history_download.find_browser(CFG), str(brave))
 
     def test_parse_browser_command(self):
         parse = history_download._parse_browser_command
