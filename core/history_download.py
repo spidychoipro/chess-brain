@@ -1308,6 +1308,33 @@ _JS_CLICK_NEXT = "(() => {" + _JS_HELPERS + r"""
 })()"""
 
 
+def _parse_devtools_port(text: str) -> Optional[int]:
+    """DevToolsActivePort 첫 줄(포트 번호)을 읽는다."""
+    try:
+        port = int(text.splitlines()[0].strip())
+    except (IndexError, ValueError):
+        return None
+    return port if 0 < port < 65536 else None
+
+
+def _choose_page_target(targets: List[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
+    """CDP 대상 중 조종할 페이지를 고른다.
+
+    이미 열린 브라우저를 재사용하면 about:blank 탭과 Game History 탭이
+    함께 있을 수 있다. chess.com 탭을 먼저, 그다음 빈 탭이 아닌
+    탭을 고른다.
+    """
+    pages = [t for t in targets
+             if t.get("type") == "page" and t.get("webSocketDebuggerUrl")]
+    for target in pages:
+        if "chess.com" in str(target.get("url") or ""):
+            return target
+    for target in pages:
+        if str(target.get("url") or "") not in ("", "about:blank"):
+            return target
+    return pages[0] if pages else None
+
+
 class CdpHistoryDriver:
     """설치된 Chromium 계열 브라우저 + 앱 전용 프로필로 Game History를 조종한다."""
 
@@ -1315,13 +1342,25 @@ class CdpHistoryDriver:
         self.cfg = cfg
         self.proc: Optional[subprocess.Popen] = None
         self.cdp: Optional[_Cdp] = None
+        self.url = ""
+        self.reused = False
 
     def open(self, url: str) -> None:
+        self.url = url
         browser = find_browser(self.cfg)
         if not browser:
             raise HistoryDownloadError(no_browser_message(self.cfg))
         profile = profile_dir()
         port_file = profile / "DevToolsActivePort"
+        # 로그인 대기 때 열어 둔 브라우저가 살아 있으면 그 창을 재사용한다.
+        # 같은 프로필로 새 프로세스를 띄우면 Chromium 단일 인스턴스 정책
+        # 때문에 기존 창에 about:blank 탭만 열리고 새 프로세스는 종료돼,
+        # 버튼을 누를 때마다 빈 탭이 생긴다 (2026-12-20 실기기 보고).
+        existing = self._existing_page_ws_url(port_file)
+        if existing:
+            self.reused = True
+            self._connect(existing, url)
+            return
         try:
             port_file.unlink()
         except OSError:
@@ -1332,7 +1371,7 @@ class CdpHistoryDriver:
             "--remote-debugging-port=0",
             "--no-first-run",
             "--no-default-browser-check",
-            "about:blank",
+            url,
         ]
         kwargs: Dict[str, Any] = {
             "stdout": subprocess.DEVNULL, "stderr": subprocess.DEVNULL}
@@ -1344,6 +1383,9 @@ class CdpHistoryDriver:
         self.proc = subprocess.Popen(args, **kwargs)
         port = self._wait_port(port_file)
         ws_url = self._page_ws_url(port)
+        self._connect(ws_url, url)
+
+    def _connect(self, ws_url: str, url: str) -> None:
         self.cdp = _Cdp(ws_url)
         for method, params in (
             ("Page.enable", {}),
@@ -1357,35 +1399,64 @@ class CdpHistoryDriver:
                 pass  # 다운로드 동작 설정은 브라우저 버전에 따라 다를 수 있다
         self.cdp.call("Page.navigate", {"url": url})
 
+    def _existing_page_ws_url(self, port_file: Path) -> Optional[str]:
+        """이미 실행 중인 앱 전용 브라우저가 있으면 그 페이지 WS URL."""
+        try:
+            port = _parse_devtools_port(
+                port_file.read_text(encoding="utf-8"))
+        except OSError:
+            return None
+        if not port:
+            return None
+        # 잠깐 응답이 늦을 수 있어 몇 번 확인한 뒤에야 죽은 파일로 본다.
+        for _ in range(3):
+            target = self._probe_page_target(port)
+            if target:
+                return target["webSocketDebuggerUrl"]
+            time.sleep(0.5)
+        return None
+
+    def _probe_page_target(self, port: int) -> Optional[Dict[str, Any]]:
+        try:
+            with urllib.request.urlopen(
+                    f"http://127.0.0.1:{port}/json/list", timeout=2) as resp:
+                targets = json.loads(resp.read().decode("utf-8"))
+        except Exception:
+            return None
+        if not isinstance(targets, list):
+            return None
+        return _choose_page_target(targets)
+
     def _wait_port(self, port_file: Path) -> int:
         deadline = time.monotonic() + PAGE_TIMEOUT_SECONDS
+        exited_at: Optional[float] = None
         while time.monotonic() < deadline:
-            if self.proc and self.proc.poll() is not None:
-                raise HistoryDownloadError(
-                    "브라우저가 바로 종료됐습니다. 이미 같은 프로필로 "
-                    "열려 있으면 닫고 다시 시도하세요.")
             try:
-                lines = port_file.read_text(encoding="utf-8").splitlines()
-                if lines:
-                    return int(lines[0].strip())
-            except (OSError, ValueError):
-                pass
+                port = _parse_devtools_port(
+                    port_file.read_text(encoding="utf-8"))
+            except OSError:
+                port = None
+            if port:
+                return port
+            if self.proc and self.proc.poll() is not None:
+                # 기존 인스턴스가 URL을 받아 새 탭만 열고 이 프로세스가
+                # 종료된 경우다. 포트 파일이 뒤늦게 나타나는지 잠깐 본다.
+                if exited_at is None:
+                    exited_at = time.monotonic()
+                elif time.monotonic() - exited_at > 5:
+                    raise HistoryDownloadError(
+                        "이미 열린 앱 전용 브라우저가 있어 그 창에 "
+                        "페이지만 열렸습니다. 그 브라우저를 닫고 다시 "
+                        "눌러주세요. 로그인 상태는 유지됩니다.")
             time.sleep(0.25)
         raise HistoryDownloadError("브라우저 시작을 기다리다 시간 초과했습니다.")
 
     def _page_ws_url(self, port: int) -> str:
         deadline = time.monotonic() + PAGE_TIMEOUT_SECONDS
         while time.monotonic() < deadline:
-            try:
-                with urllib.request.urlopen(
-                        f"http://127.0.0.1:{port}/json/list", timeout=5) as resp:
-                    targets = json.loads(resp.read().decode("utf-8"))
-                for target in targets:
-                    if target.get("type") == "page" and \
-                            target.get("webSocketDebuggerUrl"):
-                        return target["webSocketDebuggerUrl"]
-            except Exception:
-                pass
+            target = self._probe_page_target(port)
+            if target:
+                return target["webSocketDebuggerUrl"]
             time.sleep(0.25)
         raise HistoryDownloadError("브라우저 페이지를 찾지 못했습니다.")
 
@@ -1397,12 +1468,24 @@ class CdpHistoryDriver:
     def wait_ready(self, previous_signature: Optional[str] = None) -> Dict[str, Any]:
         deadline = time.monotonic() + PAGE_TIMEOUT_SECONDS
         snap: Dict[str, Any] = {}
+        last_navigate = 0.0
         while time.monotonic() < deadline:
             try:
                 snap = self.snapshot()
             except Exception:
                 time.sleep(0.5)
                 continue
+            # 빈 탭(about:blank)에 붙었으면 Game History로 다시 이동한다.
+            # 빈 페이지를 로그인 필요/체크박스 없음으로 오판하지 않는다.
+            if (self.url and previous_signature is None
+                    and str(snap.get("url") or "") in ("", "about:blank")
+                    and time.monotonic() - last_navigate > 3):
+                last_navigate = time.monotonic()
+                try:
+                    assert self.cdp is not None
+                    self.cdp.call("Page.navigate", {"url": self.url})
+                except Exception:
+                    pass
             ready = snap.get("login_required") or snap.get("checkbox_count")
             changed = (previous_signature is None
                        or snap.get("signature") != previous_signature)
