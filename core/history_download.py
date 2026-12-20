@@ -1410,22 +1410,51 @@ class CdpHistoryDriver:
             return None
         # 잠깐 응답이 늦을 수 있어 몇 번 확인한 뒤에야 죽은 파일로 본다.
         for _ in range(3):
-            target = self._probe_page_target(port)
+            targets = self._list_targets(port)
+            target = _choose_page_target(targets) if targets else None
             if target:
+                self._close_blank_tabs(port, targets, keep=target)
                 return target["webSocketDebuggerUrl"]
             time.sleep(0.5)
         return None
 
-    def _probe_page_target(self, port: int) -> Optional[Dict[str, Any]]:
+    def _list_targets(self, port: int) -> List[Dict[str, Any]]:
         try:
             with urllib.request.urlopen(
                     f"http://127.0.0.1:{port}/json/list", timeout=2) as resp:
                 targets = json.loads(resp.read().decode("utf-8"))
         except Exception:
-            return None
-        if not isinstance(targets, list):
-            return None
-        return _choose_page_target(targets)
+            return []
+        return targets if isinstance(targets, list) else []
+
+    def _close_blank_tabs(self, port: int,
+                          targets: List[Dict[str, Any]],
+                          keep: Dict[str, Any]) -> None:
+        """이전 실행이 남긴 about:blank 탭을 정리한다.
+
+        버튼을 누를 때마다 빈 탭이 쌓이던 버그의 잔재다. 작업 탭과
+        실제 페이지가 열린 탭은 건드리지 않고, 빈 탭만 닫는다.
+        """
+        for target in targets:
+            if target is keep or target.get("id") == keep.get("id"):
+                continue
+            if target.get("type") != "page":
+                continue
+            if str(target.get("url") or "") not in ("", "about:blank"):
+                continue
+            target_id = target.get("id")
+            if not target_id:
+                continue
+            try:
+                with urllib.request.urlopen(
+                        f"http://127.0.0.1:{port}/json/close/{target_id}",
+                        timeout=2):
+                    pass
+            except Exception:
+                pass
+
+    def _probe_page_target(self, port: int) -> Optional[Dict[str, Any]]:
+        return _choose_page_target(self._list_targets(port))
 
     def _wait_port(self, port_file: Path) -> int:
         deadline = time.monotonic() + PAGE_TIMEOUT_SECONDS
