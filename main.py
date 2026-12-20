@@ -27,25 +27,10 @@ def _set_app_identity() -> None:
 
 
 def _timing():
-    """Env-guarded phase logger (CHESS_BRAIN_TIMING=1 로 켬).
+    """core.timing 의 단계 로거를 돌려준다 (꺼져 있으면 None)."""
+    from core import timing
 
-    Windows GUI exe 는 stdout 이 없어서 temp 파일로 기록한다.
-    """
-    import os
-    import tempfile
-    import time
-    from pathlib import Path
-
-    if os.environ.get("CHESS_BRAIN_TIMING") != "1":
-        return None
-    path = Path(tempfile.gettempdir()) / "chess_brain_timing.txt"
-    t0 = time.perf_counter()
-
-    def log(label: str) -> None:
-        with path.open("a", encoding="utf-8") as f:
-            f.write(f"{label} {time.perf_counter() - t0:.3f}\n")
-
-    return log
+    return timing.log if timing.enabled() else None
 
 
 def _crash_log(exc: BaseException) -> None:
@@ -210,13 +195,14 @@ def _main() -> int:
     if log:
         log("import-pyside")
 
-    from core import db
+    # DB 초기화(백업 회전·마이그레이션·백필)는 창이 뜬 뒤로 미룬다.
+    # 아이콘 클릭부터 창 표시까지가 체감 시작 속도라서, 그 구간에는
+    # 창을 만드는 데 꼭 필요한 import 만 둔다.
     from ui import theme
     from ui.main import MainWindow
 
-    db.init_db()
     if log:
-        log("db-init")
+        log("import-ui")
 
     _set_app_identity()
     app = QApplication(sys.argv)
@@ -230,12 +216,14 @@ def _main() -> int:
     if log:
         log("window-built")
     window.show()
+    if log:
+        log("shown")
 
     from ui.window_style import apply_modern_window
 
     apply_modern_window(window)
     if log:
-        log("shown")
+        log("window-styled")
     rc = app.exec()
     if log:
         log("exec-done")
