@@ -123,7 +123,10 @@ CREATE TABLE IF NOT EXISTS mistakes (
     theme TEXT DEFAULT '',
     explanation TEXT DEFAULT '',
     created_at INTEGER DEFAULT 0,
-    excluded INTEGER DEFAULT 0
+    excluded INTEGER DEFAULT 0,
+    filter_reason TEXT DEFAULT '',
+    filter_pass INTEGER DEFAULT 0,
+    filtered_at INTEGER DEFAULT 0
 );
 
 CREATE TABLE IF NOT EXISTS problems (
@@ -410,6 +413,8 @@ def _migrate(conn: sqlite3.Connection) -> None:
         "mate_before": "INTEGER", "mate_after": "INTEGER",
         "theme": "TEXT DEFAULT ''", "explanation": "TEXT DEFAULT ''",
         "created_at": "INTEGER DEFAULT 0", "excluded": "INTEGER DEFAULT 0",
+        "filter_reason": "TEXT DEFAULT ''", "filter_pass": "INTEGER DEFAULT 0",
+        "filtered_at": "INTEGER DEFAULT 0",
     }.items():
         if name not in cols:
             conn.execute(f"ALTER TABLE mistakes ADD COLUMN {name} {definition}")

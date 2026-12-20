@@ -83,6 +83,16 @@ class MistakesTab(QWidget):
         self.btn_review.setProperty("variant", "primary")
         self.btn_refresh = QPushButton("새로고침")
         self.btn_refresh.setProperty("variant", "ghost")
+        self.btn_cleanup = QPushButton("카드 정리")
+        self.btn_cleanup.setToolTip(
+            "기존 실수 카드를 현재 기준으로 반복 재검증해, 손실이 임계값 미만이거나 "
+            "이미 진 국면·중복 국면인 카드를 제외합니다. 삭제가 아니라 제외 표시라 "
+            "되돌릴 수 있고, 학습 기록이 있는 카드는 제외하지 않습니다."
+        )
+        self.btn_cleanup.setProperty("variant", "ghost")
+        self.btn_restore = QPushButton("정리 되돌리기")
+        self.btn_restore.setToolTip("카드 정리로 제외한 카드를 전부 되돌립니다.")
+        self.btn_restore.setProperty("variant", "ghost")
 
         toolbar = theme.card(flat=True)
         tool_root = QVBoxLayout(toolbar)
@@ -105,6 +115,8 @@ class MistakesTab(QWidget):
         action_row.addWidget(self.btn_analyze_b)
         action_row.addWidget(self.btn_analyze_all)
         action_row.addWidget(self.btn_review)
+        action_row.addWidget(self.btn_cleanup)
+        action_row.addWidget(self.btn_restore)
         action_row.addWidget(self.btn_refresh)
 
         tool_root.addLayout(filter_row)
@@ -222,6 +234,8 @@ class MistakesTab(QWidget):
         self.btn_analyze_b.clicked.connect(lambda: self._analyze("bot"))
         self.btn_analyze_all.clicked.connect(lambda: self._analyze("both"))
         self.btn_review.clicked.connect(self._review)
+        self.btn_cleanup.clicked.connect(self._cleanup)
+        self.btn_restore.clicked.connect(self._restore_cleanup)
         self.btn_cancel.clicked.connect(self._cancel)
         self.btn_more.clicked.connect(self._show_more)
         self.btn_explore.clicked.connect(self._explore_current)
@@ -434,12 +448,76 @@ class MistakesTab(QWidget):
         self._worker.ended.connect(self._on_ended)
         self._worker.start()
 
+    def _cleanup(self) -> None:
+        from core import card_filter
+
+        if self._worker is not None and self._worker.isRunning():
+            return
+        answer = QMessageBox.question(
+            self,
+            "카드 정리",
+            "기존 실수 카드를 현재 기준으로 반복 재검증할까요?\n"
+            "손실이 임계값 미만이거나 이미 진 국면·중복 국면인 카드는 제외됩니다.\n"
+            "삭제가 아니라 제외 표시라 '정리 되돌리기'로 되돌릴 수 있고,\n"
+            "학습 기록이 있는 카드는 제외하지 않습니다.",
+        )
+        if answer != QMessageBox.Yes:
+            return
+        self._set_busy(True)
+        self._worker = PipelineWorker(card_filter.cleanup_cards, cfg=self._cfg())
+        self._worker.message.connect(self.lbl_progress.setText)
+        self._worker.progressed.connect(self._on_progress)
+        self._worker.failed.connect(self._on_failed)
+        self._worker.done.connect(self._on_cleaned)
+        self._worker.ended.connect(self._on_ended)
+        self._worker.start()
+
+    def _on_cleaned(self, result: dict) -> None:
+        from core import card_filter
+
+        checked = int(result.get("checked", 0) or 0)
+        excluded = int(result.get("excluded", 0) or 0)
+        passes = int(result.get("passes", 0) or 0)
+        remaining = int(result.get("remaining", 0) or 0)
+        protected = int(result.get("protected", 0) or 0)
+        by_reason = result.get("by_reason") or {}
+        detail = " · ".join(
+            f"{card_filter.REASON_LABELS.get(k, k)} {v}장"
+            for k, v in by_reason.items() if v
+        )
+        msg = (
+            f"카드 정리 완료 — {checked}장 검사, {passes}회 반복, "
+            f"{excluded}장 제외, {remaining}장 남음."
+        )
+        if detail:
+            msg += f" ({detail})"
+        if protected:
+            msg += f" 학습 기록이 있어 제외하지 않은 카드 {protected}장."
+        if result.get("cancelled"):
+            msg += " 중단되어 일부만 정리됐어요."
+        self.lbl_stats.setText(msg)
+        QTimer.singleShot(4000, self.refresh)
+
+    def _restore_cleanup(self) -> None:
+        from core import card_filter
+
+        if self._worker is not None and self._worker.isRunning():
+            return
+        restored = card_filter.restore_filtered()
+        if restored:
+            self.lbl_stats.setText(f"카드 정리로 제외했던 {restored}장을 되돌렸어요.")
+        else:
+            self.lbl_stats.setText("되돌릴 카드가 없어요. 카드 정리로 제외한 카드가 없습니다.")
+        QTimer.singleShot(4000, self.refresh)
+
     def _set_busy(self, busy: bool) -> None:
         for button in (
             self.btn_analyze_h,
             self.btn_analyze_b,
             self.btn_analyze_all,
             self.btn_review,
+            self.btn_cleanup,
+            self.btn_restore,
         ):
             button.setEnabled(not busy)
         self.progress_box.setVisible(busy)
