@@ -86,6 +86,30 @@ class DedupeBotTests(unittest.TestCase):
         self.assertEqual(len(kept), 1)
         self.assertEqual((kept[0][0], kept[0][1]), (3, 2))
 
+    def test_merge_accepts_worker_kwargs(self):
+        # UI 워커(PipelineWorker)는 on_progress/is_cancelled를 넘긴다.
+        # 시그니처가 이를 받지 않아 실기기에서 실패했던 회귀 테스트.
+        pipeline.ingest_pgn_text(pgn('Live Chess', 'HumanB'), 'human', CFG,
+                                 opponent_type='human')
+        conn = db.connect()
+        row = conn.execute("SELECT * FROM games LIMIT 1").fetchone()
+        cols = [d[0] for d in conn.execute(
+            "SELECT * FROM games LIMIT 0").description]
+        values = [row[c] for c in cols]
+        values[cols.index('game_id')] = row['game_id'] + '-dup'
+        conn.execute(
+            f"INSERT INTO games ({','.join(cols)}) "
+            f"VALUES ({','.join('?' * len(cols))})", values)
+        conn.commit()
+        seen = []
+        result = dedupe.merge_duplicate_games(
+            on_progress=seen.append, is_cancelled=lambda: False)
+        self.assertEqual(result['removed'], 1)
+        self.assertTrue(seen)
+        progress = [s for s in seen if isinstance(s, dict)]
+        self.assertTrue(progress)
+        self.assertEqual(progress[-1]['done'], progress[-1]['total'])
+
     def test_snapshot_flags_duplicate_excess(self):
         snap = sync_status.build_snapshot(
             {'total': 756, 'human': 623, 'bot': 0, 'unknown': 133},

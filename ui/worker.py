@@ -38,16 +38,24 @@ class PipelineWorker(QThread):
                 raise InterruptedError("작업이 중단되었습니다.")
             report("작업을 시작합니다…")
             kwargs = dict(self._kwargs)
-            try:
-                params = inspect.signature(self._fn).parameters
-                accepts = "is_cancelled" in params or any(
-                    q.kind == inspect.Parameter.VAR_KEYWORD for q in params.values()
+
+            def accepts(name):
+                # 시그니처에 없는 인자를 넘기면 TypeError로 작업 전체가
+                # 실패한다(중복 정리 on_progress 사고). 받는 함수에만 넘긴다.
+                try:
+                    params = inspect.signature(self._fn).parameters
+                except (TypeError, ValueError):
+                    return True
+                return name in params or any(
+                    q.kind == inspect.Parameter.VAR_KEYWORD
+                    for q in params.values()
                 )
-            except (TypeError, ValueError):
-                accepts = True
-            if accepts:
+
+            if accepts("is_cancelled"):
                 kwargs.setdefault("is_cancelled", self.isInterruptionRequested)
-            result = self._fn(on_progress=report, **kwargs)
+            if accepts("on_progress"):
+                kwargs.setdefault("on_progress", report)
+            result = self._fn(**kwargs)
             if self.isInterruptionRequested():
                 raise InterruptedError("작업이 중단되었습니다.")
             self.done.emit(result or {})
