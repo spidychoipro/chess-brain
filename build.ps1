@@ -6,8 +6,38 @@
 #   그 안에 사용자 설정(config\config.json, token.json ...)과 학습 DB(data\app.db)가
 #   같이 들어 있다. 빌드 전에 backups\build-<시각> 으로 복사해두고, 성공하든
 #   실패하든 그 사본을 남기고 되돌린다. 임시폴더는 쓰지 않는다(청소되면 끝).
+param(
+    # 기본은 PyInstaller 분석 캐시(build\)를 재사용해 빠르게 빌드한다 (#217).
+    # PyInstaller 는 spec/모듈 변경을 스스로 감지해 필요한 부분만 다시 분석하므로
+    # 캐시 재사용이 오래된 산출물을 내보내지 않는다. 그래도 처음부터 다시
+    # 분석하고 싶으면 .\build.ps1 -Clean 으로 실행한다.
+    [switch]$Clean
+)
 $ErrorActionPreference = "Stop"
 $OutputEncoding = [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
+
+# 단계별 시간 로그 (#217): 어디가 오래 걸리는지 수치로 본다.
+$script:buildStopwatch = [System.Diagnostics.Stopwatch]::StartNew()
+$script:stageStopwatch = [System.Diagnostics.Stopwatch]::StartNew()
+function Write-StageTime([string]$stage) {
+    $sec = $script:stageStopwatch.Elapsed.TotalSeconds
+    Write-Host ("   [{0}] {1:N1}초" -f $stage, $sec)
+    $script:stageStopwatch.Restart()
+}
+
+# 설정/DB 복사는 작은 파일이 많아 Copy-Item 이 느리다. robocopy 병렬 복사로
+# 바꾸되 의미는 같다(전부 복사, 백업 유지). 잠긴 파일 재시도는 짧게 제한한다
+# (robocopy 기본값은 사실상 무한 재시도라 반드시 /R 을 준다).
+function Copy-TreeFast([string]$src, [string]$dst) {
+    New-Item -ItemType Directory -Force -Path $dst | Out-Null
+    if (Get-Command robocopy -ErrorAction SilentlyContinue) {
+        & robocopy $src $dst /E /MT:16 /R:2 /W:1 /NFL /NDL /NJH /NJS /NP | Out-Null
+        # robocopy 종료 코드 0~7 은 성공(복사됨/이미 같음 등), 8 이상이 실패다.
+        if ($LASTEXITCODE -ge 8) { throw "복사 실패 (robocopy $LASTEXITCODE): $src -> $dst" }
+    } else {
+        Copy-Item (Join-Path $src "*") $dst -Recurse -Force -ErrorAction Stop
+    }
+}
 
 $py = "C:\Users\swpar\AppData\Local\Programs\Python\Python315\python.exe"
 if (-not (Test-Path $py)) { $py = "python" }
@@ -100,7 +130,7 @@ $saved = @()
 foreach ($sub in @("config", "data")) {
     $src = Join-Path $out $sub
     if (Test-Path $src) {
-        Copy-Item $src (Join-Path $keep $sub) -Recurse -Force
+        Copy-TreeFast $src (Join-Path $keep $sub)
         $saved += $sub
     }
 }
@@ -120,8 +150,7 @@ $restore = {
         $done = $false
         foreach ($attempt in 1..5) {
             try {
-                New-Item -ItemType Directory -Force -Path $dst -ErrorAction Stop | Out-Null
-                Copy-Item (Join-Path $bk "*") $dst -Recurse -Force -ErrorAction Stop
+                Copy-TreeFast $bk $dst
                 $done = $true
                 break
             } catch {
@@ -140,8 +169,17 @@ try {
     # 주의: unittest 는 절대 제외하지 말 것.
     #   googleapiclient -> httplib2 -> pyparsing -> pyparsing.testing 이 import 시점에
     #   unittest 를 끌어온다. 빼면 드라이브/로컬 동기화가 "No module named 'unittest'" 로 깨진다.
-    & $py -m PyInstaller --noconfirm --clean chess-brain.spec
+    Write-StageTime "준비(패키지/Stockfish/백업)"
+    if ($Clean) {
+        Write-Host "== -Clean: PyInstaller 캐시를 지우고 처음부터 분석 =="
+        & $py -m PyInstaller --noconfirm --clean chess-brain.spec
+    } else {
+        # 캐시 재사용 (#217). spec/의존성이 바뀌면 PyInstaller 가 감지해
+        # 해당 부분만 다시 분석한다.
+        & $py -m PyInstaller --noconfirm chess-brain.spec
+    }
     if ($LASTEXITCODE -ne 0) { throw "빌드 실패" }
+    Write-StageTime "PyInstaller"
 
     # -- 빌드 후: 포터블 Stockfish 를 앱 폴더에 넣는다 ------------------------
     # PyInstaller 가 dist\chess-brain 을 통째로 지우므로 빌드 뒤에 복사해야 한다.
@@ -151,8 +189,7 @@ try {
         $marker = Get-ChildItem $engineSrc -Filter ".verified-sf_19-*" -ErrorAction SilentlyContinue | Select-Object -First 1
         if (-not $marker -or -not (Test-Path (Join-Path $engineSrc "Copying.txt"))) { throw "Stockfish 검증 기록/라이선스 없음 — 자동 가져오기 후에도 확인되지 않았습니다." }
         $engineDst = Join-Path $out "engines\stockfish"
-        New-Item -ItemType Directory -Force -Path $engineDst | Out-Null
-        Copy-Item (Join-Path $engineSrc "*") $engineDst -Recurse -Force
+        Copy-TreeFast $engineSrc $engineDst
         Write-Host "== 포터블 Stockfish 동봉 =="
     } else {
         throw "engines\stockfish 없음 — 자동 가져오기 후에도 확인되지 않았습니다."
@@ -197,6 +234,8 @@ try {
         # 구글 라이브러리 번들이 깨지면 drive=False 로 찍히므로 빌드 단계에서 잡힌다.
         if (($proc.ExitCode -eq 0) -and ($content -match "drive=True")) {
             Write-Host "셀프테스트 통과 (drive=True)"
+            Write-StageTime "동봉/복원/셀프테스트"
+            Write-Host ("== 전체 빌드 시간: {0:N1}초 ==" -f $script:buildStopwatch.Elapsed.TotalSeconds)
         } else {
             throw "셀프테스트 실패: 마커='$($content.Trim())' (exit=$($proc.ExitCode))"
         }
