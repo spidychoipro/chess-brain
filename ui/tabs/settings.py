@@ -38,24 +38,38 @@ from ui.worker import PipelineWorker
 
 
 def import_pgn_files(paths, cfg, on_progress=None, is_cancelled=None):
-    """Read user-selected local files; no remote service or path setup required."""
-    from core import pipeline
+    """사용자가 고른 로컬 PGN/ZIP을 가져온다.
+
+    Bot/Human 폴더에서 온 파일은 폴더 분류를 존중하고, 그 외에는
+    PGN Link(game/computer=봇, game/live·daily=사람)로 분류한다.
+    Zen/Firefox에서 직접 Game History를 다운로드한 파일도 이 경로로
+    넣으면 봇 대국이 사람전으로 섞이지 않는다.
+    """
+    from core import history_download, pipeline
     totals = {"games": 0, "new_games": 0, "problems": 0, "files": 0, "errors": 0,
-              "skipped_variant": 0, "purged_variant": 0}
+              "skipped_variant": 0, "purged_variant": 0,
+              "bot_games": 0, "human_games": 0, "unknown_games": 0}
     for name in paths:
         if is_cancelled and is_cancelled():
             raise InterruptedError("가져오기를 중단했어요.")
         path = Path(name).resolve()
         explicit = drive.classify_source(path.parts)
-        source = explicit or "human"
-        result = pipeline.ingest_pgn_text(path.read_text(encoding="utf-8", errors="replace"), source, cfg,
-            file_id="local:" + str(path), modified_time=str(int(path.stat().st_mtime)), on_progress=on_progress,
-            opponent_type=explicit or "unknown",
-            classification_source="manual-import-folder:" + str(path.parent),
-            classification_confidence=0.9 if explicit else 0.0)
+        if explicit or path.suffix.lower() not in (".pgn", ".zip"):
+            result = pipeline.ingest_pgn_text(
+                path.read_text(encoding="utf-8", errors="replace"),
+                explicit or "human", cfg,
+                file_id="local:" + str(path),
+                modified_time=str(int(path.stat().st_mtime)),
+                on_progress=on_progress,
+                opponent_type=explicit or "unknown",
+                classification_source="manual-import-folder:" + str(path.parent),
+                classification_confidence=0.9 if explicit else 0.0)
+            result = dict(result, files=1)
+        else:
+            result = history_download.import_download_file(
+                path, cfg, on_progress=on_progress, is_cancelled=is_cancelled)
         for key in totals:
-            totals[key] += result.get(key, 0)
-        totals["files"] += 1
+            totals[key] += int(result.get(key) or 0)
     return totals
 
 
@@ -95,9 +109,19 @@ class SettingsTab(QWidget):
             "처음 한 번 앱 전용 브라우저에서 "
             "Chess.com에 직접 로그인하면, 이후에는 Game History를 페이지 단위로 "
             "전체 선택해 다운로드하고 봇/사람으로 나눠 가져옵니다. "
-            "비밀번호는 앱이 저장하지 않습니다.",
+            "비밀번호는 앱이 저장하지 않습니다. 자동 조종은 Chromium 계열"
+            "(Chrome·Brave·Vivaldi·Opera·Arc·Whale·Edge)만 됩니다. Zen/Firefox를 "
+            "쓰면 Game History를 직접 다운로드해 기본 탭의 'PGN 파일 가져오기'로 "
+            "넣으세요. 봇/사람은 PGN Link로 분류됩니다.",
             role="muted",
         )
+
+        self.in_browser_path = QLineEdit()
+        self.in_browser_path.setPlaceholderText(
+            "공식 다운로드 브라우저 .exe (비우면 Chromium 계열 자동 탐색 · Zen/Firefox 불가)")
+        self.btn_browse_browser = QPushButton("브라우저 선택")
+        self.btn_browse_browser.setProperty("variant", "ghost")
+        self.btn_browse_browser.clicked.connect(self._browse_browser)
 
         self.in_parent = QLineEdit()
         self.in_parent.setPlaceholderText("구글드라이브 부모 폴더 ID 또는 공유 URL")
@@ -212,6 +236,10 @@ class SettingsTab(QWidget):
         cch.addWidget(self.lbl_completeness)
         cch.addWidget(self.chk_auto_fetch)
         cch.addWidget(self.chk_history_fallback)
+        browser_row = QHBoxLayout()
+        browser_row.addWidget(self.in_browser_path, 1)
+        browser_row.addWidget(self.btn_browse_browser)
+        cch.addLayout(browser_row)
         cch.addWidget(self.lbl_history_help)
         cch.addWidget(self.in_fetch_script)
         fetch_actions = QHBoxLayout()
@@ -525,6 +553,7 @@ class SettingsTab(QWidget):
         self.chk_auto_fetch.setChecked(bool(cfg_mod.get(c, "chesscom.auto_fetch", False)))
         self.chk_history_fallback.setChecked(bool(cfg_mod.get(c, "chesscom.history_download_fallback", True)))
         self.in_fetch_script.setText(cfg_mod.get(c, "chesscom.sync_script", "") or "")
+        self.in_browser_path.setText(cfg_mod.get(c, "chesscom.browser_path", "") or "")
         self.in_parent.setText(cfg_mod.get(c, "google_drive.parent_folder_id", "") or "")
         self.in_api_key.setText(cfg_mod.get(c, "google_drive.api_key", "") or "")
         name = cfg_mod.get(c, "google_drive.parent_folder_name", "") or ""
@@ -559,6 +588,7 @@ class SettingsTab(QWidget):
         cfg_mod.set_(self.cfg, "chesscom.auto_fetch", self.chk_auto_fetch.isChecked())
         cfg_mod.set_(self.cfg, "chesscom.history_download_fallback", self.chk_history_fallback.isChecked())
         cfg_mod.set_(self.cfg, "chesscom.sync_script", self.in_fetch_script.text().strip())
+        cfg_mod.set_(self.cfg, "chesscom.browser_path", self.in_browser_path.text().strip())
         cfg_mod.set_(self.cfg, "google_drive.parent_folder_id", self.in_parent.text().strip())
         cfg_mod.set_(self.cfg, "google_drive.api_key", self.in_api_key.text().strip())
         cfg_mod.set_(self.cfg, "local.pgn_folder", self.in_local.text().strip())
@@ -593,8 +623,15 @@ class SettingsTab(QWidget):
         if depth is not None:
             self.sp_depth.setValue(depth)
 
+    def _browse_browser(self):
+        path, _ = QFileDialog.getOpenFileName(
+            self, "Chromium 계열 브라우저 실행 파일 선택", "",
+            "실행 파일 (*.exe);;모든 파일 (*)")
+        if path:
+            self.in_browser_path.setText(path)
+
     def _import_pgn_files(self):
-        paths, _ = QFileDialog.getOpenFileNames(self, "대국 파일 선택", "", "PGN (*.pgn);;모든 파일 (*)")
+        paths, _ = QFileDialog.getOpenFileNames(self, "대국 파일 선택", "", "PGN/ZIP (*.pgn *.zip);;모든 파일 (*)")
         if not paths:
             return
         self._save()

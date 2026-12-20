@@ -31,7 +31,7 @@ DEFAULTS: Dict[str, Any] = {
         # 자료라 세션 없는 비공식 RPC는 401로 거절될 수 있다. 로그인된
         # 앱 전용 브라우저의 공식 Game History 전체 다운로드를 기본으로
         # 쓰고, RPC는 이 설정을 끈 경우의 보조 경로로만 둔다.
-        "browser_path": "",      # 비우면 설치된 Edge/Chrome 자동 탐색
+        "browser_path": "",      # 비우면 설치된 Chromium 계열 자동 탐색 (Zen/Firefox 제외)
         "history_download_fallback": True,  # 공식 전체 다운로드 주 경로 사용
         "history_download_main_migrated": False,
     },

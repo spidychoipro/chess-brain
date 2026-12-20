@@ -4,15 +4,17 @@
 봇 목록 RPC는 401로 거절될 수 있다. 그래서 공식 다운로드를 주 경로로
 두고 RPC는 보조/쿨다운 경로로만 쓴다. 앱 전용 브라우저
 프로필에서 사용자가 처음 한 번 직접 로그인하면, 이후에는 설치된
-Edge/Chrome을 CDP(DevTools Protocol)로 조종해 Game History의
+Chromium 계열 브라우저를 CDP(DevTools Protocol)로 조종해 Game History의
 페이지 단위 전체 선택 → Download → 다음 페이지를 반복한다.
 한 판씩 열지 않으므로 병목은 판 수가 아니라 페이지 수다.
 
 - 비밀번호를 받지/저장하지 않는다. 로그인 쿠키는 앱 전용 프로필에만 남는다.
 - 쿠키 추출, CAPTCHA 우회, 헤더 위장은 하지 않는다. 로그인/CAPTCHA가
   필요하면 브라우저를 열어 둔 채 사용자에게 직접 하라고 안내한다.
-- Playwright를 번들하지 않는다(드라이버 크기). Windows 기본 Edge를
-  우선 쓰고, 없으면 Chrome을 찾는다. 새 의존성 없음 = 평생 무료 유지.
+- Playwright를 번들하지 않는다(드라이버 크기). 설치된 Chromium 계열
+  (Edge/Chrome/Brave/Vivaldi/Opera/Arc/Whale 등)을 찾는다. Zen/Firefox는
+  Firefox 계열이라 CDP 조종이 안 돼 수동 다운로드 가져오기로 안내한다.
+  새 의존성 없음 = 평생 무료 유지.
 - 받은 PGN은 Link(game/computer=봇, game/live·daily=사람)로 분류해
   기존 가져오기 파이프라인에 넣는다. 중복/변종 필터는 기존 경로 그대로다.
 """
@@ -93,30 +95,147 @@ def save_state(state: Dict[str, Any]) -> None:
         pass
 
 
-def find_browser(cfg: Optional[Dict[str, Any]] = None) -> str:
-    """설치된 Edge/Chrome 실행 파일. 설정 경로가 있으면 그걸 우선한다."""
-    configured = ""
-    if cfg:
-        configured = (cfg_mod.get(cfg, "chesscom.browser_path", "") or "").strip()
-    candidates: List[str] = []
-    if configured:
-        candidates.append(os.path.expandvars(os.path.expanduser(configured)))
-    for env in ("ProgramFiles", "ProgramFiles(x86)", "LocalAppData"):
-        base = os.environ.get(env, "")
-        if not base:
+# CDP(--remote-debugging-port + DevToolsActivePort + Page/Runtime 도메인)로
+# 조종할 수 있는 건 Chromium 계열뿐이다. Zen/Firefox는 Firefox 포크라
+# 같은 방식이 통하지 않으므로, 찾더라도 자동화에 쓰지 않고 수동
+# 다운로드 가져오기로 안내한다.
+_CHROMIUM_BROWSERS = (
+    ("Edge", ("Microsoft/Edge/Application/msedge.exe",), ("msedge.exe", "msedge")),
+    ("Chrome", ("Google/Chrome/Application/chrome.exe",),
+     ("chrome.exe", "google-chrome", "chrome")),
+    ("Brave", ("BraveSoftware/Brave-Browser/Application/brave.exe",),
+     ("brave.exe", "brave", "brave-browser")),
+    ("Vivaldi", ("Vivaldi/Application/vivaldi.exe",), ("vivaldi.exe", "vivaldi")),
+    ("Opera", ("Programs/Opera/opera.exe", "Opera/opera.exe",
+               "Programs/Opera GX/opera.exe"),
+     ("opera.exe", "opera")),
+    ("Arc", ("Microsoft/WindowsApps/Arc.exe", "Programs/Arc/Arc.exe",
+             "Arc/Arc.exe"),
+     ("Arc.exe", "arc")),
+    ("Whale", ("Naver/Naver Whale/Application/whale.exe",),
+     ("whale.exe", "whale")),
+    ("Chromium", ("Chromium/Application/chrome.exe",),
+     ("chromium.exe", "chromium")),
+)
+_FIREFOX_BROWSERS = (
+    ("Zen Browser", ("Zen Browser/zen.exe", "Programs/Zen Browser/zen.exe",
+                     "Zen/zen.exe"),
+     ("zen.exe", "zen", "zen-browser")),
+    ("Firefox", ("Mozilla Firefox/firefox.exe", "Programs/Mozilla Firefox/firefox.exe"),
+     ("firefox.exe", "firefox")),
+    ("Waterfox", ("Waterfox/waterfox.exe",), ("waterfox.exe", "waterfox")),
+    ("LibreWolf", ("LibreWolf/librewolf.exe",), ("librewolf.exe", "librewolf")),
+)
+_FIREFOX_EXES = {"zen.exe", "zen", "firefox.exe", "firefox",
+                 "waterfox.exe", "waterfox", "librewolf.exe", "librewolf"}
+
+
+def browser_family(path: str) -> str:
+    """실행 파일 이름으로 'chromium' / 'firefox' / ''(모름)를 가른다."""
+    name = Path(path or "").name.lower()
+    if name in _FIREFOX_EXES:
+        return "firefox"
+    for _label, _rels, exes in _CHROMIUM_BROWSERS:
+        if name in {e.lower() for e in exes}:
+            return "chromium"
+    return ""
+
+
+def _configured_browser(cfg: Optional[Dict[str, Any]]) -> str:
+    if not cfg:
+        return ""
+    configured = (cfg_mod.get(cfg, "chesscom.browser_path", "") or "").strip()
+    return os.path.expandvars(os.path.expanduser(configured)) if configured else ""
+
+
+def _registry_browser_paths(exe_names) -> List[str]:
+    """Windows App Paths 레지스트리에서 설치 경로를 찾는다 (없으면 빈 목록)."""
+    if os.name != "nt":
+        return []
+    try:
+        import winreg
+    except ImportError:
+        return []
+    found: List[str] = []
+    for exe in exe_names:
+        if not exe.lower().endswith(".exe"):
             continue
-        candidates += [
-            str(Path(base) / "Microsoft" / "Edge" / "Application" / "msedge.exe"),
-            str(Path(base) / "Google" / "Chrome" / "Application" / "chrome.exe"),
-        ]
-    for name in ("msedge", "microsoft-edge", "google-chrome", "chrome", "chromium"):
-        found = shutil.which(name)
-        if found:
-            candidates.append(found)
+        for hive in (winreg.HKEY_CURRENT_USER, winreg.HKEY_LOCAL_MACHINE):
+            try:
+                with winreg.OpenKey(
+                        hive,
+                        r"SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths"
+                        "\\" + exe) as key:
+                    value, _kind = winreg.QueryValueEx(key, None)
+            except OSError:
+                continue
+            if value:
+                found.append(os.path.expandvars(str(value).strip().strip('"')))
+    return found
+
+
+def _browser_candidates(browsers) -> List[str]:
+    candidates: List[str] = []
+    for _label, rels, exes in browsers:
+        candidates += _registry_browser_paths(exes)
+        for env in ("ProgramFiles", "ProgramFiles(x86)", "LocalAppData"):
+            base = os.environ.get(env, "")
+            if base:
+                candidates += [str(Path(base).joinpath(*rel.split("/")))
+                               for rel in rels]
+        for name in exes:
+            found = shutil.which(name)
+            if found:
+                candidates.append(found)
+    return candidates
+
+
+def find_browser(cfg: Optional[Dict[str, Any]] = None) -> str:
+    """CDP 자동화에 쓸 Chromium 계열 브라우저 실행 파일.
+
+    설정 경로가 Chromium 계열이면 그걸 우선한다. Zen/Firefox가
+    설정돼 있어도 자동화에는 못 쓰므로 건너뛰고 다른 Chromium
+    계열을 찾는다 (안내 문구는 no_browser_message 참고).
+    """
+    configured = _configured_browser(cfg)
+    candidates: List[str] = []
+    if configured and browser_family(configured) != "firefox":
+        candidates.append(configured)
+    candidates += _browser_candidates(_CHROMIUM_BROWSERS)
     for cand in candidates:
-        if cand and Path(cand).is_file():
+        if cand and Path(cand).is_file() and browser_family(cand) != "firefox":
             return cand
     return ""
+
+
+def find_unsupported_browser(cfg: Optional[Dict[str, Any]] = None) -> str:
+    """설치돼 있지만 CDP 자동화에 못 쓰는 Firefox 계열 브라우저 이름."""
+    configured = _configured_browser(cfg)
+    if configured and browser_family(configured) == "firefox" \
+            and Path(configured).is_file():
+        return Path(configured).stem
+    for label, _rels, _exes in _FIREFOX_BROWSERS:
+        for cand in _browser_candidates(((label, _rels, _exes),)):
+            if cand and Path(cand).is_file():
+                return label
+    return ""
+
+
+def no_browser_message(cfg: Optional[Dict[str, Any]] = None) -> str:
+    """Chromium 계열을 못 찾았을 때의 안내 (수동 가져오기 포함)."""
+    unsupported = find_unsupported_browser(cfg)
+    head = ""
+    if unsupported:
+        head = (f"{unsupported}은(는) Firefox 계열이라 이 자동 다운로드"
+                "(CDP 조종)에 쓸 수 없습니다. ")
+    return (
+        head
+        + "자동 다운로드에는 Chrome·Brave·Vivaldi·Opera·Arc·Whale·Edge 같은 "
+        "Chromium 계열 브라우저가 필요합니다. 설치돼 있으면 설정의 "
+        "'공식 다운로드 브라우저'에서 실행 파일(.exe)을 직접 지정하세요. "
+        "설치하기 싫으면 지금 쓰는 브라우저에서 Chess.com Game History를 "
+        "직접 다운로드한 뒤, 설정의 'PGN 파일 가져오기'로 그 PGN/ZIP 파일을 "
+        "넣으세요. 봇/사람 분류는 PGN Link로 자동 판별됩니다.")
 
 
 def import_download_file(path: Path, cfg: Dict[str, Any], on_progress=None,
@@ -819,7 +938,7 @@ _JS_CLICK_NEXT = "(() => {" + _JS_HELPERS + r"""
 
 
 class CdpHistoryDriver:
-    """설치된 Edge/Chrome + 앱 전용 프로필로 Game History를 조종한다."""
+    """설치된 Chromium 계열 브라우저 + 앱 전용 프로필로 Game History를 조종한다."""
 
     def __init__(self, cfg: Dict[str, Any]):
         self.cfg = cfg
@@ -829,9 +948,7 @@ class CdpHistoryDriver:
     def open(self, url: str) -> None:
         browser = find_browser(self.cfg)
         if not browser:
-            raise HistoryDownloadError(
-                "Edge/Chrome을 찾지 못했습니다. 설정에서 브라우저 경로를 "
-                "지정하거나 Edge를 설치하세요.")
+            raise HistoryDownloadError(no_browser_message(self.cfg))
         profile = profile_dir()
         port_file = profile / "DevToolsActivePort"
         try:
