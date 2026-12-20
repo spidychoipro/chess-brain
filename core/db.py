@@ -561,7 +561,7 @@ def _migrate(conn: sqlite3.Connection) -> None:
              h.get("Opening", "") or "", h.get("ECO", "") or "",
              hashlib.sha256((row["pgn_text"] or "").encode()).hexdigest() if row["pgn_text"] else "",
              row["game_id"]))
-        _m = re.search(r"chess\.com/game/(?:live|daily|computer)/(\d+)",
+        _m = re.search(r"chess\.com/game/[a-z]+/(\d+)",
                        str(h.get("Link") or h.get("Site") or ""))
         if _m:
             conn.execute("UPDATE games SET chesscom_id=? WHERE game_id=?",
@@ -745,7 +745,7 @@ def parse_game_timestamp(headers) -> Optional[int]:
 
 
 def _chesscom_id_from_headers(headers) -> str:
-    m = re.search(r"chess\.com/game/(?:live|daily|computer)/(\d+)",
+    m = re.search(r"chess\.com/game/[a-z]+/(\d+)",
                   str((headers or {}).get("Link") or (headers or {}).get("Site") or ""))
     return m.group(1) if m else ""
 
@@ -1073,6 +1073,21 @@ def mark_import_files(marks: Dict[str, str]) -> None:
             [(fid, sig, ts) for fid, sig in marks.items()],
         )
         conn.commit()
+    finally:
+        conn.close()
+
+
+def game_ids_by_chesscom_id() -> dict:
+    """Chess.com 숫자 ID -> game_id (헤더 표기가 달라도 중복 방지)."""
+    init_db()
+    conn = connect()
+    try:
+        cols = {r["name"] for r in conn.execute("PRAGMA table_info(games)")}
+        if "chesscom_id" not in cols:
+            return {}
+        return {r["chesscom_id"]: r["game_id"] for r in conn.execute(
+            "SELECT chesscom_id, game_id FROM games "
+            "WHERE COALESCE(chesscom_id,'') != ''")}
     finally:
         conn.close()
 

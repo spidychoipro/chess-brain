@@ -116,6 +116,8 @@ class SettingsTab(QWidget):
             role="muted",
         )
 
+        self.cb_browser = QComboBox()
+        self.cb_browser.currentIndexChanged.connect(self._browser_picked)
         self.in_browser_path = QLineEdit()
         self.in_browser_path.setPlaceholderText(
             "공식 다운로드 브라우저 .exe (비우면 Chromium 계열 자동 탐색 · Zen/Firefox 불가)")
@@ -236,6 +238,8 @@ class SettingsTab(QWidget):
         cch.addWidget(self.lbl_completeness)
         cch.addWidget(self.chk_auto_fetch)
         cch.addWidget(self.chk_history_fallback)
+        cch.addWidget(theme.label("공식 다운로드 브라우저", role="muted"))
+        cch.addWidget(self.cb_browser)
         browser_row = QHBoxLayout()
         browser_row.addWidget(self.in_browser_path, 1)
         browser_row.addWidget(self.btn_browse_browser)
@@ -554,6 +558,7 @@ class SettingsTab(QWidget):
         self.chk_history_fallback.setChecked(bool(cfg_mod.get(c, "chesscom.history_download_fallback", True)))
         self.in_fetch_script.setText(cfg_mod.get(c, "chesscom.sync_script", "") or "")
         self.in_browser_path.setText(cfg_mod.get(c, "chesscom.browser_path", "") or "")
+        self._refresh_browser_picker()
         self.in_parent.setText(cfg_mod.get(c, "google_drive.parent_folder_id", "") or "")
         self.in_api_key.setText(cfg_mod.get(c, "google_drive.api_key", "") or "")
         name = cfg_mod.get(c, "google_drive.parent_folder_name", "") or ""
@@ -623,12 +628,48 @@ class SettingsTab(QWidget):
         if depth is not None:
             self.sp_depth.setValue(depth)
 
+    def _refresh_browser_picker(self):
+        """설치된 브라우저 전부(개수 무관)를 목록으로 보여준다."""
+        from core import history_download
+        current = self.in_browser_path.text().strip()
+        self.cb_browser.blockSignals(True)
+        self.cb_browser.clear()
+        self.cb_browser.addItem(
+            "자동 (Chromium 1개면 자동 · 여러 개면 직접 선택)", "")
+        seen = set()
+        try:
+            browsers = history_download.detected_browsers(self.cfg)
+        except Exception:
+            browsers = []
+        for b in browsers:
+            kind = ("Chromium · 자동 다운로드 가능" if b["family"] == "chromium"
+                    else "Firefox 계열 · 수동 다운로드 안내")
+            self.cb_browser.addItem(f"{b['name']} ({kind}) — {b['path']}",
+                                    b["path"])
+            seen.add(b["path"])
+        if current and current not in seen:
+            self.cb_browser.addItem(f"사용자 지정 — {current}", current)
+        idx = self.cb_browser.findData(current)
+        self.cb_browser.setCurrentIndex(idx if idx >= 0 else 0)
+        self.cb_browser.blockSignals(False)
+
+    def _browser_picked(self, _index):
+        path = self.cb_browser.currentData() or ""
+        self.in_browser_path.setText(path)
+        if path:
+            from core import history_download
+            if history_download.browser_family(path) == "firefox":
+                self._log("Firefox 계열을 골랐어요. 자동 다운로드는 안 되고, "
+                          "Game History를 직접 받아 'PGN 파일 가져오기'로 "
+                          "넣는 수동 경로로 안내합니다. 선택은 저장됩니다.")
+
     def _browse_browser(self):
         path, _ = QFileDialog.getOpenFileName(
             self, "Chromium 계열 브라우저 실행 파일 선택", "",
             "실행 파일 (*.exe);;모든 파일 (*)")
         if path:
             self.in_browser_path.setText(path)
+            self._refresh_browser_picker()
 
     def _import_pgn_files(self):
         paths, _ = QFileDialog.getOpenFileNames(self, "대국 파일 선택", "", "PGN/ZIP (*.pgn *.zip);;모든 파일 (*)")

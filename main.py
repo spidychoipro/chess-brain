@@ -170,7 +170,33 @@ def main() -> int:
         return 1
 
 
+def _blocked_environment_screen() -> int:
+    """macOS/Wine이면 Windows 전용 차단 화면만 보여주고 종료한다."""
+    from core.platform_guard import blocking_message, detect_blocked_environment
+
+    reason = detect_blocked_environment()
+    if not reason:
+        return -1
+    msg = blocking_message(reason)
+    try:
+        from PySide6.QtWidgets import QApplication, QMessageBox
+
+        app = QApplication(sys.argv)
+        box = QMessageBox()
+        box.setIcon(QMessageBox.Icon.Critical)
+        box.setWindowTitle("chess-brain — Windows 전용")
+        box.setText(msg)
+        box.setStandardButtons(QMessageBox.StandardButton.Close)
+        box.exec()
+    except Exception:
+        print(msg)
+    return 1
+
+
 def _main() -> int:
+    blocked = _blocked_environment_screen()
+    if blocked >= 0:
+        return blocked
     if "--selftest" in sys.argv:
         return _selftest()
 

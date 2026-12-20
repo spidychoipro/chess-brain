@@ -72,11 +72,13 @@ class BrowserDetectionTest(unittest.TestCase):
         self.assertIn('PGN 파일 가져오기', msg)
         self.assertIn('Link', msg)
 
-    def test_configured_zen_skipped_for_chromium(self):
+    def test_configured_zen_choice_respected_not_silently_swapped(self):
+        # picker에서 Zen을 골랐으면 Brave를 몰래 쓰지 않고 수동 안내로 간다.
         zen = self._exe('Programs/Zen Browser/zen.exe')
-        brave = self._exe('BraveSoftware/Brave-Browser/Application/brave.exe')
+        self._exe('BraveSoftware/Brave-Browser/Application/brave.exe')
         cfg = {'chesscom': {'browser_path': str(zen)}}
-        self.assertEqual(history_download.find_browser(cfg), str(brave))
+        self.assertEqual(history_download.find_browser(cfg), '')
+        self.assertIn('수동', history_download.no_browser_message(cfg))
 
     def test_configured_chromium_path_preferred(self):
         custom = self.root / 'my-brave.exe'
@@ -84,6 +86,34 @@ class BrowserDetectionTest(unittest.TestCase):
         # 이름이 달라도 설정 경로는 존중한다 (firefox 이름만 제외).
         cfg = {'chesscom': {'browser_path': str(custom)}}
         self.assertEqual(history_download.find_browser(cfg), str(custom))
+
+    def test_many_browsers_all_listed_and_choice_required(self):
+        # Chromium 3개 + Firefox 계열 2개: 전부 목록에, 임의 선택 금지.
+        self._exe('Microsoft/Edge/Application/msedge.exe')
+        brave = self._exe('BraveSoftware/Brave-Browser/Application/brave.exe')
+        self._exe('Vivaldi/Application/vivaldi.exe')
+        self._exe('Programs/Zen Browser/zen.exe')
+        self._exe('Mozilla Firefox/firefox.exe')
+        browsers = history_download.detected_browsers(CFG)
+        self.assertEqual(len(browsers), 5)
+        self.assertEqual(
+            sum(b['family'] == 'chromium' for b in browsers), 3)
+        self.assertEqual(
+            sum(b['family'] == 'firefox' for b in browsers), 2)
+        # 고른 게 없으면 안 쓰는 Edge를 임의로 열지 않는다.
+        self.assertEqual(history_download.find_browser(CFG), '')
+        msg = history_download.no_browser_message(CFG)
+        self.assertIn('3개', msg)
+        self.assertIn('Brave', msg)
+        # 고르면 그 선택이 저장 경로로 존중된다.
+        cfg = {'chesscom': {'browser_path': str(brave)}}
+        self.assertEqual(history_download.find_browser(cfg), str(brave))
+
+    def test_single_chromium_auto_selected_with_firefox_present(self):
+        brave = self._exe('BraveSoftware/Brave-Browser/Application/brave.exe')
+        self._exe('Programs/Zen Browser/zen.exe')
+        self._exe('Mozilla Firefox/firefox.exe')
+        self.assertEqual(history_download.find_browser(CFG), str(brave))
 
     def test_browser_family(self):
         self.assertEqual(history_download.browser_family('C:/x/zen.exe'),
@@ -133,5 +163,57 @@ class ManualImportClassificationTest(unittest.TestCase):
         self.assertEqual(stats['human_games'], 1)
 
 
+UNKNOWN_LINK = ('[White "Me"]\n[Black "Coach"]\n[Date "2026.12.19"]\n'
+                '[Result "*"]\n[Link "https://www.chess.com/game/coach/333"]\n\n'
+                '1. e4 e5 2. Nf3 Nc6 *\n')
+
+
+class UnknownAndDedupeTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self.tmp.name)
+        self.patch = patch('core.utils.project_root', return_value=self.root)
+        self.patch.start()
+        db.init_db()
+
+    def tearDown(self):
+        self.patch.stop()
+        self.tmp.cleanup()
+
+    def test_unknown_link_game_saves_as_unknown(self):
+        # 예전: source CHECK(bot/human)에 걸려 저장 실패 -> 완료 불가.
+        path = self.root / 'coach.pgn'
+        path.write_text(UNKNOWN_LINK, encoding='utf-8')
+        stats = history_download.import_download_file(path, CFG)
+        self.assertEqual(stats['unknown_games'], 1)
+        self.assertEqual(stats['errors'], 0)
+        counts = db.game_classification_counts()
+        self.assertEqual(counts['unknown'], 1)
+        self.assertEqual(counts['total'], 1)
+
+    def test_same_chesscom_id_different_headers_no_duplicate(self):
+        path = self.root / 'a.pgn'
+        path.write_text(HUMAN, encoding='utf-8')
+        history_download.import_download_file(path, CFG)
+        # 같은 live/222, 날짜 표기만 다름 -> 중복 행 금지.
+        path.write_text(HUMAN.replace('2026.12.19', '2026.12.20'),
+                        encoding='utf-8')
+        stats = history_download.import_download_file(path, CFG)
+        self.assertEqual(stats['new_games'], 0)
+        self.assertEqual(db.game_classification_counts()['total'], 1)
+
+
 if __name__ == '__main__':
     unittest.main()
+
+
+class PlatformGuardTest(unittest.TestCase):
+    def test_mac_and_wine_blocked_windows_ok(self):
+        from core.platform_guard import detect_blocked_environment
+        self.assertEqual(detect_blocked_environment('darwin', {}), 'macOS')
+        self.assertEqual(
+            detect_blocked_environment('win32', {'WINEPREFIX': '/x'}), 'Wine')
+        # Linux 자체는 허용, Linux 위 Wine은 차단.
+        self.assertEqual(detect_blocked_environment('linux', {}), '')
+        self.assertEqual(
+            detect_blocked_environment('linux', {'WINEPREFIX': '/x'}), 'Wine')

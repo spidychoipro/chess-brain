@@ -166,6 +166,14 @@ def legacy_game_id(game: chess.pgn.Game) -> str:
     return hashlib.sha1(key.encode("utf-8")).hexdigest()[:16]
 
 
+def chesscom_id_from_headers(headers) -> str:
+    """Link/Site의 Chess.com 숫자 대국 ID (종류 무관, 없으면 '')."""
+    h = dict(headers)
+    m = re.search(r"chess\.com/game/[a-z]+/(\d+)",
+                  str(h.get("Link") or h.get("Site") or "").lower())
+    return m.group(1) if m else ""
+
+
 def game_id(game: chess.pgn.Game) -> str:
     # Keep existing chess.com IDs; generic Site headers do not identify a game.
     link = game.headers.get("Link", "")
