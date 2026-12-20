@@ -347,17 +347,23 @@ def ingest_pgn_text(
         existing = known_classifications.get(gid)
         # 봇 탭처럼 출처 자체가 분류 근거인 경로는 Event 기반 오분류를
         # 바로잡을 수 있다. 그 외 명시 분류는 불변이다 (#225).
-        force = ":tab" in classification_source and kind in ("bot", "human")
+        # 코치 탭은 사람/봇 어느 쪽도 아니라는 명시 근거라, 예전
+        # 오분류가 있어도 unknown으로 바로잡는다.
+        force = (":tab" in classification_source
+                 and (kind in ("bot", "human")
+                      or classification_source.endswith(":coach-tab")))
         if existing in ("bot", "human") and not force:
             return
-        if existing == "unknown" and kind == "unknown":
+        if existing == "unknown" and kind == "unknown" and not force:
             return
         try:
             if db.record_game_classification(
                 gid, kind, classification_source,
                 opponent_name=_opponent_name(headers, username),
                 # opponent_id: PGN 헤더에는 상대 계정 ID가 없어 비워 둔다.
-                confidence=0.0 if kind == "unknown" else classification_confidence,
+                confidence=(classification_confidence if force else
+                            0.0 if kind == "unknown"
+                            else classification_confidence),
                 force=force,
             ):
                 known_classifications[gid] = kind
@@ -881,8 +887,13 @@ def _attach_completeness(result: Dict[str, Any]) -> Dict[str, Any]:
         counts = db.game_classification_counts()
     except Exception:
         counts = {"total": 0, "human": 0, "bot": 0, "unknown": 0}
-    snapshot = sync_status.build_snapshot(
-        counts, chesscom_mod.load_sync_state(), result)
+    state = chesscom_mod.load_sync_state()
+    try:
+        from core import history_download
+        state["history_download"] = history_download.load_state()
+    except Exception:
+        pass
+    snapshot = sync_status.build_snapshot(counts, state, result)
     result["completeness"] = snapshot
     result["sync_status_text"] = sync_status.format_snapshot(
         snapshot, compact=True)
@@ -899,8 +910,48 @@ def completeness_snapshot() -> Dict[str, Any]:
     """설정 화면용 현재 확보 현황 (#227)."""
     from core import chesscom as chesscom_mod, sync_status
     db.init_db()
+    state = chesscom_mod.load_sync_state()
+    try:
+        from core import history_download
+        state["history_download"] = history_download.load_state()
+    except Exception:
+        pass
     return sync_status.build_snapshot(
-        db.game_classification_counts(), chesscom_mod.load_sync_state(), {})
+        db.game_classification_counts(), state, {})
+
+
+def _tabbed_history_complete(state: Dict[str, Any]) -> bool:
+    """실시간/일일/봇/코치 탭 확인이 모두 끝난 완료 기록인지."""
+    tabs = state.get("tab_statuses")
+    if not isinstance(tabs, dict):
+        return False
+    return all(
+        isinstance(tabs.get(key), dict)
+        and tabs[key].get("status") == "complete"
+        for key in ("live", "daily", "bot", "coach"))
+
+
+def _recent_history_skip(state: Dict[str, Any],
+                         counts: Dict[str, Any]) -> bool:
+    """자동 동기화 최근 모드에서 브라우저를 열지 않아도 되는지.
+
+    옛 완료 기록(봇 탭/탭별 확인 없음), 확보 부족, 봇 0인데 모름이
+    남은 상태에서는 건너뛰지 않는다. 한 번 탭별 확인이 끝나면
+    남은 모름(코치 등)만으로 매번 브라우저를 열지는 않는다.
+    """
+    if state.get("status") != "complete":
+        return False
+    if not _tabbed_history_complete(state):
+        return False
+    if state.get("bot_tab_status") != "complete":
+        return False
+    expected = state.get("expected_total")
+    total = int(counts.get("total") or 0)
+    if expected is not None and total < int(expected):
+        return False
+    if int(counts.get("bot") or 0) == 0 and int(counts.get("unknown") or 0):
+        return False
+    return True
 
 
 def _auto_catch_up_impl(
@@ -994,13 +1045,43 @@ def _auto_catch_up_impl(
                 age = None
             if age is not None and state.get("status") == "complete" \
                     and age < 6 * 3600:
-                if state.get("expected_total") is not None:
-                    result["expected_total"] = int(state["expected_total"])
+                try:
+                    counts = db.game_classification_counts()
+                except Exception:
+                    counts = {}
+                if _recent_history_skip(state, counts):
+                    if state.get("expected_total") is not None:
+                        result["expected_total"] = int(state["expected_total"])
+                    result["history_download"] = True
+                    result["complete"] = True
+                    result["bot_tab_status"] = state.get("bot_tab_status")
+                    result["bot_tab_games"] = int(
+                        state.get("bot_tab_games") or 0)
+                    result["tab_counts"] = state.get("tab_counts") or {}
+                    return {"ok": True, "complete": True,
+                            "bot_cooldown": False,
+                            "history_download": True,
+                            "recently_verified": True, "error": ""}
+                # 옛 완료 기록이거나 확보/분류가 어긋난 상태다.
+                # 브라우저를 한 번 열어 탭별 확인까지 끝낸다.
+                _note(on_progress,
+                      "이전 완료 기록에 탭별 분류 확인이 없어 "
+                      "공식 다운로드를 다시 확인합니다.")
+            if age is not None and age < 3600 \
+                    and state.get("status") in ("partial", "failed") \
+                    and state.get("bot_tab_status") == "failed":
+                # 봇 탭 확인 실패를 10분 주기마다 반복해 브라우저를
+                # 열지 않는다. 수동 실행은 언제든 다시 시도할 수 있다.
                 result["history_download"] = True
-                result["complete"] = True
-                return {"ok": True, "complete": True, "bot_cooldown": False,
-                        "history_download": True, "recently_verified": True,
-                        "error": ""}
+                result["complete"] = False
+                result["error"] = state.get("bot_tab_error") or state.get(
+                    "error", "")
+                result["bot_tab_status"] = "failed"
+                result["bot_tab_error"] = result["error"]
+                result["history_download_recommended"] = True
+                return {"ok": False, "complete": False,
+                        "bot_cooldown": False, "history_download": True,
+                        "error": result["error"]}
             if age is not None and state.get("status") == "needs_login" \
                     and age < 3600:
                 result["history_download"] = True
@@ -1013,9 +1094,19 @@ def _auto_catch_up_impl(
         _note(on_progress,
               f"공식 전체 다운로드로 봇 대국을 확인합니다: {reason}")
         hist = history_download.download_all_history(
-            cfg, on_progress=on_progress, is_cancelled=is_cancelled)
+            cfg, on_progress=on_progress, is_cancelled=is_cancelled,
+            force_bot_tab=True)
         result["new_games"] += int(hist.get("new_games") or 0)
-        result["bot_new_games"] += int(hist.get("bot_games") or 0)
+        result["bot_new_games"] += int(
+            hist.get("bot_tab_new_games")
+            if hist.get("bot_tab_new_games") is not None
+            else hist.get("bot_games") or 0)
+        for field in ("bot_tab_status", "bot_tab_games", "bot_tab_error",
+                      "tab_counts", "tab_statuses", "live_tab_games",
+                      "daily_tab_games", "coach_tab_games",
+                      "tabbed_download"):
+            if hist.get(field) is not None:
+                result[field] = hist[field]
         result["problems"] += int(hist.get("problems") or 0)
         result["errors"] += int(hist.get("errors") or 0)
         result["bot_failed"] = int(hist.get("errors") or 0)
@@ -1931,8 +2022,11 @@ def download_all_history(cfg, on_progress=None, is_cancelled=None):
     db.init_db()
     purge_existing_variant_games(on_progress)
     with jobs.named_job("sync", "가져오기"):
+        # 수동 실행은 완료 기록이 있어도 탭별 다운로드와 봇 탭
+        # 확인까지 반드시 다시 돈다.
         result = history_download.download_all_history(
-            cfg, on_progress=on_progress, is_cancelled=is_cancelled)
+            cfg, on_progress=on_progress, is_cancelled=is_cancelled,
+            force_bot_tab=True)
     from core import chesscom as chesscom_mod
     if result.get("complete"):
         if result.get("expected_total") is not None:

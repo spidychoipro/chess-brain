@@ -599,8 +599,9 @@ def import_download_file(path: Path, cfg: Dict[str, Any], on_progress=None,
                          opponent_type: str = "auto_link") -> Dict[str, int]:
     """다운로드 파일(.pgn/.zip) 하나를 가져온다.
 
-    opponent_type="bot"은 봇 탭에서 받은 파일로, 탭 출처 자체가
-    봇 분류 근거다.
+    opponent_type이 탭 이름(live/daily/bot/coach)이면 탭 출처 자체가
+    분류 근거다: 실시간·일일=사람, 봇=봇, 코치=모름(사람/봇으로
+    추측하지 않고 코치 탭 출처만 기록한다).
     """
     from core import pipeline
 
@@ -610,13 +611,15 @@ def import_download_file(path: Path, cfg: Dict[str, Any], on_progress=None,
 
     def _ingest(text: str, label: str) -> None:
         _record_header_sample(text)
-        tab = opponent_type in ("bot", "human")
+        tab_kind = {"live": "human", "daily": "human", "bot": "bot",
+                    "coach": "unknown", "human": "human"}.get(opponent_type)
+        tab = tab_kind is not None
         stats = pipeline.ingest_pgn_text(
-            text, opponent_type if tab else "unknown", cfg,
+            text, tab_kind if tab_kind in ("bot", "human") else "human", cfg,
             file_id="chesscom-history-download:" + label,
             on_progress=on_progress, is_cancelled=is_cancelled,
             purge_variants=False,
-            opponent_type=opponent_type,
+            opponent_type=tab_kind if tab else opponent_type,
             classification_source=(
                 f"chesscom-official-history-download:{opponent_type}-tab"
                 if tab else
@@ -648,8 +651,13 @@ def import_download_file(path: Path, cfg: Dict[str, Any], on_progress=None,
 
 def run_download_loop(driver, cfg: Dict[str, Any], *, ingest_file=None,
                       on_progress=None, is_cancelled=None,
-                      max_pages: int = MAX_PAGES) -> Dict[str, Any]:
-    """페이지 단위 전체 선택+다운로드를 끝까지 반복한다. 체크포인트 재개."""
+                      max_pages: int = MAX_PAGES,
+                      force_bot_tab: bool = True) -> Dict[str, Any]:
+    """페이지 단위 전체 선택+다운로드를 끝까지 반복한다. 체크포인트 재개.
+
+    완료 기록이 있어도 이 함수를 직접 실행하면 처음부터 다시 받는다.
+    모두 탭 뒤 봇 탭 확인(force_bot_tab)까지 끝나야 complete다.
+    """
     username = (cfg_mod.get(cfg, "chesscom.username", "") or "").strip()
     result: Dict[str, Any] = {
         "ok": False, "complete": False, "needs_login": False, "error": "",
@@ -660,6 +668,12 @@ def run_download_loop(driver, cfg: Dict[str, Any], *, ingest_file=None,
         "cumulative_downloaded_games": 0, "total_pages": None,
         "page_cap_reached": False, "all_tab_verified": False,
         "filter_verified": False, "reconciled": False,
+        "bot_tab_status": "not_run", "bot_tab_games": 0,
+        "bot_tab_pages": 0, "bot_tab_error": "",
+        "bot_tab_new_games": 0,
+        "tab_counts": {}, "tab_statuses": {},
+        "live_tab_games": 0, "daily_tab_games": 0,
+        "coach_tab_games": 0, "tabbed_download": False,
     }
     if not username:
         result["error"] = "설정에서 chess.com 아이디를 먼저 입력하세요."
@@ -674,7 +688,11 @@ def run_download_loop(driver, cfg: Dict[str, Any], *, ingest_file=None,
     if state.get("username") != username or state.get("status") == "complete":
         state = {"username": username, "status": "running", "next_page": 1,
                  "pages_done": 0, "file_hashes": [],
-                 "cumulative_downloaded_games": 0, "expected_total": None}
+                 "cumulative_downloaded_games": 0, "expected_total": None,
+                 "bot_tab_status": "not_run", "bot_tab_games": 0,
+                 "bot_tab_pages": 0, "bot_tab_error": "",
+                 "bot_tab_new_games": 0,
+                 "tab_statuses": {}}
     start_page = max(1, int(state.get("next_page") or 1))
     result["pages_done"] = int(state.get("pages_done") or 0)
     result["cumulative_downloaded_games"] = int(
@@ -687,6 +705,10 @@ def run_download_loop(driver, cfg: Dict[str, Any], *, ingest_file=None,
         # 있어, 이번 실행에서 제대로 된 화면으로 다시 읽는다.
         result["expected_total"] = None
     hashes = set(state.get("file_hashes") or [])
+    tab_statuses = state.get("tab_statuses")
+    if not isinstance(tab_statuses, dict):
+        tab_statuses = {}
+    result["tab_statuses"] = tab_statuses
 
     def _note(msg: str) -> None:
         if on_progress:
@@ -699,6 +721,14 @@ def run_download_loop(driver, cfg: Dict[str, Any], *, ingest_file=None,
                          result["cumulative_downloaded_games"]),
                      expected_total=result.get("expected_total"),
                      file_hashes=sorted(hashes), error=error,
+                     bot_tab_status=result.get("bot_tab_status", "not_run"),
+                     bot_tab_games=int(result.get("bot_tab_games") or 0),
+                     bot_tab_pages=int(result.get("bot_tab_pages") or 0),
+                     bot_tab_error=result.get("bot_tab_error", ""),
+                     bot_tab_new_games=int(
+                         result.get("bot_tab_new_games") or 0),
+                     tab_statuses=result.get("tab_statuses") or {},
+                     tab_counts=result.get("tab_counts") or {},
                      updated_at=time.strftime("%Y-%m-%dT%H:%M:%S"))
         save_state(state)
 
@@ -722,7 +752,16 @@ def run_download_loop(driver, cfg: Dict[str, Any], *, ingest_file=None,
                  "total_count": snap.get("total_count"),
                  "total_pages": snap.get("total_pages"),
                  "row_checkbox_count": snap.get("row_checkbox_count"),
-                 "row_checked_count": snap.get("row_checked_count")},
+                 "row_checked_count": snap.get("row_checked_count"),
+                 "bot_tab_selected": snap.get("bot_tab_selected"),
+                 "bot_tab_status": result.get("bot_tab_status"),
+                 "bot_tab_games": result.get("bot_tab_games"),
+                 "bot_tab_error": result.get("bot_tab_error"),
+                 "live_tab_selected": snap.get("live_tab_selected"),
+                 "daily_tab_selected": snap.get("daily_tab_selected"),
+                 "coach_tab_selected": snap.get("coach_tab_selected"),
+                 "tab_counts": result.get("tab_counts"),
+                 "tab_statuses": result.get("tab_statuses")},
                 ensure_ascii=False, indent=1), encoding="utf-8")
         except Exception:
             pass
@@ -787,13 +826,40 @@ def run_download_loop(driver, cfg: Dict[str, Any], *, ingest_file=None,
 
     def _bot_tab_pass(ensure_bot) -> str:
         """봇 탭을 페이지 단위로 받아 봇으로 확정한다. 오류 문자열 반환."""
+        result["bot_tab_status"] = "running"
+        result["bot_tab_error"] = ""
+        result["bot_tab_games"] = 0
+        result["bot_tab_pages"] = 0
+        result["bot_tab_new_games"] = 0
+        _checkpoint("running", 1)
         try:
             snap = ensure_bot()
         except Exception as exc:
             return f"봇 탭으로 이동하지 못했습니다: {exc}"
-        if isinstance(snap, dict) and snap.get("bot_tab_selected") is False:
+        if not isinstance(snap, dict) or snap.get("bot_tab_selected") is not True:
             return "봇 탭이 선택됐는지 확인하지 못했습니다."
         bot_hashes = set()
+
+        def _download_bot_page(page: int):
+            """(path, digest, error) — 선택부터 다운로드 파일까지."""
+            snap = driver.snapshot()
+            if snap.get("bot_tab_selected") is False:
+                return None, "", f"봇 탭 {page}페이지에서 봇 탭 선택이 풀렸습니다."
+            if not (snap.get("checkbox_count")
+                    or snap.get("select_all_available")):
+                return None, "", ""
+            _note(f"봇 탭 {page}페이지 전체 선택 중…")
+            if not driver.select_all():
+                return None, "", f"봇 탭 {page}페이지 전체 선택에 실패했습니다."
+            before = driver.download_snapshot()
+            if not driver.click_download():
+                return None, "", f"봇 탭 {page}페이지 Download 버튼을 찾지 못했습니다."
+            downloaded = driver.wait_download(before)
+            if not downloaded:
+                return None, "", f"봇 탭 {page}페이지 다운로드 파일이 도착하지 않았습니다."
+            path = Path(downloaded)
+            return path, hashlib.sha256(path.read_bytes()).hexdigest(), ""
+
         for page in range(1, max_pages + 1):
             if is_cancelled and is_cancelled():
                 return "취소됨 — 봇 탭 확인이 끝나지 않았습니다."
@@ -801,42 +867,357 @@ def run_download_loop(driver, cfg: Dict[str, Any], *, ingest_file=None,
             if not (snap.get("checkbox_count")
                     or snap.get("select_all_available")):
                 if page == 1 and not snap.get("next_available"):
-                    return ""  # 봇 대국 없음
+                    result["bot_tab_status"] = "complete"
+                    return ""  # 봇 대국 없음도 확인 완료다.
                 return f"봇 탭 {page}페이지에서 대국 목록을 찾지 못했습니다."
-            _note(f"봇 탭 {page}페이지 전체 선택 중…")
-            if not driver.select_all():
-                return f"봇 탭 {page}페이지 전체 선택에 실패했습니다."
-            before = driver.download_snapshot()
-            if not driver.click_download():
-                return f"봇 탭 {page}페이지 Download 버튼을 찾지 못했습니다."
-            downloaded = driver.wait_download(before)
-            if not downloaded:
-                return f"봇 탭 {page}페이지 다운로드 파일이 도착하지 않았습니다."
-            path = Path(downloaded)
-            digest = hashlib.sha256(path.read_bytes()).hexdigest()
+            path, digest, error = _download_bot_page(page)
+            if error:
+                return error
+            if path is None:
+                return f"봇 탭 {page}페이지에서 대국 목록을 찾지 못했습니다."
             if digest in bot_hashes:
+                # SPA 다음 버튼 이동은 이전 페이지 선택이 남을 수 있다
+                # (모두 탭 2페이지 실기기 문제와 같은 구조). 페이지 URL로
+                # 새로 로드한 뒤 봇 탭을 다시 선택해 한 번만 재시도한다.
+                goto = getattr(driver, "goto_page", None)
+                if callable(goto) and goto(page):
+                    _note(f"봇 탭 {page}페이지 파일이 이전과 같아 "
+                          "새로고침 후 다시 받습니다.")
+                    driver.wait_ready()
+                    try:
+                        snap = ensure_bot()
+                    except Exception as exc:
+                        return f"봇 탭으로 다시 이동하지 못했습니다: {exc}"
+                    if (not isinstance(snap, dict)
+                            or snap.get("bot_tab_selected") is not True):
+                        return "봇 탭이 선택됐는지 확인하지 못했습니다."
+                    path, digest, error = _download_bot_page(page)
+                    if error:
+                        return error
+            if path is None or digest in bot_hashes:
                 return f"봇 탭 {page}페이지 파일이 이전 페이지와 같습니다."
             bot_hashes.add(digest)
             stats = import_download_file(
                 path, cfg, on_progress=on_progress,
                 is_cancelled=is_cancelled, opponent_type="bot")
-            result["bot_games"] += int(stats.get("bot_games") or 0)
-            result["bot_tab_games"] = result.get("bot_tab_games", 0) + int(
-                stats.get("games") or 0)
+            if int(stats.get("errors") or 0):
+                return (f"봇 탭 {page}페이지 PGN "
+                        f"{int(stats.get('errors') or 0)}개를 읽지 못했습니다.")
+            # bot_games는 모두 탭에서 분류된 수다. 봇 탭에서 같은
+            # 대국을 다시 세면 이중 계산이라 bot_tab_*로 따로 센다.
+            result["bot_tab_new_games"] += int(stats.get("new_games") or 0)
+            result["new_games"] += int(stats.get("new_games") or 0)
+            result["problems"] += int(stats.get("problems") or 0)
+            result["bot_tab_games"] += int(stats.get("games") or 0)
+            result["bot_tab_pages"] += 1
             _archive_download(path)
+            _checkpoint("running", 1)
             snap = driver.snapshot()
             if not snap.get("next_available"):
+                result["bot_tab_status"] = "complete"
+                _note(f"봇 탭 확인 완료 · {result['bot_tab_pages']}페이지 · "
+                      f"봇 대국 {result['bot_tab_games']}판")
                 return ""
-            goto = getattr(driver, "goto_page", None)
-            if callable(goto):
-                # 봇 탭 선택을 유지한 채 페이지 이동이 안 될 수 있어
-                # 다음 버튼을 우선한다. 선택 유지 문제는 해시로 잡는다.
-                if not driver.click_next():
-                    return f"봇 탭 {page}페이지에서 다음으로 이동하지 못했습니다."
-            elif not driver.click_next():
+            if not driver.click_next():
                 return f"봇 탭 {page}페이지에서 다음으로 이동하지 못했습니다."
             driver.wait_ready(previous_signature=snap.get("signature"))
         return "봇 탭 페이지 상한에 닿았습니다."
+
+    # 탭별 다운로드: 실시간=사람, 일일=사람, 봇=봇, 코치=모름.
+    # 모두 탭 파일은 헤더만으로 분류가 안 돼(봇 0 실기기) 탭 출처로
+    # 확정한다. 실기기 확인: 실시간+봇=449, 전체 450, 차이 1=일일.
+    _TAB_SPECS = (("live", "실시간"), ("daily", "일일"),
+                  ("bot", "봇"), ("coach", "코치"))
+
+    def _sync_tab_result() -> None:
+        counts = {}
+        for key, _label in _TAB_SPECS:
+            entry = tab_statuses.get(key) or {}
+            counts[key] = int(entry.get("games") or 0)
+        result["tab_counts"] = counts
+        result["live_tab_games"] = counts["live"]
+        result["daily_tab_games"] = counts["daily"]
+        result["coach_tab_games"] = counts["coach"]
+        bot_entry = tab_statuses.get("bot") or {}
+        result["bot_tab_games"] = counts["bot"]
+        result["bot_tab_pages"] = int(bot_entry.get("pages") or 0)
+        if bot_entry.get("status"):
+            result["bot_tab_status"] = str(bot_entry["status"])
+        if bot_entry.get("error"):
+            result["bot_tab_error"] = str(bot_entry["error"])
+
+    def _tab_pass(key: str, label: str) -> str:
+        """탭 하나를 페이지 단위로 받는다. 오류 문자열 반환."""
+        entry = tab_statuses.setdefault(key, {})
+        if entry.get("status") == "complete":
+            _sync_tab_result()
+            return ""
+        entry.setdefault("status", "pending")
+        entry.setdefault("next_page", 1)
+        entry.setdefault("games", 0)
+        entry.setdefault("pages", 0)
+        entry.setdefault("hashes", [])
+        entry["error"] = ""
+        tab_hashes = set(entry.get("hashes") or [])
+        start = max(1, int(entry.get("next_page") or 1))
+        ensure_tab = driver.ensure_tab_view
+
+        def _ensure(page: int):
+            try:
+                return ensure_tab(key, page)
+            except TypeError:
+                return ensure_tab(key)
+
+        def _download_page(page: int):
+            snap = driver.snapshot()
+            if snap.get("login_required"):
+                return None, "", "login"
+            if snap.get(f"{key}_tab_selected") is False:
+                return None, "", f"{label} 탭 {page}페이지에서 탭 선택이 풀렸습니다."
+            if snap.get("filter_active") is True:
+                return None, "", f"{label} 탭에 필터가 적용돼 일부만 받을 수 있습니다."
+            if not (snap.get("checkbox_count")
+                    or snap.get("select_all_available")):
+                return None, "", ""
+            _note(f"{label} 탭 {page}페이지 전체 선택 중…")
+            if not driver.select_all():
+                return None, "", f"{label} 탭 {page}페이지 전체 선택에 실패했습니다."
+            selected = driver.snapshot()
+            row_count = int(selected.get("row_checkbox_count") or 0)
+            row_checked = int(selected.get("row_checked_count") or 0)
+            if row_count > 0 and row_checked < row_count:
+                return None, "", (
+                    f"{label} 탭 {page}페이지 전체 선택이 완전하지 "
+                    f"않습니다 ({row_checked}/{row_count}행 선택).")
+            if row_count <= 0 and not selected.get("download_available"):
+                return None, "", (
+                    f"{label} 탭 {page}페이지 전체 선택 후에도 다운로드 "
+                    "버튼이 활성화되지 않았습니다.")
+            before = driver.download_snapshot()
+            if not driver.click_download():
+                return None, "", f"{label} 탭 {page}페이지 Download 버튼을 찾지 못했습니다."
+            downloaded = driver.wait_download(before)
+            if not downloaded:
+                return None, "", f"{label} 탭 {page}페이지 다운로드 파일이 도착하지 않았습니다."
+            path = Path(downloaded)
+            return path, hashlib.sha256(path.read_bytes()).hexdigest(), ""
+
+        try:
+            snap = _ensure(start)
+        except Exception as exc:
+            entry["status"] = "failed"
+            entry["error"] = f"{label} 탭으로 이동하지 못했습니다: {exc}"
+            _sync_tab_result()
+            return entry["error"]
+        if isinstance(snap, dict) and snap.get("login_required"):
+            return "login"
+        if (not isinstance(snap, dict)
+                or snap.get(f"{key}_tab_selected") is not True):
+            entry["status"] = "failed"
+            entry["error"] = f"{label} 탭이 선택됐는지 확인하지 못했습니다."
+            _sync_tab_result()
+            return entry["error"]
+        entry["status"] = "running"
+        _sync_tab_result()
+        _checkpoint("running", 1)
+
+        for page in range(start, max_pages + 1):
+            if is_cancelled and is_cancelled():
+                entry["status"] = "pending"
+                entry["next_page"] = page
+                _sync_tab_result()
+                return "cancelled"
+            snap = driver.snapshot()
+            if snap.get("login_required"):
+                entry["next_page"] = page
+                _sync_tab_result()
+                return "login"
+            if not (snap.get("checkbox_count")
+                    or snap.get("select_all_available")):
+                if page == start and int(entry.get("games") or 0) == 0 \
+                        and not snap.get("next_available"):
+                    entry["status"] = "complete"
+                    entry["next_page"] = page
+                    _sync_tab_result()
+                    _checkpoint("running", 1)
+                    _note(f"{label} 탭 확인 완료 · 0판")
+                    return ""
+                entry["status"] = "failed"
+                entry["error"] = (
+                    f"{label} 탭 {page}페이지에서 대국 목록을 찾지 못했습니다.")
+                _sync_tab_result()
+                return entry["error"]
+            path, digest, error = _download_page(page)
+            if error == "login":
+                entry["next_page"] = page
+                _sync_tab_result()
+                return "login"
+            if error:
+                entry["status"] = "failed"
+                entry["error"] = error
+                _sync_tab_result()
+                return error
+            if path is None:
+                entry["status"] = "failed"
+                entry["error"] = (
+                    f"{label} 탭 {page}페이지에서 대국 목록을 찾지 못했습니다.")
+                _sync_tab_result()
+                return entry["error"]
+            if digest in tab_hashes:
+                # 선택 상태가 남아 같은 파일이 왔을 수 있다.
+                # activeTab+page URL로 새로 로드해 한 번만 재시도한다.
+                goto_tab = getattr(driver, "goto_tab", None)
+                retried = False
+                if callable(goto_tab) and goto_tab(key, page):
+                    retried = True
+                elif callable(getattr(driver, "goto_page", None)) \
+                        and driver.goto_page(page):
+                    retried = True
+                    try:
+                        _ensure(page)
+                    except Exception:
+                        retried = False
+                if retried:
+                    _note(f"{label} 탭 {page}페이지 파일이 이전과 같아 "
+                          "새로고침 후 다시 받습니다.")
+                    driver.wait_ready()
+                    path, digest, error = _download_page(page)
+                    if error == "login":
+                        entry["next_page"] = page
+                        _sync_tab_result()
+                        return "login"
+                    if error:
+                        entry["status"] = "failed"
+                        entry["error"] = error
+                        _sync_tab_result()
+                        return error
+            if path is None or digest in tab_hashes:
+                entry["status"] = "failed"
+                entry["error"] = (
+                    f"{label} 탭 {page}페이지 파일이 이전 페이지와 같습니다.")
+                _sync_tab_result()
+                return entry["error"]
+            tab_hashes.add(digest)
+            stats = import_download_file(
+                path, cfg, on_progress=on_progress,
+                is_cancelled=is_cancelled, opponent_type=key)
+            page_games = int(stats.get("games") or 0)
+            if int(stats.get("errors") or 0):
+                entry["status"] = "failed"
+                entry["error"] = (
+                    f"{label} 탭 {page}페이지 PGN "
+                    f"{int(stats.get('errors') or 0)}개를 읽지 못했습니다.")
+                _sync_tab_result()
+                return entry["error"]
+            for field in ("games", "new_games", "problems", "bot_games",
+                          "human_games", "unknown_games",
+                          "skipped_variant", "errors"):
+                result[field] += int(stats.get(field) or 0)
+            if key == "bot":
+                result["bot_tab_new_games"] += int(
+                    stats.get("new_games") or 0)
+            result["downloaded_games"] += page_games
+            result["cumulative_downloaded_games"] += page_games
+            result["downloaded_files"] += 1
+            result["pages_done"] += 1
+            entry["games"] = int(entry.get("games") or 0) + page_games
+            entry["pages"] = int(entry.get("pages") or 0) + 1
+            entry["next_page"] = page + 1
+            entry["hashes"] = sorted(tab_hashes)
+            _archive_download(path)
+            _sync_tab_result()
+            _checkpoint("running", 1)
+            _note(f"{label} 탭 {page}페이지 완료 · 누적 "
+                  f"{result['cumulative_downloaded_games']}판 "
+                  f"(실시간 {result['tab_counts'].get('live', 0)} · "
+                  f"일일 {result['tab_counts'].get('daily', 0)} · "
+                  f"봇 {result['tab_counts'].get('bot', 0)} · "
+                  f"코치 {result['tab_counts'].get('coach', 0)})")
+            snap = driver.snapshot()
+            if not snap.get("next_available"):
+                entry["status"] = "complete"
+                _sync_tab_result()
+                _checkpoint("running", 1)
+                _note(f"{label} 탭 확인 완료 · {entry['pages']}페이지 · "
+                      f"{entry['games']}판")
+                return ""
+            goto_tab = getattr(driver, "goto_tab", None)
+            if callable(goto_tab):
+                if not goto_tab(key, page + 1):
+                    entry["status"] = "failed"
+                    entry["error"] = (
+                        f"{label} 탭 {page}페이지에서 다음 페이지로 "
+                        "이동하지 못했습니다.")
+                    _sync_tab_result()
+                    return entry["error"]
+            elif not driver.click_next():
+                entry["status"] = "failed"
+                entry["error"] = (
+                    f"{label} 탭 {page}페이지에서 다음으로 이동하지 못했습니다.")
+                _sync_tab_result()
+                return entry["error"]
+            driver.wait_ready(previous_signature=snap.get("signature"))
+            # URL 이동 뒤에도 탭 선택이 유지됐는지 다음 페이지
+            # 다운로드 전에 _download_page가 다시 확인한다.
+        entry["status"] = "failed"
+        entry["error"] = f"{label} 탭 페이지 상한에 닿았습니다."
+        _sync_tab_result()
+        return entry["error"]
+
+    def _run_tabbed_download(saved_expected):
+        """탭별 다운로드 전체. (완료 여부, 오류) 반환."""
+        result["tabbed_download"] = True
+        # 옛 모두-탭 체크포인트와 섞이면 누적이 이중 계산된다.
+        if not tab_statuses and result["cumulative_downloaded_games"]:
+            _note("탭별 다운로드로 바꿔 처음부터 다시 확인합니다. "
+                  "이미 받은 대국은 중복으로 늘지 않습니다.")
+            result["cumulative_downloaded_games"] = 0
+            result["pages_done"] = 0
+            hashes.clear()
+        if tab_statuses:
+            # 누적은 탭 합계로 다시 맞춘다 (상태 파일 오염 방지).
+            result["cumulative_downloaded_games"] = sum(
+                int((tab_statuses.get(k) or {}).get("games") or 0)
+                for k, _ in _TAB_SPECS)
+            result["pages_done"] = sum(
+                int((tab_statuses.get(k) or {}).get("pages") or 0)
+                for k, _ in _TAB_SPECS)
+        if (saved_expected is not None
+                and result.get("expected_total") is not None
+                and int(saved_expected) != int(result["expected_total"])
+                and result["cumulative_downloaded_games"]):
+            _note("총 대국 수가 바뀌어 탭별 다운로드를 처음부터 다시 확인합니다.")
+            tab_statuses.clear()
+            result["cumulative_downloaded_games"] = 0
+            result["pages_done"] = 0
+            result["bot_tab_new_games"] = 0
+        _sync_tab_result()
+        _checkpoint("running", 1)
+        for key, label in _TAB_SPECS:
+            error = _tab_pass(key, label)
+            if error:
+                return False, error
+        _sync_tab_result()
+        expected = result.get("expected_total")
+        total = result["cumulative_downloaded_games"]
+        counts = result["tab_counts"]
+        breakdown = (f"실시간 {counts.get('live', 0)} + "
+                     f"일일 {counts.get('daily', 0)} + "
+                     f"봇 {counts.get('bot', 0)} + "
+                     f"코치 {counts.get('coach', 0)} = {total}판")
+        if expected is None:
+            return False, (
+                "모두 탭에서 전체 총판수를 읽지 못해 탭 합계와 "
+                f"대조할 수 없습니다. 탭 합계: {breakdown}")
+        result["reconciled"] = total == int(expected) and not result["errors"]
+        if not result["reconciled"]:
+            return False, (
+                f"탭 합계가 전체 총판수와 맞지 않습니다. {breakdown}, "
+                f"전체 {expected}판. 일부 탭이 겹치거나 빠졌을 수 있어 "
+                "완료로 처리하지 않습니다.")
+        _note(f"탭 합계 대조 완료 · {breakdown} · 전체 {expected}판")
+        return True, ""
+
 
     keep_open = False
     try:
@@ -857,6 +1238,38 @@ def run_download_loop(driver, cfg: Dict[str, Any], *, ingest_file=None,
         if view_error:
             result["error"] = _diagnose(view_error)
             _checkpoint("partial", start_page, result["error"])
+            return result
+        # 탭별 다운로드가 주 경로다. 모두 탭에서는 전체 총판수만
+        # 읽고, 실시간/일일/봇/코치 탭을 각각 받아 탭 출처로
+        # 분류를 확정한다. 탭 합계가 전체와 맞아야 완료다.
+        if callable(getattr(driver, "ensure_tab_view", None)):
+            done, error = _run_tabbed_download(state.get("expected_total"))
+            if error == "login":
+                result["needs_login"] = True
+                result["error"] = (
+                    "로그인이 풀렸습니다. 열린 브라우저에서 다시 로그인한 뒤 "
+                    "버튼을 다시 눌러주세요.")
+                _checkpoint("needs_login", 1, result["error"])
+                keep_open = True
+                return result
+            if error == "cancelled":
+                result["error"] = "취소됨 — 다음 실행에서 이어서 받습니다."
+                _checkpoint("cancelled", 1, result["error"])
+                return result
+            if not done:
+                if result.get("bot_tab_status") == "failed":
+                    result["bot_tab_error"] = error
+                result["error"] = _diagnose(error)
+                _checkpoint("partial", 1, result["error"])
+                return result
+            result["ok"] = True
+            result["complete"] = True
+            _checkpoint("complete", 1)
+            counts = result["tab_counts"]
+            _note(f"공식 전체 다운로드 완료 · 실시간 {counts.get('live', 0)} · "
+                  f"일일 {counts.get('daily', 0)} · 봇 {counts.get('bot', 0)} · "
+                  f"코치 {counts.get('coach', 0)} · "
+                  f"전체 {result.get('expected_total')}판 대조 완료")
             return result
         # 재개 사이에 새 대국이 생겨 총판수가 바뀌면 페이지 경계가
         # 밀려 일부를 건너뛸 수 있다. 중복은 가져오기에서 걸러지므로
@@ -1100,10 +1513,22 @@ def run_download_loop(driver, cfg: Dict[str, Any], *, ingest_file=None,
                 return result
         # 봇 탭 패스: 아카이브 PGN 헤더만으로는 봇/사람을 구분할 수
         # 없어(실기기 봇 0) 봇 탭에서 따로 받아 탭 출처로 확정한다.
-        ensure_bot = getattr(driver, "ensure_bot_view", None)
-        if callable(ensure_bot):
+        # 이 확인이 끝나지 않으면 완료로 만들지 않는다. 예전에는
+        # ensure_bot_view가 없으면 조용히 건너뛰고 complete가 됐다.
+        if force_bot_tab:
+            ensure_bot = getattr(driver, "ensure_bot_view", None)
+            if not callable(ensure_bot):
+                result["bot_tab_status"] = "failed"
+                result["bot_tab_error"] = (
+                    "봇 탭 확인 기능을 사용할 수 없어 봇 분류를 "
+                    "확정하지 못했습니다.")
+                result["error"] = _diagnose(result["bot_tab_error"])
+                _checkpoint("partial", 1, result["error"])
+                return result
             bot_error = _bot_tab_pass(ensure_bot)
             if bot_error:
+                result["bot_tab_status"] = "failed"
+                result["bot_tab_error"] = bot_error
                 result["error"] = _diagnose(bot_error)
                 _checkpoint("partial", 1, result["error"])
                 return result
@@ -1111,7 +1536,8 @@ def run_download_loop(driver, cfg: Dict[str, Any], *, ingest_file=None,
         result["complete"] = True
         _checkpoint("complete", 1)
         _note(f"공식 전체 다운로드 완료 · {result['pages_done']}페이지 · "
-              f"새 대국 {result['new_games']}판")
+              f"새 대국 {result['new_games']}판 · "
+              f"봇 탭 {result['bot_tab_games']}판 확인")
         return result
     except InterruptedError:
         _checkpoint("cancelled", start_page)
@@ -1350,11 +1776,21 @@ const __cbAllTab = () => {
   return __cbButtons().find(el =>
     /^(all|모두|전체|모든 대국)$/i.test(__cbText(el)));
 };
-const __cbBotTab = () => {
-  const byId = document.getElementById('tab-vsbot');
+const __cbTab = key => {
+  // 실기기 DOM id: tab-all 모두, tab-live 실시간, tab-daily 일일,
+  // tab-vsbot 봇, tab-coach 코치. id가 언어와 무관해 먼저 본다.
+  const ids = {all: 'tab-all', live: 'tab-live', daily: 'tab-daily',
+               bot: 'tab-vsbot', coach: 'tab-coach'};
+  const labels = {all: /^(all|모두|전체|모든 대국)$/i,
+                  live: /^(live|실시간)$/i,
+                  daily: /^(daily|일일)$/i,
+                  bot: /^(bot|봇)$/i,
+                  coach: /^(coach|코치)$/i};
+  const byId = document.getElementById(ids[key] || '');
   if (byId && __cbVisible(byId)) return byId;
-  return __cbButtons().find(el => /^(bot|봇)$/i.test(__cbText(el)));
+  return __cbButtons().find(el => (labels[key] || /$^/).test(__cbText(el)));
 };
+const __cbBotTab = () => __cbTab('bot');
 const __cbSelected = el => !!el && (
   el.getAttribute('aria-selected') === 'true' ||
   el.getAttribute('aria-current') === 'true' ||
@@ -1423,7 +1859,10 @@ _JS_SNAPSHOT = "(() => {" + _JS_HELPERS + r"""
     selection_available: boxes.length > 0 || !!__cbSelectAllButton(),
     // All 탭 자체를 못 찾으면 false로 두어 완료를 확정하지 않는다.
     all_tab_selected: __cbSelected(allTab),
-    bot_tab_selected: __cbSelected(__cbBotTab()),
+    bot_tab_selected: __cbSelected(__cbTab('bot')),
+    live_tab_selected: __cbSelected(__cbTab('live')),
+    daily_tab_selected: __cbSelected(__cbTab('daily')),
+    coach_tab_selected: __cbSelected(__cbTab('coach')),
     filter_active: __cbFilterActive(),
     total_count: __cbTotalCount(),
     total_pages: __cbTotalPages(),
@@ -1458,11 +1897,19 @@ _JS_ENSURE_ALL = "(() => {" + _JS_HELPERS + r"""
   return changed;
 })()"""
 
-_JS_ENSURE_BOT = "(() => {" + _JS_HELPERS + r"""
-  const tab = __cbBotTab();
-  if (tab && !__cbSelected(tab)) { tab.click(); return true; }
-  return !!tab;
-})()"""
+def _js_ensure_tab(key: str) -> str:
+    # key는 내부 화이트리스트에서만 온다 (live/daily/bot/coach/all).
+    assert key in ("all", "live", "daily", "bot", "coach")
+    body = (
+        "  const tab = __cbTab('" + key + "');\n"
+        "  if (tab && !__cbSelected(tab)) { tab.click(); return true; }\n"
+        "  return !!tab;\n"
+        "})()"
+    )
+    return "(() => {" + _JS_HELPERS + body
+
+
+_JS_ENSURE_BOT = _js_ensure_tab("bot")
 
 _JS_SELECT_ALL = "(() => {" + _JS_HELPERS + r"""
   // 실기기 구조: 행 체크박스 input이 없고 "모두 선택" 버튼이
@@ -1772,18 +2219,58 @@ class CdpHistoryDriver:
             snap = self.snapshot()
         return snap
 
-    def ensure_bot_view(self) -> Dict[str, Any]:
-        """봇 탭을 선택하고 결과를 다시 읽는다."""
+    # 실기기 확인 URL: /games?activeTab=live|daily|vsbot|coach
+    _ACTIVE_TAB = {"live": "live", "daily": "daily",
+                   "bot": "vsbot", "coach": "coach", "all": "all"}
+
+    def goto_tab(self, key: str, page: int = 1) -> bool:
+        """activeTab 쿼리로 탭 페이지에 직접 이동한다 (새로 로드).
+
+        탭 버튼 클릭보다 확실하고, page까지 함께 지정하면 이전
+        페이지 선택 상태도 초기화된다.
+        """
         assert self.cdp is not None
-        self.cdp.evaluate(_JS_ENSURE_BOT)
+        active = self._ACTIVE_TAB.get(key)
+        if active is None:
+            return False
+        base = self.url.split("?")[0]
+        url = f"{base}?activeTab={active}"
+        if page > 1:
+            url += f"&page={page}"
+        try:
+            self.cdp.call("Page.navigate", {"url": url})
+        except HistoryDownloadError:
+            return False
+        return True
+
+    def ensure_tab_view(self, key: str, page: int = 1) -> Dict[str, Any]:
+        """탭(live/daily/bot/coach)으로 이동하고 목록 로딩까지 기다린다."""
+        assert self.cdp is not None
+        if not self.goto_tab(key, page):
+            # URL 이동이 막히면 탭 버튼 클릭으로 폴백한다.
+            self.cdp.evaluate(_js_ensure_tab(key))
+        field = f"{key}_tab_selected"
         deadline = time.monotonic() + 10
         snap = self.snapshot()
+        selected_at = None
         while time.monotonic() < deadline:
-            if snap.get("bot_tab_selected") is True:
-                return snap
+            if snap.get(field) is True:
+                if selected_at is None:
+                    selected_at = time.monotonic()
+                # 목록이 비어 있는 탭(코치 0판 등)은 선택 신호가
+                # 영원히 안 뜬다. 선택 후 3초까지만 목록을 기다린다.
+                if (snap.get("checkbox_count")
+                        or snap.get("select_all_available")
+                        or snap.get("next_available")
+                        or time.monotonic() - selected_at > 3):
+                    return snap
             time.sleep(0.3)
             snap = self.snapshot()
         return snap
+
+    def ensure_bot_view(self) -> Dict[str, Any]:
+        """봇 탭을 선택하고 결과를 다시 읽는다."""
+        return self.ensure_tab_view("bot")
 
     def select_all(self) -> bool:
         assert self.cdp is not None
@@ -1879,8 +2366,15 @@ class CdpHistoryDriver:
 
 
 def download_all_history(cfg: Dict[str, Any], on_progress=None,
-                         is_cancelled=None, driver=None) -> Dict[str, Any]:
-    """공식 전체 다운로드 진입점. 드라이버 주입은 테스트용이다."""
+                         is_cancelled=None, driver=None,
+                         force_bot_tab: bool = True) -> Dict[str, Any]:
+    """공식 전체 다운로드 진입점. 드라이버 주입은 테스트용이다.
+
+    완료 기록이 있어도 직접 실행하면 탭별 다운로드와 봇 탭 확인까지
+    다시 돈다. 자동 동기화의 최근 완료 건너뛰기는 호출자(pipeline)가
+    탭 확인 완료 여부를 보고 판단한다.
+    """
     driver = driver or CdpHistoryDriver(cfg)
     return run_download_loop(driver, cfg, on_progress=on_progress,
-                             is_cancelled=is_cancelled)
+                             is_cancelled=is_cancelled,
+                             force_bot_tab=force_bot_tab)

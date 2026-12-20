@@ -1140,7 +1140,7 @@ def record_game_classification(game_id, opponent_type, classification_source="",
             (game_id,)).fetchone()
         if row is not None and not (
                 (row["opponent_type"] == "unknown" and otype != "unknown")
-                or (force and otype != "unknown")):
+                or force):
             return False
         conn.execute(
             "INSERT INTO game_classification_provenance "

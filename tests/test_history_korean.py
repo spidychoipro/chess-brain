@@ -53,7 +53,13 @@ const selectAllBtn = new El('button', {
 const elements = [
   new El('button', {id: 'tab-all', text: '모두',
     attrs: {'aria-selected': 'true'}}),
+  new El('button', {id: 'tab-live', text: '실시간',
+    attrs: {'aria-selected': 'false'}}),
+  new El('button', {id: 'tab-daily', text: '일일',
+    attrs: {'aria-selected': 'false'}}),
   new El('button', {id: 'tab-vsbot', text: '봇',
+    attrs: {'aria-selected': 'false'}}),
+  new El('button', {id: 'tab-coach', text: '코치',
     attrs: {'aria-selected': 'false'}}),
   new El('button', {text: '모든 게임 (450)'}),
   new El('button', {attrs: {'aria-label': '분석'}}),
@@ -107,6 +113,10 @@ class KoreanDomTests(unittest.TestCase):
         # 선택 전 다운로드 버튼은 비활성이다.
         self.assertFalse(snap['download_available'])
         self.assertTrue(snap['next_available'])
+        self.assertFalse(snap['live_tab_selected'])
+        self.assertFalse(snap['daily_tab_selected'])
+        self.assertFalse(snap['bot_tab_selected'])
+        self.assertFalse(snap['coach_tab_selected'])
 
     def test_select_all_korean_enables_download(self):
         result = self.run_js(

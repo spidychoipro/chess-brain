@@ -48,11 +48,21 @@ class FakeDriver:
         self.opened = None
         self.closed_keep_open = None
         self.selected = False
+        self.bot_mode = False
 
     def open(self, url):
         self.opened = url
 
     def snapshot(self):
+        if self.bot_mode:
+            return {'url': self.opened or '', 'login_required': False,
+                    'checkbox_count': 0, 'checked_count': 0,
+                    'row_checkbox_count': 0, 'row_checked_count': 0,
+                    'all_tab_selected': False, 'bot_tab_selected': True,
+                    'filter_active': False, 'total_count': len(self.pages),
+                    'total_pages': None, 'download_available': False,
+                    'select_all_available': False, 'next_available': False,
+                    'signature': 'bot-empty'}
         return {
             'url': self.opened or '',
             'login_required': self.login_first,
@@ -70,6 +80,10 @@ class FakeDriver:
         }
 
     def wait_ready(self, previous_signature=None):
+        return self.snapshot()
+
+    def ensure_bot_view(self):
+        self.bot_mode = True
         return self.snapshot()
 
     def select_all(self):
