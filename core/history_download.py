@@ -1116,10 +1116,22 @@ const __cbVisible = el => { const r = el.getBoundingClientRect();
   const s = getComputedStyle(el);
   return r.width > 0 && r.height > 0 && s.visibility !== 'hidden' &&
     s.display !== 'none'; };
-const __cbBoxes = () => Array.from(document.querySelectorAll(
-  'input[type="checkbox"], [role="checkbox"]')).filter(__cbVisible);
+const __cbBoxes = () => {
+  // 로그인 후 실제 구조는 Windows 미검증이다. input이 아닌 커스텀
+  // 체크박스(클래스/테스트 id에 checkbox가 들어간 요소)도 후보로 보되,
+  // 래퍼와 내부 요소가 겹치면 가장 안쪽만 세어 행 수를 부풀리지 않는다.
+  const candidates = Array.from(document.querySelectorAll(
+    'input[type="checkbox"], [role="checkbox"], ' +
+    '[class*="checkbox" i], [data-testid*="checkbox" i]'))
+    .filter(__cbVisible);
+  return candidates.filter(el =>
+    !candidates.some(other => other !== el && el.contains(other)));
+};
 const __cbChecked = el => el.checked === true ||
-  el.getAttribute('aria-checked') === 'true';
+  el.getAttribute('aria-checked') === 'true' ||
+  el.getAttribute('data-checked') === 'true' ||
+  /(^|[-_\s])(checked|is-checked)([-_\s]|$)/i
+    .test(String(el.className || ''));
 const __cbIsSelectAll = el => /select all|모두 선택|전체 선택/i.test(__cbText(el)) ||
   !!el.closest('thead');
 const __cbRowBoxes = () => {
@@ -1131,6 +1143,35 @@ const __cbButtons = () => Array.from(document.querySelectorAll(
   'input[type="submit"]'))
   .filter(el => __cbVisible(el) && !el.disabled &&
     el.getAttribute('aria-disabled') !== 'true');
+const __cbLoginRequired = () => {
+  if (document.querySelector('input[type="password"]') ||
+      /\/login(\/|$|\?)/.test(location.pathname)) return true;
+  // 로그아웃 공개 프로필 페이지는 비밀번호 칸도 /login 경로도 없이
+  // 상단 헤더에 Sign Up / Log In 버튼만 보인다 (2026-12-20 실기기
+  // 진단 스크린샷). 헤더 영역에서 두 버튼이 함께 보일 때만 로그인
+  // 필요로 판단해, 로그인 후 메뉴/푸터 텍스트로 오탐하지 않는다.
+  // 숨은 요소는 __cbButtons의 가시성 검사에서 이미 걸러진다.
+  const controls = __cbButtons().filter(el => {
+    const r = el.getBoundingClientRect();
+    return !!el.closest('header, nav, [class*="header" i], ' +
+      '[class*="nav" i]') || r.top < 160;
+  });
+  const kind = el => {
+    let path = '';
+    try {
+      path = new URL(el.href || el.getAttribute('href') || '',
+        location.href).pathname;
+    } catch (e) { path = ''; }
+    const text = __cbText(el);
+    if (/^\/login(\/|$)/.test(path) ||
+        /^(log in|로그인)$/i.test(text)) return 'login';
+    if (/^\/(register|signup|sign-up)(\/|$)/.test(path) ||
+        /^(sign up|회원가입)$/i.test(text)) return 'signup';
+    return '';
+  };
+  const kinds = new Set(controls.map(kind));
+  return kinds.has('login') && kinds.has('signup');
+};
 const __cbDownload = () => __cbButtons().find(el =>
   /^(download|다운로드)$/i.test(__cbText(el))) ||
   __cbButtons().find(el => /download|다운로드/i.test(__cbText(el)));
@@ -1195,8 +1236,7 @@ _JS_SNAPSHOT = "(() => {" + _JS_HELPERS + r"""
   const allTab = __cbAllTab();
   return {
     url: location.href,
-    login_required: !!document.querySelector('input[type="password"]') ||
-      /\/login(\/|$|\?)/.test(location.pathname),
+    login_required: __cbLoginRequired(),
     checkbox_count: boxes.length,
     checked_count: boxes.filter(__cbChecked).length,
     row_checkbox_count: rowBoxes.length,
