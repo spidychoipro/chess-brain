@@ -635,7 +635,7 @@ class SettingsTab(QWidget):
         self.cb_browser.blockSignals(True)
         self.cb_browser.clear()
         self.cb_browser.addItem(
-            "자동 (기본 브라우저 우선 · 직접 고르면 그 선택이 우선)", "")
+            "자동 (기본 브라우저 우선 · 없으면 최근에 쓴 브라우저 · 직접 고르면 그 선택이 우선)", "")
         seen = set()
         try:
             browsers = history_download.detected_browsers(self.cfg)
@@ -647,6 +647,8 @@ class SettingsTab(QWidget):
                     if b["family"] == "firefox" else "계열 미확인")
             if b.get("default"):
                 kind += " · 기본 브라우저"
+            elif b.get("last_active"):
+                kind += " · 최근 사용"
             self.cb_browser.addItem(f"{b['name']} ({kind}) — {b['path']}",
                                     b["path"])
             seen.add(b["path"])

@@ -264,6 +264,119 @@ def default_browser_path() -> str:
     path = os.path.expandvars(os.path.expanduser(path or ""))
     return path if path and Path(path).is_file() else ""
 
+# 최근 사용(last active) 판정용 프로필 폴더. 개인정보 보호: 폴더의
+# 수정 시각(stat)만 보고, 안의 파일(방문 기록·쿠키 등)은 열지 않는다.
+_PROFILE_DIRS_WIN = {
+    "msedge.exe": (("LocalAppData", "Microsoft/Edge/User Data"),),
+    "chrome.exe": (("LocalAppData", "Google/Chrome/User Data"),),
+    "brave.exe": (("LocalAppData", "BraveSoftware/Brave-Browser/User Data"),),
+    "vivaldi.exe": (("LocalAppData", "Vivaldi/User Data"),),
+    "opera.exe": (("AppData", "Opera Software/Opera Stable"),
+                  ("AppData", "Opera Software/Opera GX Stable")),
+    "arc.exe": (("LocalAppData", "Packages/TheBrowserCompany.Arc_ttt1ap7aakyb4/LocalCache/Local/Arc/User Data"),),
+    "whale.exe": (("LocalAppData", "Naver/Naver Whale/User Data"),),
+    "chromium.exe": (("LocalAppData", "Chromium/User Data"),),
+    "zen.exe": (("AppData", "zen/Profiles"), ("AppData", "Zen/Profiles")),
+    "firefox.exe": (("AppData", "Mozilla/Firefox/Profiles"),),
+    "waterfox.exe": (("AppData", "Waterfox/Profiles"),),
+    "librewolf.exe": (("AppData", "librewolf/Profiles"),),
+}
+_PROFILE_DIRS_LINUX = {
+    "microsoft-edge": (".config/microsoft-edge",),
+    "msedge": (".config/microsoft-edge",),
+    "google-chrome": (".config/google-chrome",),
+    "chrome": (".config/google-chrome",),
+    "brave": (".config/BraveSoftware/Brave-Browser",),
+    "brave-browser": (".config/BraveSoftware/Brave-Browser",),
+    "vivaldi": (".config/vivaldi",),
+    "opera": (".config/opera",),
+    "whale": (".config/naver-whale",),
+    "chromium": (".config/chromium",),
+    "zen": (".zen", ".config/zen"),
+    "zen-browser": (".zen", ".config/zen"),
+    "firefox": (".mozilla/firefox",),
+    "waterfox": (".waterfox",),
+    "librewolf": (".librewolf",),
+}
+_running_cache = {"at": 0.0, "names": frozenset()}
+
+
+def _running_process_names():
+    """지금 실행 중인 프로세스 이름만 (명령줄·기록은 읽지 않는다)."""
+    now = time.time()
+    if now - _running_cache["at"] < 5:
+        return _running_cache["names"]
+    names = set()
+    try:
+        if os.name == "nt":
+            out = subprocess.run(
+                ["tasklist", "/FO", "CSV", "/NH"],
+                capture_output=True, text=True, timeout=10)
+            for line in (out.stdout or "").splitlines():
+                m = re.match(r'"([^"]+)"', line.strip())
+                if m:
+                    names.add(m.group(1).lower())
+        elif os.name == "posix":
+            for comm in Path("/proc").glob("[0-9]*/comm"):
+                try:
+                    names.add(comm.read_text(
+                        encoding="utf-8", errors="ignore").strip().lower())
+                except OSError:
+                    continue
+    except (OSError, subprocess.SubprocessError):
+        names = set()
+    _running_cache.update(at=now, names=frozenset(names))
+    return _running_cache["names"]
+
+
+def _profile_dir_mtime(path: str) -> float:
+    """브라우저 프로필 폴더의 수정 시각 (내용은 읽지 않음, 없으면 0)."""
+    name = Path(path or "").name.lower()
+    dirs = []
+    if os.name == "nt":
+        for env, rel in _PROFILE_DIRS_WIN.get(name, ()):
+            base = os.environ.get(env, "")
+            if base:
+                dirs.append(Path(base).joinpath(*rel.split("/")))
+    else:
+        dirs = [Path.home() / rel
+                for rel in _PROFILE_DIRS_LINUX.get(name, ())]
+    best = 0.0
+    for d in dirs:
+        try:
+            best = max(best, d.stat().st_mtime)
+        except OSError:
+            continue
+    return best
+
+
+def _last_active_score(path: str, running=None):
+    """(실행 중 여부, 프로필 폴더 수정 시각). 신호가 없으면 (False, 0)."""
+    if running is None:
+        running = _running_process_names()
+    return (Path(path or "").name.lower() in running,
+            _profile_dir_mtime(path))
+
+
+def last_active_browser(browsers):
+    """최근에 쓴 브라우저 하나 (신호 없거나 동률이면 None).
+
+    실행 중인 브라우저가 가장 최근으로 보고, 그다음 프로필 폴더
+    수정 시각이 가장 늦은 쪽을 고른다. 방문 기록은 읽지 않는다.
+    """
+    scored = []
+    running = _running_process_names()
+    for b in browsers:
+        score = _last_active_score(b["path"], running)
+        if score != (False, 0.0):
+            scored.append((score, b))
+    if not scored:
+        return None
+    scored.sort(key=lambda item: item[0], reverse=True)
+    if len(scored) > 1 and scored[0][0] == scored[1][0]:
+        return None  # 동률이면 임의로 고르지 않는다
+    return scored[0][1]
+
 
 def _registry_browser_paths(exe_names) -> List[str]:
     """Windows App Paths 레지스트리에서 설치 경로를 찾는다 (없으면 빈 목록)."""
@@ -328,7 +441,7 @@ def detected_browsers(cfg: Optional[Dict[str, Any]] = None) -> List[Dict[str, An
             return
         seen.add(key)
         found.append({"name": name, "family": family, "path": path,
-                      "default": key == default_key})
+                      "default": key == default_key, "last_active": False})
 
     if default:
         label = Path(default).stem
@@ -347,6 +460,9 @@ def detected_browsers(cfg: Optional[Dict[str, Any]] = None) -> List[Dict[str, An
     configured = _configured_browser(cfg)
     if configured:
         _add("사용자 지정", browser_family(configured) or "chromium", configured)
+    last = last_active_browser(found)
+    if last is not None:
+        last["last_active"] = True
     return found
 
 
@@ -354,7 +470,9 @@ def find_browser(cfg: Optional[Dict[str, Any]] = None) -> str:
     """CDP 자동화에 쓸 Chromium 계열 브라우저 실행 파일.
 
     우선순위: ① 설정 picker에서 고른 브라우저(override) ② 시스템
-    기본 브라우저 ③ Chromium이 정확히 1개일 때 그 브라우저.
+    기본 브라우저 ③ 기본 브라우저가 없으면 최근에 쓴 브라우저
+    (실행 중이거나 프로필 폴더가 가장 최근에 바뀐 쪽, 방문 기록은
+    읽지 않음) ④ 신호가 없고 Chromium이 정확히 1개일 때 그 브라우저.
 
     - picker에서 Firefox 계열을 골랐으면 다른 Chromium을 몰래 쓰지
       않고 ''를 돌려줘 수동 다운로드 안내로 간다.
@@ -362,7 +480,9 @@ def find_browser(cfg: Optional[Dict[str, Any]] = None) -> str:
       (안 쓰는 Edge를 고정 순서로 먼저 여는 일 없음).
     - 기본 브라우저가 Firefox/Zen이면 ''를 돌려줘 수동 안내로 간다.
       다른 Chromium을 쓰려면 picker에서 직접 고르면 된다.
-    - 기본 브라우저를 못 찾고 Chromium이 2개 이상이면 임의로 고르지
+    - 기본 브라우저를 못 찾으면 최근에 쓴 브라우저를 자동 선택한다.
+      그게 Firefox/Zen이면 기본 브라우저일 때와 같이 수동 안내로 간다.
+    - 최근 사용 신호도 없고 Chromium이 2개 이상이면 임의로 고르지
       않고 ''를 돌려줘 설정에서 고르게 한다.
     """
     configured = _configured_browser(cfg)
@@ -371,7 +491,11 @@ def find_browser(cfg: Optional[Dict[str, Any]] = None) -> str:
     default = default_browser_path()
     if default:
         return default if browser_family(default) == "chromium" else ""
-    chromium = [b for b in detected_browsers(cfg) if b["family"] == "chromium"]
+    browsers = detected_browsers(cfg)
+    last = next((b for b in browsers if b.get("last_active")), None)
+    if last is not None:
+        return last["path"] if last["family"] == "chromium" else ""
+    chromium = [b for b in browsers if b["family"] == "chromium"]
     return chromium[0]["path"] if len(chromium) == 1 else ""
 
 
@@ -388,7 +512,11 @@ def find_unsupported_browser(cfg: Optional[Dict[str, Any]] = None) -> str:
                 if b.get("default"):
                     return b["name"]
             return Path(default).stem
-    for b in detected_browsers(cfg):
+    browsers = detected_browsers(cfg)
+    for b in browsers:
+        if b.get("last_active") and b["family"] == "firefox":
+            return b["name"]
+    for b in browsers:
         if b["family"] == "firefox":
             return b["name"]
     return ""
@@ -415,6 +543,12 @@ def no_browser_message(cfg: Optional[Dict[str, Any]] = None) -> str:
                 "그 선택이 기본 브라우저보다 우선합니다. 아니면 "
                 + manual)
     browsers = detected_browsers(cfg)
+    last = next((b for b in browsers if b.get("last_active")), None)
+    if last is not None and last["family"] == "firefox":
+        return (f"최근에 쓴 {last['name']}은(는) Firefox 계열이라 "
+                "자동 다운로드(CDP 조종)에 쓸 수 없습니다. 설정의 "
+                "'공식 다운로드 브라우저'에서 Chromium 계열을 고르면 "
+                "그 선택이 우선합니다. 아니면 " + manual)
     chromium = [b for b in browsers if b["family"] == "chromium"]
     if len(chromium) > 1:
         names = ", ".join(b["name"] for b in chromium)
