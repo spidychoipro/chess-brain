@@ -39,6 +39,68 @@ function Copy-TreeFast([string]$src, [string]$dst) {
     }
 }
 
+# 앱이 켜진 채로 빌드하면 PyInstaller 가 dist\chess-brain 을 지우려다
+# data\app.db 잠금(WinError 32)에 걸려 빌드가 실패한다. 빌드 전에 이 저장소의
+# dist 에서 실행된 앱만 골라 닫는다. 이름이 같은 다른 폴더/설치본의
+# chess-brain 은 건드리지 않는다(실행 파일 전체 경로가 일치할 때만 대상).
+function Close-RunningApp([string]$exePath) {
+    $fullExe = [IO.Path]::GetFullPath($exePath)
+    $targets = @()
+    foreach ($proc in @(Get-Process -Name "chess-brain" -ErrorAction SilentlyContinue)) {
+        try {
+            if ($proc.Path -and ($proc.Path -ieq $fullExe)) { $targets += $proc }
+        } catch {
+            # 경로를 읽을 수 없는 프로세스(권한 등)는 우리 앱이라고 단정하지 않는다.
+        }
+    }
+    if ($targets.Count -eq 0) { return }
+
+    Write-Host "== 열려 있는 chess-brain 앱을 닫습니다 (빌드 폴더 잠금 해제) =="
+    # 먼저 정상 종료를 시도한다. 창이 있는 프로세스에 닫기 신호를 보내면
+    # 앱이 동기화 상태를 저장하고 스스로 종료할 시간을 벌 수 있다.
+    foreach ($proc in $targets) {
+        try {
+            if ($proc.MainWindowHandle -ne [IntPtr]::Zero) {
+                $proc.CloseMainWindow() | Out-Null
+            }
+        } catch { }
+    }
+    $deadline = (Get-Date).AddSeconds(5)
+    while ((Get-Date) -lt $deadline) {
+        if (@($targets | Where-Object { -not $_.HasExited }).Count -eq 0) { break }
+        Start-Sleep -Milliseconds 200
+    }
+    # 그래도 남아 있으면 강제 종료한다.
+    foreach ($proc in $targets) {
+        if (-not $proc.HasExited) {
+            Write-Host "   앱이 아직 종료되지 않아 강제 종료합니다 (PID $($proc.Id))"
+            Stop-Process -Id $proc.Id -Force -ErrorAction SilentlyContinue
+        }
+    }
+    foreach ($proc in $targets) {
+        try { $proc.WaitForExit(5000) | Out-Null } catch { }
+    }
+    # 프로세스가 죽어도 파일 잠금이 풀리기까지 잠깐 걸릴 수 있다.
+    # DB 파일을 배타적으로 열어보며 잠금 해제를 확인한다.
+    $dbPath = Join-Path (Split-Path -Parent $fullExe) "data\app.db"
+    if (Test-Path $dbPath) {
+        foreach ($attempt in 1..25) {
+            try {
+                $stream = [IO.File]::Open($dbPath, [IO.FileMode]::Open,
+                    [IO.FileAccess]::ReadWrite, [IO.FileShare]::None)
+                $stream.Close()
+                break
+            } catch {
+                if ($attempt -eq 25) {
+                    throw "앱을 닫았는데도 DB 파일 잠금이 풀리지 않았습니다: $dbPath — 작업 관리자에서 chess-brain 이 남아 있는지 확인하세요."
+                }
+                Start-Sleep -Milliseconds 200
+            }
+        }
+    }
+    Write-Host "== 앱 종료 완료 =="
+}
+
 $py = "C:\Users\swpar\AppData\Local\Programs\Python\Python315\python.exe"
 if (-not (Test-Path $py)) { $py = "python" }
 
@@ -120,6 +182,11 @@ try {
 }
 
 $out = "dist\chess-brain"
+
+# 백업 복사 전에 앱을 닫아야 DB 사본이 일관되고, PyInstaller 의 폴더 삭제도
+# 파일 잠금에 걸리지 않는다.
+Close-RunningApp (Join-Path (Get-Location).Path "dist\chess-brain\chess-brain.exe")
+
 $backupRoot = Join-Path (Get-Location).Path "backups"
 New-Item -ItemType Directory -Force -Path $backupRoot | Out-Null
 $keep = Join-Path $backupRoot ("build-" + (Get-Date -Format "yyyyMMdd-HHmmss"))
