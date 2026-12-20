@@ -8,7 +8,7 @@ from __future__ import annotations
 import time
 
 import chess
-from PySide6.QtCore import Qt, QTimer
+from PySide6.QtCore import Qt, QTimer, Signal
 from PySide6.QtWidgets import (
     QCheckBox,
     QComboBox,
@@ -41,6 +41,8 @@ def _fmt_ts(ts: int) -> str:
 
 
 class MistakesTab(QWidget):
+    data_changed = Signal()
+
     def __init__(self, parent=None):
         super().__init__(parent)
         self._worker = None
@@ -546,7 +548,8 @@ class MistakesTab(QWidget):
         if result.get("cancelled"):
             msg += " 중단되어 일부만 정리됐어요."
         self.lbl_stats.setText(msg)
-        QTimer.singleShot(4000, self.refresh)
+        self.refresh_async()
+        self.data_changed.emit()
 
     def _restore_cleanup(self) -> None:
         from core import card_filter
@@ -558,7 +561,8 @@ class MistakesTab(QWidget):
             self.lbl_stats.setText(f"카드 정리로 제외했던 {restored}장을 되돌렸어요.")
         else:
             self.lbl_stats.setText("되돌릴 카드가 없어요. 카드 정리로 제외한 카드가 없습니다.")
-        QTimer.singleShot(4000, self.refresh)
+        self.refresh_async()
+        self.data_changed.emit()
 
     def _set_busy(self, busy: bool) -> None:
         for button in (
@@ -639,4 +643,5 @@ class MistakesTab(QWidget):
         if remaining:
             msg += f"\n아직 {remaining}판 남았어요. 다시 분석을 누르면 이어서 합니다."
         self.lbl_stats.setText(msg.replace("\n", " "))
-        QTimer.singleShot(4000, self.refresh)
+        self.refresh_async()
+        self.data_changed.emit()

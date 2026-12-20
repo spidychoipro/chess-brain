@@ -163,6 +163,11 @@ class MainWindow(QMainWindow):
         self.setWindowTitle("chess-brain · 오늘")
         self._auto_worker = None
         self._sync_timer = None
+        self._header_worker = None
+        self._header_pending = False
+        self._header_prefix = ""
+        self._header_suffix = ""
+        self._auto_failure = ""
         # 창이 먼저 뜨도록 DB 초기화와 동기화 예약은 이벤트 루프가 돈 뒤에 한다.
         QTimer.singleShot(0, self._deferred_startup)
         QTimer.singleShot(0, self._build_home_deferred)
@@ -229,6 +234,9 @@ class MainWindow(QMainWindow):
                 page.openTraining.connect(self._goto_training)
             if key == "settings":
                 page.config_saved.connect(self._refresh_all)
+                page.data_changed.connect(self._refresh_all)
+            if key == "mistakes":
+                page.data_changed.connect(self._refresh_all)
             if key in ("explore", "stats"):
                 page.openImport.connect(self._goto_import)
                 page.openGames.connect(lambda: self._navigate("mistakes"))
@@ -243,6 +251,7 @@ class MainWindow(QMainWindow):
             self.stack.setCurrentWidget(home)
         home.refresh_async()
         QTimer.singleShot(0, self._update_sub)
+        QTimer.singleShot(0, self._refresh_header)
 
     # -- behavior -----------------------------------------------------------
 
@@ -373,7 +382,71 @@ class MainWindow(QMainWindow):
             f"복습할 실수 {mc['due']} · 복습할 문제 {pc['due']} · 실수 총 {mc['total']}"
         )
 
-    def _refresh_all(self) -> None:
+    @staticmethod
+    def _compute_header() -> dict:
+        """백그라운드에서 확보 현황을 다시 조회한다."""
+        from core import pipeline, sync_status
+
+        snapshot = pipeline.completeness_snapshot()
+        return {
+            "text": sync_status.format_snapshot(snapshot, compact=True),
+            "recommended": bool(
+                snapshot.get("history_download_recommended")),
+            "snapshot": snapshot,
+        }
+
+    def _refresh_header(self, prefix: str = "", suffix: str = "",
+                        force: bool = False) -> None:
+        """헤더 확보 현황을 실제 DB 기준으로 다시 읽는다.
+
+        예전에는 _refresh_all이 페이지와 실수 카운트만 갱신하고
+        lbl_sync(확보 현황)는 자동 동기화 완료 때만 바뀌어, 중복
+        정리 뒤에도 옛 숫자가 남고 새로고침 버튼도 소용없었다.
+        """
+        if getattr(self, "_closing", False):
+            return
+        self._header_prefix = prefix
+        self._header_suffix = suffix
+        auto = getattr(self, "_auto_worker", None)
+        if not force and auto is not None and auto.isRunning():
+            # 동기화 진행 문구를 덮지 않는다. 끝나면 다시 조회한다.
+            self._header_pending = True
+            return
+        worker = getattr(self, "_header_worker", None)
+        if worker is not None and worker.isRunning():
+            # 조회 중에 데이터가 또 바뀌었을 수 있어 끝나면 다시 읽는다.
+            self._header_pending = True
+            return
+        from ui.worker import PipelineWorker
+
+        worker = PipelineWorker(
+            lambda on_progress=None: self._compute_header())
+        self._header_worker = worker
+        worker.done.connect(self._apply_header)
+        worker.failed.connect(
+            lambda msg: self.lbl_sync.setText(f"확보 현황 확인 실패: {msg}"))
+        worker.ended.connect(self._on_header_ended)
+        worker.start()
+
+    def _apply_header(self, data: dict) -> None:
+        prefix = getattr(self, "_header_prefix", "")
+        suffix = getattr(self, "_header_suffix", "")
+        text = f"{prefix}{data.get('text', '')}{suffix}"
+        self.lbl_sync.setText(text)
+        self.lbl_sync.setToolTip(text)
+        self.btn_history_download.setVisible(bool(data.get("recommended")))
+
+    def _on_header_ended(self, _state: str) -> None:
+        self._header_worker = None
+        if getattr(self, "_header_pending", False):
+            self._header_pending = False
+            self._refresh_header(
+                getattr(self, "_header_prefix", ""),
+                getattr(self, "_header_suffix", ""))
+
+    def _refresh_all(self, header_prefix: str = "",
+                     header_suffix: str = "",
+                     force_header: bool = False) -> None:
         self._ensure_db()
         for page in self._pages.values():
             if hasattr(page, "refresh_async"):
@@ -381,6 +454,8 @@ class MainWindow(QMainWindow):
             elif hasattr(page, "refresh"):
                 page.refresh()
         self._update_sub()
+        self._refresh_header(header_prefix, header_suffix,
+                             force=force_header)
 
     # -- automatic import ---------------------------------------------------
 
@@ -451,11 +526,19 @@ class MainWindow(QMainWindow):
         self.btn_cancel.setVisible(False)
         if _state == "cancelled":
             self.lbl_sync.setText("동기화 취소됨 · 진행분은 저장돼 다음에 이어서 합니다")
+        if getattr(self, "_header_pending", False) and _state != "completed":
+            self._header_pending = False
+            prefix = ("동기화 취소됨 · " if _state == "cancelled"
+                      else f"대국 확인 실패: {self._auto_failure} · "
+                      if _state == "failed" and self._auto_failure else "")
+            self._refresh_header(prefix, force=True)
 
     def _on_auto_failed(self, message: str) -> None:
         self.progress.setVisible(False)
         self.btn_cancel.setVisible(False)
+        self._auto_failure = str(message)
         self.lbl_sync.setText(f"대국 확인 실패: {message}")
+        self._header_pending = True
 
     def _on_auto_caught_up(self, result: dict) -> None:
         self.progress.setVisible(False)
@@ -463,25 +546,21 @@ class MainWindow(QMainWindow):
         new = int(result.get("new_games", 0) or 0)
         if new:
             self.show_toast(f"방치한 사이 대국 {new}개를 가져왔어요.")
-        # "최신 상태"라고 단정하지 않고 확보/예상/미완료 이유를 보여준다.
-        status = str(result.get("sync_status_text") or "").strip()
-        if not status:
-            status = f"새 대국 {new}개 가져옴" if new else "새 대국 없음"
-        if new:
-            status = f"새 대국 {new}개 · {status}"
+        # 확보 현황은 헤더 조회가 DB에서 다시 읽는다. 새 대국/경고만
+        # 앞뒤에 붙여 잃지 않는다.
+        prefix = f"새 대국 {new}개 · " if new else ""
+        suffix = ""
         excluded = int(result.get("skipped_variant", 0) or 0) + int(
             result.get("purged_variant", 0) or 0
         )
         if excluded:
-            status += f" · 변종 제외 {excluded}개"
+            suffix += f" · 변종 제외 {excluded}개"
         warnings = result.get("warnings") or []
         if warnings:
-            status += " · " + str(warnings[0])
-        self.lbl_sync.setText(status)
-        self.lbl_sync.setToolTip(status)
-        self.btn_history_download.setVisible(
-            bool(result.get("history_download_recommended")))
-        self._refresh_all()
+            suffix += " · " + str(warnings[0])
+        self._header_pending = False
+        self._refresh_all(header_prefix=prefix, header_suffix=suffix,
+                          force_header=True)
 
     def _running_workers(self):
         """(사용자가 직접 시작한 작업, 재개 가능한 백그라운드 작업) 워커 목록.
@@ -499,6 +578,7 @@ class MainWindow(QMainWindow):
             for page in self._pages.values()
         ]
         resumable.append(getattr(self, "_auto_worker", None))
+        resumable.append(getattr(self, "_header_worker", None))
         running = lambda ws: [w for w in ws if w is not None and w.isRunning()]
         return running(page_workers), running(resumable)
 

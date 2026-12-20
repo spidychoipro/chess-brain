@@ -25,11 +25,22 @@ class GotoDriver:
         self.page = 1
         self.selected_page = None
         self.goto_calls = []
+        self.bot_mode = False
 
     def open(self, url):
         self.opened = url
 
     def snapshot(self):
+        if self.bot_mode:
+            return {'url': 'https://www.chess.com/member/Me/games?activeTab=vsbot',
+                    'login_required': False, 'checkbox_count': 0,
+                    'checked_count': 0, 'row_checkbox_count': 0,
+                    'row_checked_count': 0, 'all_tab_selected': False,
+                    'bot_tab_selected': True, 'filter_active': False,
+                    'total_count': len(self.pages), 'total_pages': None,
+                    'select_all_available': False,
+                    'download_available': False, 'next_available': False,
+                    'signature': 'bot-empty'}
         return {
             'url': f'https://www.chess.com/member/Me/games?page={self.page}',
             'login_required': False, 'checkbox_count': 0,
@@ -43,6 +54,10 @@ class GotoDriver:
         }
 
     def wait_ready(self, previous_signature=None):
+        return self.snapshot()
+
+    def ensure_bot_view(self):
+        self.bot_mode = True
         return self.snapshot()
 
     def select_all(self):

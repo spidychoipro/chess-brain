@@ -39,6 +39,26 @@ def build_snapshot(
     bot = _section(state, "bot")
     bot_sync = _section(state, "bot_sync")
     reconcile = _section(state, "reconcile")
+    history = _section(state, "history_download")
+    # 봇 탭 확인 상태는 이번 결과 > 다운로드 상태 파일 > 이전 스냅샷 순.
+    # 옛 완료 기록에는 이 값이 없어 "not_run"으로 남는다. 그 상태로
+    # 봇 0·모름이 있으면 완료로 단정하면 안 된다 (2026-12-21 실기기).
+    bot_tab_status = str(
+        result.get("bot_tab_status")
+        or history.get("bot_tab_status")
+        or previous.get("bot_tab_status")
+        or "not_run")
+    bot_tab_games = _int(
+        result.get("bot_tab_games")
+        if result.get("bot_tab_games") is not None
+        else history.get("bot_tab_games")
+        if history.get("bot_tab_games") is not None
+        else previous.get("bot_tab_games"))
+    bot_tab_error = str(
+        result.get("bot_tab_error")
+        or history.get("bot_tab_error")
+        or previous.get("bot_tab_error")
+        or "")
 
     total = _int(counts.get("total"))
     human = _int(counts.get("human"))
@@ -108,11 +128,36 @@ def build_snapshot(
             f"확보 {total}판이 전체 {expected_total}판보다 "
             f"{duplicate_excess}판 많아 중복 대국이 있습니다. "
             "설정의 '중복 대국 정리'를 실행하세요.")
+    # 중복 정리 뒤 확보가 전체보다 적어졌는데도 옛 완료 기록만으로
+    # 완료라고 표시하면 안 된다 (실기기: 정리 후 377/450).
+    missing_games = 0
+    if expected_total is not None and total < expected_total:
+        missing_games = expected_total - total
+        complete = False
+        if not duplicate_excess and not incomplete_reason:
+            incomplete_reason = (
+                f"확보 {total}판이 전체 {expected_total}판보다 "
+                f"{missing_games}판 적습니다. 공식 전체 다운로드를 "
+                "다시 실행해 빠진 대국과 봇 탭 분류를 확인하세요.")
+    # 봇 탭 확인을 한 번도 끝낸 적이 없는데 모름이 남아 있으면,
+    # 그 안에 봇 대국이 섞여 있을 수 있어 분류 완료가 아니다.
+    # 봇 탭 확인이 끝난 뒤 남은 모름은 코치/링크 없는 대국일 수
+    # 있어 확보 완료 자체를 부정하지 않는다.
+    bot_tab_pending = bot_tab_status != "complete" and unknown > 0
+    if bot_tab_pending and not duplicate_excess and not missing_games:
+        complete = False
+        incomplete_reason = (
+            bot_tab_error
+            or f"분류 모름 {unknown}판이 남아 있고 봇 탭 확인이 "
+               "끝나지 않았습니다. 공식 전체 다운로드를 실행하면 "
+               "모두 탭 뒤 봇 탭까지 확인합니다.")
 
     history_recommended = bool(
         result.get("history_download_recommended")
         or result.get("bot_cooldown")
         or bot.get("status") == "cooldown"
+        or missing_games
+        or bot_tab_pending
     ) and not complete
 
     return {
@@ -128,6 +173,10 @@ def build_snapshot(
         "incomplete_reason": incomplete_reason,
         "history_download_recommended": history_recommended,
         "duplicate_excess": duplicate_excess,
+        "missing_games": missing_games,
+        "bot_tab_status": bot_tab_status,
+        "bot_tab_games": bot_tab_games,
+        "bot_tab_error": bot_tab_error,
     }
 
 
@@ -161,7 +210,11 @@ def format_snapshot(snapshot: Dict[str, Any], *, compact: bool = False) -> str:
         f"사람 {_expected_text(human, expected_human)} · "
         f"봇 {_expected_text(bot, expected_bot)} · 분류 모름 {unknown}판",
     ]
-    if unknown:
+    if unknown and snapshot.get("bot_tab_status") == "complete":
+        lines.append(
+            f"봇 탭 확인은 끝났고({snapshot.get('bot_tab_games', 0)}판), "
+            "남은 모름은 Link 등 확정 근거가 없는 대국입니다.")
+    elif unknown:
         lines.append(
             "모름은 Link·봇 탭 등 확정 근거가 아직 없는 대국입니다. "
             "공식 전체 다운로드를 다시 실행하면 봇 탭 확인으로 "

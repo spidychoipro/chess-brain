@@ -75,6 +75,7 @@ def import_pgn_files(paths, cfg, on_progress=None, is_cancelled=None):
 
 class SettingsTab(QWidget):
     config_saved = Signal()
+    data_changed = Signal()
     update_checked = Signal(dict)
 
     def __init__(self, parent=None):
@@ -129,8 +130,9 @@ class SettingsTab(QWidget):
         self.lbl_history_help = theme.label(
             "봇 대국은 로그인해야 보이는 본인 전용 자료라 이 공식 경로가 기본이에요. "
             "처음 한 번 앱 전용 브라우저에서 "
-            "Chess.com에 직접 로그인하면, 이후에는 Game History를 페이지 단위로 "
-            "전체 선택해 다운로드하고 봇/사람으로 나눠 가져옵니다. "
+            "Chess.com에 직접 로그인하면, 이후에는 실시간·일일·봇·코치 탭을 "
+            "각각 페이지 단위로 다운로드해 탭 출처로 분류합니다. "
+            "탭 합계가 전체 총판수와 맞을 때만 완료로 처리합니다. "
             "비밀번호는 앱이 저장하지 않습니다. 자동 조종은 Chromium 계열"
             "(Chrome·Brave·Vivaldi·Opera·Arc·Whale·Edge)만 됩니다. Zen/Firefox를 "
             "쓰면 Game History를 직접 다운로드해 기본 탭의 'PGN 파일 가져오기'로 "
@@ -823,9 +825,17 @@ class SettingsTab(QWidget):
             if result.get("needs_login"):
                 return result.get("error") or "브라우저에서 로그인한 뒤 다시 눌러주세요."
             if result.get("complete"):
+                tabs = result.get("tab_counts") or {}
+                if tabs:
+                    return (f"공식 전체 다운로드 완료 · 실시간 {tabs.get('live', 0)} · "
+                            f"일일 {tabs.get('daily', 0)} · 봇 {tabs.get('bot', 0)} · "
+                            f"코치 {tabs.get('coach', 0)} · "
+                            f"새 대국 {result.get('new_games', 0)}판 · "
+                            f"{result.get('sync_status_text', '')}")
                 return (f"공식 전체 다운로드 완료 · {result.get('pages_done', 0)}페이지 · "
                         f"새 대국 {result.get('new_games', 0)}판 "
-                        f"(봇 {result.get('bot_games', 0)} · 사람 {result.get('human_games', 0)}) · "
+                        f"(봇 {result.get('bot_tab_games', result.get('bot_games', 0))} · "
+                        f"사람 {result.get('human_games', 0)}) · "
                         f"{result.get('sync_status_text', '')}")
             return result.get("error") or "공식 전체 다운로드 미완료 — 다시 누르면 이어서 받습니다."
         if result.get("mounted"):
@@ -1248,6 +1258,7 @@ class SettingsTab(QWidget):
 
     def _on_sync_failed(self, err: str) -> None:
         self._set_status(f"실패 — {err}", "danger")
+        self.data_changed.emit()
         # 자격증명/도구가 없어서 실패한 경우엔 다음에 뭘 할지까지 보여준다.
         if "credentials.json" in err:
             self._log(self._CRED_STEPS)
@@ -1282,4 +1293,4 @@ class SettingsTab(QWidget):
             self._completeness_loaded = True
         else:
             self.refresh_async()
-        self.config_saved.emit()
+        self.data_changed.emit()

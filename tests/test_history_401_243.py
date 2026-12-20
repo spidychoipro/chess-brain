@@ -32,11 +32,22 @@ class Driver:
         self.selected = False
         self.overrides = overrides
         self.ensure_calls = 0
+        self.bot_mode = False
 
     def open(self, url):
         self.opened = url
 
     def snapshot(self):
+        if self.bot_mode:
+            return {'url': getattr(self, 'opened', ''),
+                    'login_required': False, 'checkbox_count': 0,
+                    'checked_count': 0, 'row_checkbox_count': 0,
+                    'row_checked_count': 0, 'download_available': False,
+                    'select_all_available': False, 'next_available': False,
+                    'all_tab_selected': False, 'bot_tab_selected': True,
+                    'filter_active': False,
+                    'total_count': len(self.pages), 'total_pages': None,
+                    'signature': 'bot-empty'}
         snap = {
             'url': getattr(self, 'opened', ''),
             'login_required': False,
@@ -69,6 +80,10 @@ class Driver:
         if self.overrides.get('ensure_fixes_view'):
             self.overrides['all_tab_selected'] = True
             self.overrides['filter_active'] = False
+        return self.snapshot()
+
+    def ensure_bot_view(self):
+        self.bot_mode = True
         return self.snapshot()
 
     def select_all(self):
