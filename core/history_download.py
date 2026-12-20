@@ -827,7 +827,8 @@ def run_download_loop(driver, cfg: Dict[str, Any], *, ingest_file=None,
                 result["error"] = _diagnose(view_error)
                 _checkpoint("partial", page, result["error"])
                 return result
-            if not snap.get("checkbox_count"):
+            if not (snap.get("checkbox_count")
+                    or snap.get("select_all_available")):
                 # 빈 페이지는 끝이라는 증거가 아니다. 총판수 0이거나
                 # 이미 총판수만큼 받았을 때만 끝으로 인정한다 (#243).
                 expected = result.get("expected_total")
@@ -860,10 +861,19 @@ def run_download_loop(driver, cfg: Dict[str, Any], *, ingest_file=None,
                 row_checked = int(row_checked or 0)
             except (TypeError, ValueError):
                 row_count, row_checked = 0, 0
-            if row_count <= 0 or row_checked < row_count:
+            if row_count > 0 and row_checked < row_count:
                 result["error"] = _diagnose(
                     f"{page}페이지 전체 선택이 완전하지 않습니다 "
                     f"({row_checked}/{row_count}행 선택).")
+                _checkpoint("partial", page, result["error"])
+                return result
+            if row_count <= 0 and not selected_snap.get(
+                    "download_available"):
+                # 모두 선택 버튼 방식에서는 선택 후 다운로드 활성화가
+                # 유일한 확인 신호다. 없으면 성공으로 처리하지 않는다.
+                result["error"] = _diagnose(
+                    f"{page}페이지 전체 선택 후에도 다운로드 버튼이 "
+                    "활성화되지 않았습니다.")
                 _checkpoint("partial", page, result["error"])
                 return result
             before = driver.download_snapshot()
@@ -1144,6 +1154,9 @@ const __cbBoxes = () => {
   const candidates = Array.from(document.querySelectorAll(
     'input[type="checkbox"], [role="checkbox"], ' +
     '[class*="checkbox" i], [data-testid*="checkbox" i]'))
+    // 한국어 실기기 화면에서 유일한 checkbox input은 사이드바
+    // 토글(id=sidebar-toggle)이라 대국 선택과 무관하다.
+    .filter(el => el.id !== 'sidebar-toggle')
     .filter(__cbVisible);
   return candidates.filter(el =>
     !candidates.some(other => other !== el && el.contains(other)));
@@ -1200,8 +1213,16 @@ const __cbNext = () => __cbButtons().find(el =>
   /^(next|다음|›|»|>)$/i.test(__cbText(el))) ||
   __cbButtons().find(el =>
     /(next page|다음 페이지)/i.test(__cbText(el)));
-const __cbAllTab = () => __cbButtons().find(el =>
-  /^(all|전체|모든 대국)$/i.test(__cbText(el)));
+const __cbSelectAllButton = () => __cbButtons().find(el =>
+  /^(select all|모두 선택|전체 선택)$/i.test(__cbText(el)));
+const __cbAllTab = () => {
+  // 실기기 DOM: <button id="tab-all" aria-selected="true">모두</button>
+  // id가 언어와 무관하므로 먼저 보고, 라벨은 보조로만 쓴다.
+  const byId = document.getElementById('tab-all');
+  if (byId && __cbVisible(byId)) return byId;
+  return __cbButtons().find(el =>
+    /^(all|모두|전체|모든 대국)$/i.test(__cbText(el)));
+};
 const __cbSelected = el => !!el && (
   el.getAttribute('aria-selected') === 'true' ||
   el.getAttribute('aria-current') === 'true' ||
@@ -1224,11 +1245,13 @@ const __cbNumber = text => {
 const __cbTotalCount = () => {
   const text = (document.body && document.body.innerText || '')
     .replace(/\s+/g, ' ');
+  // 실기기 라벨 "모든 게임 (450)" / "All Games (450)"을 최우선으로
+  // 읽는다. 본문 첫 숫자 패턴을 먼저 잡으면 날짜 등 엉뚱한 숫자를
+  // 총판수로 오독한다 (실기기에서 22로 오독).
   const patterns = [
-    /([0-9][0-9,]*)\s*(?:games?|대국|판)\b/i,
-    /(?:games?|대국)\s*\(?\s*([0-9][0-9,]*)\s*\)?/i,
-    /\bof\s+([0-9][0-9,]*)\b/i,
+    /(?:모든 게임|all games?)\s*\(\s*([0-9][0-9,]*)\s*\)/i,
     /총\s*([0-9][0-9,]*)\s*(?:판|대국)/i,
+    /([0-9][0-9,]*)\s*(?:games?|대국|판)\b/i,
   ];
   for (const pattern of patterns) {
     const match = text.match(pattern);
@@ -1241,10 +1264,10 @@ const __cbTotalPages = () => {
     .replace(/\s+/g, ' ');
   const match = text.match(/(?:page|페이지)\s*[0-9,]+\s*(?:of|\/)\s*([0-9,]+)/i);
   if (match) return __cbNumber(match[1]);
-  const nums = __cbButtons().map(el => __cbText(el))
-    .filter(text => /^[0-9,]+$/.test(text)).map(__cbNumber)
-    .filter(n => n !== null && n > 0 && n <= 10000);
-  return nums.length ? Math.max(...nums) : null;
+  // 페이지 버튼 숫자(2,3,4 페이지...)의 최대값은 보이는 범위일 뿐
+  // 전체 페이지 수가 아니다. 모르면 null로 두고 다음 버튼 유무와
+  // 총판수 대조로 판단한다.
+  return null;
 };
 """
 
@@ -1264,6 +1287,8 @@ _JS_SNAPSHOT = "(() => {" + _JS_HELPERS + r"""
     row_checked_count: rowBoxes.filter(__cbChecked).length,
     download_available: !!__cbDownload(),
     next_available: !!__cbNext(),
+    select_all_available: !!__cbSelectAllButton(),
+    selection_available: boxes.length > 0 || !!__cbSelectAllButton(),
     // All 탭 자체를 못 찾으면 false로 두어 완료를 확정하지 않는다.
     all_tab_selected: __cbSelected(allTab),
     filter_active: __cbFilterActive(),
@@ -1301,15 +1326,21 @@ _JS_ENSURE_ALL = "(() => {" + _JS_HELPERS + r"""
 })()"""
 
 _JS_SELECT_ALL = "(() => {" + _JS_HELPERS + r"""
+  // 실기기 구조: 행 체크박스 input이 없고 "모두 선택" 버튼이
+  // 전체 선택을 담당한다. 선택 전에는 다운로드 버튼이 비활성이라
+  // (__cbButtons가 disabled를 거른다) 선택 후 다운로드 활성화가
+  // 확인 가능한 신호다. 행 체크박스가 있는 화면에서는 행 검증도 한다.
+  const button = __cbSelectAllButton();
+  if (button) button.click();
   const boxes = __cbBoxes();
-  if (!boxes.length) return false;
   const all = boxes.find(el =>
     /select all|모두 선택|전체 선택/i.test(__cbText(el)));
   if (all && !__cbChecked(all)) all.click();
-  // 헤더 전체선택이 일부만 체크해도 행을 직접 채워 전부 선택한다.
   __cbRowBoxes().forEach(el => { if (!__cbChecked(el)) el.click(); });
   const rows = __cbRowBoxes();
-  return rows.length > 0 && rows.every(__cbChecked);
+  if (rows.length) return rows.every(__cbChecked);
+  // 다운로드 활성화는 비동기일 수 있어 드라이버가 폴링으로 확인한다.
+  return !!button;
 })()"""
 
 _JS_CLICK_DOWNLOAD = "(() => {" + _JS_HELPERS + r"""
@@ -1327,6 +1358,41 @@ _JS_CLICK_NEXT = "(() => {" + _JS_HELPERS + r"""
   el.click();
   return true;
 })()"""
+
+
+def _disable_session_restore(profile: Path) -> None:
+    """앱 전용 프로필이 이전 탭을 복원하지 않게 한다.
+
+    작업용 브라우저라 항상 탭 하나로 시작해야 한다. 로그인 쿠키는
+    건드리지 않으므로 세션은 유지되고, 프로필도 지우지 않는다.
+    Chromium Preferences의 session.restore_on_startup=5(새 탭 페이지)
+    로 두고, 비정상 종료 복원 안내도 끈다.
+    """
+    prefs_path = profile / "Default" / "Preferences"
+    try:
+        prefs = json.loads(prefs_path.read_text(encoding="utf-8"))
+        if not isinstance(prefs, dict):
+            prefs = {}
+    except (OSError, ValueError):
+        prefs = {}
+    session = prefs.get("session")
+    if not isinstance(session, dict):
+        session = {}
+    session["restore_on_startup"] = 5
+    session.pop("startup_urls", None)
+    prefs["session"] = session
+    profile_section = prefs.get("profile")
+    if not isinstance(profile_section, dict):
+        profile_section = {}
+    profile_section["exit_type"] = "Normal"
+    profile_section["exited_cleanly"] = True
+    prefs["profile"] = profile_section
+    try:
+        prefs_path.parent.mkdir(parents=True, exist_ok=True)
+        prefs_path.write_text(
+            json.dumps(prefs, ensure_ascii=False), encoding="utf-8")
+    except OSError:
+        pass
 
 
 def _parse_devtools_port(text: str) -> Optional[int]:
@@ -1386,12 +1452,15 @@ class CdpHistoryDriver:
             port_file.unlink()
         except OSError:
             pass
+        _disable_session_restore(profile)
         args = [
             browser,
             f"--user-data-dir={profile}",
             "--remote-debugging-port=0",
             "--no-first-run",
             "--no-default-browser-check",
+            "--disable-session-crashed-bubble",
+            "--hide-crash-restore-bubble",
             url,
         ]
         kwargs: Dict[str, Any] = {
@@ -1451,17 +1520,16 @@ class CdpHistoryDriver:
     def _close_blank_tabs(self, port: int,
                           targets: List[Dict[str, Any]],
                           keep: Dict[str, Any]) -> None:
-        """이전 실행이 남긴 about:blank 탭을 정리한다.
+        """작업 탭 하나만 남기고 나머지 페이지 탭을 정리한다.
 
-        버튼을 누를 때마다 빈 탭이 쌓이던 버그의 잔재다. 작업 탭과
-        실제 페이지가 열린 탭은 건드리지 않고, 빈 탭만 닫는다.
+        앱 전용 작업 브라우저라 이전 세션에서 복원된 탭이나 버튼을
+        누를 때마다 쌓인 탭이 남아 있으면 안 된다. 평소 브라우저가
+        아니므로 다른 탭을 보존할 이유가 없다.
         """
         for target in targets:
             if target is keep or target.get("id") == keep.get("id"):
                 continue
             if target.get("type") != "page":
-                continue
-            if str(target.get("url") or "") not in ("", "about:blank"):
                 continue
             target_id = target.get("id")
             if not target_id:
@@ -1475,7 +1543,12 @@ class CdpHistoryDriver:
                 pass
 
     def _probe_page_target(self, port: int) -> Optional[Dict[str, Any]]:
-        return _choose_page_target(self._list_targets(port))
+        targets = self._list_targets(port)
+        target = _choose_page_target(targets)
+        if target:
+            # 새로 띄운 경우에도 복원된 중복 탭이 있으면 정리한다.
+            self._close_blank_tabs(port, targets, keep=target)
+        return target
 
     def _wait_port(self, port_file: Path) -> int:
         deadline = time.monotonic() + PAGE_TIMEOUT_SECONDS
@@ -1536,7 +1609,9 @@ class CdpHistoryDriver:
                     self.cdp.call("Page.navigate", {"url": self.url})
                 except Exception:
                     pass
-            ready = snap.get("login_required") or snap.get("checkbox_count")
+            ready = (snap.get("login_required")
+                     or snap.get("checkbox_count")
+                     or snap.get("select_all_available"))
             changed = (previous_signature is None
                        or snap.get("signature") != previous_signature)
             if ready and changed:
@@ -1568,6 +1643,10 @@ class CdpHistoryDriver:
             row_count = int(snap.get("row_checkbox_count") or 0)
             row_checked = int(snap.get("row_checked_count") or 0)
             if row_count > 0 and row_checked >= row_count:
+                return True
+            # 행 체크박스가 없는 실제 화면(모두 선택 버튼 방식)은
+            # 선택 후 다운로드 버튼 활성화로 확인한다.
+            if row_count == 0 and snap.get("download_available"):
                 return True
             time.sleep(0.3)
         return False
