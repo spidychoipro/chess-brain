@@ -27,10 +27,13 @@ DEFAULTS: Dict[str, Any] = {
         "fetch_timeout": 900,    # 초. 최근 7일 확인용
         "full_fetch_timeout": 3600,  # 초. 사람+봇 과거 전부 따라잡기용
         "skip_drive_list": True,  # 드라이브 목록 대신 로컬 파일+processed로 중복 판단(빠름)
-        # #227 fallback: 봇 목록 조회가 막히면 로그인된 앱 전용 브라우저로
-        # 공식 Game History 전체 다운로드를 페이지 단위로 자동화한다.
+        # #227/#243 주 경로: 봇 대국은 로그인 세션이 필요한 본인 전용
+        # 자료라 세션 없는 비공식 RPC는 401로 거절될 수 있다. 로그인된
+        # 앱 전용 브라우저의 공식 Game History 전체 다운로드를 기본으로
+        # 쓰고, RPC는 이 설정을 끈 경우의 보조 경로로만 둔다.
         "browser_path": "",      # 비우면 설치된 Edge/Chrome 자동 탐색
-        "history_download_fallback": False,  # 자동 동기화에서 브라우저 열기 허용
+        "history_download_fallback": True,  # 공식 전체 다운로드 주 경로 사용
+        "history_download_main_migrated": False,
     },
     "google_drive": {
         "parent_folder_id": "",
@@ -142,6 +145,12 @@ def load_config() -> Dict[str, Any]:
             merged[k].update(v)
         else:
             merged[k] = v
+    # #243 마이그레이션: 옛 기본값 False가 저장돼 있어도 공식 다운로드를
+    # 주 경로로 한 번 켠다. 이후 사용자가 끄면 그 선택은 존중한다.
+    chesscom_cfg = merged.setdefault("chesscom", {})
+    if not chesscom_cfg.get("history_download_main_migrated"):
+        chesscom_cfg["history_download_fallback"] = True
+        chesscom_cfg["history_download_main_migrated"] = True
     return merged
 
 

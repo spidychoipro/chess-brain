@@ -56,8 +56,14 @@ class FakeDriver:
         return {
             'url': self.opened or '',
             'login_required': self.login_first,
-            'checkbox_count': 2 if self.page <= len(self.pages) else 0,
-            'checked_count': 2 if self.selected else 0,
+            'checkbox_count': 1 if self.page <= len(self.pages) else 0,
+            'checked_count': 1 if self.selected else 0,
+            'row_checkbox_count': 1 if self.page <= len(self.pages) else 0,
+            'row_checked_count': 1 if self.selected else 0,
+            'all_tab_selected': True,
+            'filter_active': False,
+            'total_count': len(self.pages),
+            'total_pages': len(self.pages),
             'download_available': True,
             'next_available': self.page < len(self.pages),
             'signature': f'page-{self.page}',
@@ -174,7 +180,8 @@ class HistoryDownloadTests(unittest.TestCase):
         self.assertTrue(result['complete'], result)
         self.assertEqual(result['pages_done'], 2)
         self.assertEqual(result['human_games'], 1)
-        self.assertEqual(result['bot_games'], 0)
+        # 누적 건수 없는 옛 체크포인트는 총판수 대조를 위해 처음부터 다시 훑는다.
+        self.assertEqual(result['bot_games'], 1)
 
     def test_zip_download_import(self):
         path = self.root / 'games.zip'

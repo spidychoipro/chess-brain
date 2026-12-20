@@ -834,9 +834,10 @@ def _auto_catch_up_impl(
 ) -> Dict[str, Any]:
     """자동 따라잡기 (#211/#227). 외부 도구/브라우저 없이 앱이 직접 받는다.
 
-    사람 대국은 공개 아카이브 ID 대조로, 봇 대국은 아카이브 RPC 목록 +
-    새 대국만 callback TCN 디코딩으로 가져온다. 봇 조회가 401/403/429/525로
-    막히면 쿨다운으로 넘기고 사람 대국은 계속 반영한다(#223). 로컬 PGN
+    사람 대국은 공개 아카이브 ID 대조로 가져온다. 봇 대국은 로그인된
+    앱 전용 브라우저의 공식 Game History 전체 다운로드가 주 경로다.
+    세션 없는 비공식 봇 RPC는 401로 거절될 수 있어, 공식 경로를 끈
+    경우에만 보조로 쓰고 차단되면 쿨다운으로 넘긴다(#227/#243). 로컬 PGN
     폴더는 선택 사항이라, 새 설치에서도 username+자동 동기화만으로 동작한다.
     """
     from core import bot_sync, chesscom as chesscom_mod
@@ -892,16 +893,16 @@ def _auto_catch_up_impl(
         return rec
 
     def _history_fallback(reason, full=False):
-        """봇 목록이 막히면 공식 전체 다운로드로 우회한다 (#227).
+        """공식 전체 다운로드를 봇 대국 주 경로로 실행한다 (#227/#243).
 
         브라우저를 여는 동작이라 설정에서 허용한 경우에만 자동 실행한다.
         수동 버튼은 설정과 무관하게 언제든 쓸 수 있다.
         """
-        if not cfg_mod.get(cfg, "chesscom.history_download_fallback", False):
+        if not cfg_mod.get(cfg, "chesscom.history_download_fallback", True):
             result["history_download_recommended"] = True
-            guidance = ("봇 목록 조회가 막혀 전체 확보를 확인할 수 없어요. "
-                        "상단의 '공식 전체 다운로드' 버튼을 누르거나 설정에서 "
-                        "자동 fallback을 켜세요.")
+            guidance = ("공식 전체 다운로드가 꺼져 있어 봇 대국 전체 확보를 "
+                        "확인할 수 없어요. 상단의 '공식 전체 다운로드' 버튼을 "
+                        "누르거나 설정에서 공식 다운로드를 켜세요.")
             if guidance not in result["warnings"]:
                 result["warnings"].append(guidance)
             return None
@@ -916,14 +917,26 @@ def _auto_catch_up_impl(
                     str(state.get("updated_at") or ""))).total_seconds()
             except ValueError:
                 age = None
-            if age is not None and (
-                    (state.get("status") == "complete" and age < 6 * 3600)
-                    or (state.get("status") == "needs_login" and age < 3600)):
-                return {"ok": False, "complete": False, "bot_cooldown": True,
+            if age is not None and state.get("status") == "complete" \
+                    and age < 6 * 3600:
+                if state.get("expected_total") is not None:
+                    result["expected_total"] = int(state["expected_total"])
+                result["history_download"] = True
+                result["complete"] = True
+                return {"ok": True, "complete": True, "bot_cooldown": False,
+                        "history_download": True, "recently_verified": True,
+                        "error": ""}
+            if age is not None and state.get("status") == "needs_login" \
+                    and age < 3600:
+                result["history_download"] = True
+                result["complete"] = False
+                result["error"] = state.get("error", "")
+                result["history_download_recommended"] = True
+                return {"ok": False, "complete": False, "bot_cooldown": False,
                         "history_download": True,
                         "error": state.get("error", "")}
         _note(on_progress,
-              f"봇 목록 조회가 막혀 공식 전체 다운로드로 전환합니다: {reason}")
+              f"공식 전체 다운로드로 봇 대국을 확인합니다: {reason}")
         hist = history_download.download_all_history(
             cfg, on_progress=on_progress, is_cancelled=is_cancelled)
         result["new_games"] += int(hist.get("new_games") or 0)
@@ -932,20 +945,31 @@ def _auto_catch_up_impl(
         result["errors"] += int(hist.get("errors") or 0)
         result["bot_failed"] = int(hist.get("errors") or 0)
         if hist.get("complete"):
-            counts = db.game_classification_counts()
-            result["expected_human"] = counts["human"]
-            result["expected_bot"] = counts["bot"]
+            # DB 확보 건수를 예상값으로 복사하면 순환 검증이다. 화면에서
+            # 읽은 총판수만 독립 예상값으로 남긴다 (#243).
+            if hist.get("expected_total") is not None:
+                result["expected_total"] = int(hist["expected_total"])
             result["bot_cooldown"] = False
+            result["history_download"] = True
+            result["complete"] = True
             chesscom_mod.update_sync_state("bot", status="ok", error="", until="")
             return {"ok": True, "complete": True, "errors": hist.get("errors", 0),
                     "bot_cooldown": False, "history_download": True}
         if hist.get("error"):
             result["warnings"].append(hist["error"])
         result["history_download_recommended"] = True
-        return {"ok": False, "complete": False, "bot_cooldown": True,
+        result["history_download"] = True
+        result["complete"] = False
+        result["error"] = hist.get("error", "")
+        return {"ok": False, "complete": False, "bot_cooldown": False,
                 "history_download": True, "error": hist.get("error", "")}
 
     def _bot(full):
+        # 공식 다운로드가 켜져 있으면 RPC를 먼저 찔러 401을 만들지 않는다.
+        # 최근 모드에서는 _history_fallback이 6시간 완료 기록으로
+        # 브라우저 재실행을 막고, 전체 모드에서는 항상 다시 확인한다.
+        if cfg_mod.get(cfg, "chesscom.history_download_fallback", True):
+            return _history_fallback("봇 대국 주 경로", full=full)
         until = chesscom_mod.bot_cooldown_until()
         if until is not None:
             fallback = _history_fallback(f"쿨다운 중 ({until:%H:%M}까지)", full=full)
@@ -1836,9 +1860,8 @@ def download_all_history(cfg, on_progress=None, is_cancelled=None):
             cfg, on_progress=on_progress, is_cancelled=is_cancelled)
     from core import chesscom as chesscom_mod
     if result.get("complete"):
-        counts = db.game_classification_counts()
-        result["expected_human"] = counts["human"]
-        result["expected_bot"] = counts["bot"]
+        if result.get("expected_total") is not None:
+            result["expected_total"] = int(result["expected_total"])
         result["full_complete"] = True
         chesscom_mod.update_sync_state("bot", status="ok", error="", until="")
         chesscom_mod.mark_full_fetch()

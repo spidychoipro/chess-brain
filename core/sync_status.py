@@ -55,12 +55,14 @@ def build_snapshot(
 
     expected_human = expected("human_listed", "expected_human")
     expected_bot = expected("bot_listed", "expected_bot")
-    if expected_human is not None:
-        expected_human = max(expected_human, human)
-    if expected_bot is not None:
-        expected_bot = max(expected_bot, bot_count)
+    # 예상값을 확보값으로 끌어올리면 불일치가 숨는다. 목록/화면에서
+    # 독립적으로 확인한 값만 그대로 보여준다 (#243).
     expected_total = None
-    if expected_human is not None and expected_bot is not None:
+    if result.get("expected_total") is not None:
+        expected_total = _int(result.get("expected_total"))
+    elif previous.get("expected_total") is not None:
+        expected_total = _int(previous.get("expected_total"))
+    elif expected_human is not None and expected_bot is not None:
         expected_total = expected_human + expected_bot
 
     last_complete_at = (
@@ -71,7 +73,10 @@ def build_snapshot(
     )
     incomplete_reason = ""
     warnings = result.get("warnings") or []
-    if warnings:
+    if result.get("history_download") and not result.get("complete", True):
+        incomplete_reason = str(result.get("error") or
+                                "공식 전체 다운로드가 끝나지 않았습니다.")
+    elif warnings:
         incomplete_reason = str(warnings[0])
     elif result.get("bot_cooldown"):
         incomplete_reason = str(bot.get("error") or bot_sync.get("error") or
