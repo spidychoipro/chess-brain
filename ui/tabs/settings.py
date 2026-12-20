@@ -101,6 +101,23 @@ class SettingsTab(QWidget):
         self.btn_history_download = QPushButton("전체 대국 공식 다운로드로 가져오기")
         self.btn_history_download.setProperty("variant", "primary")
         self.btn_history_download.clicked.connect(self._history_download)
+        self.btn_everyday_browser = QPushButton("평소 브라우저로 가져오기")
+        self.btn_everyday_browser.setProperty("variant", "ghost")
+        self.btn_everyday_browser.clicked.connect(self._everyday_browser)
+        self.btn_userscript_install = QPushButton("유저스크립트 설치")
+        self.btn_userscript_install.setProperty("variant", "ghost")
+        self.btn_userscript_install.clicked.connect(self._userscript_install)
+        self.lbl_everyday_help = theme.label(
+            "평소 브라우저로 가져오기: 이미 로그인된 평소 브라우저"
+            "(Zen·Brave 등 기본 브라우저)로 Game History 페이지를 열어줍니다. "
+            "처음 한 번만 Tampermonkey/Violentmonkey에 유저스크립트를 "
+            "설치하면('유저스크립트 설치' 버튼), 페이지에 뜨는 "
+            "'chess-brain 전체 다운로드' 버튼 한 번으로 페이지마다 "
+            "전체 선택해 다운로드하고, 앱이 다운로드 폴더에서 파일을 "
+            "가져갑니다. 비밀번호와 로그인 세션은 앱이 건드리지 않습니다.",
+            role="muted",
+        )
+        self.lbl_everyday_help.setWordWrap(True)
         self.lbl_completeness = theme.label(
             "확보 현황을 확인하는 중…", role="muted")
         self.lbl_completeness.setWordWrap(True)
@@ -250,8 +267,11 @@ class SettingsTab(QWidget):
         fetch_actions.addWidget(self.btn_fetch_now)
         fetch_actions.addWidget(self.btn_fetch_log)
         fetch_actions.addWidget(self.btn_history_download)
+        fetch_actions.addWidget(self.btn_everyday_browser)
+        fetch_actions.addWidget(self.btn_userscript_install)
         fetch_actions.addStretch(1)
         cch.addLayout(fetch_actions)
+        cch.addWidget(self.lbl_everyday_help)
 
         # -- rclone (구글 인증은 rclone 이 담당 = 앱은 설정 필요 없음) ---------
         self.in_rclone_remote = QLineEdit()
@@ -1015,6 +1035,31 @@ class SettingsTab(QWidget):
             "공식 전체 다운로드 중… 브라우저가 열리면 로그인만 직접 해주세요",
             cfg=self.cfg,
         )
+
+    def _everyday_browser(self) -> None:
+        """평소 브라우저로 가져오기: 기본 브라우저로 열고 폴더 감시."""
+        from core import everyday_browser
+        self._save()
+        if not self.in_username.text().strip():
+            self._log("먼저 기본 탭에서 chess.com 아이디를 입력하세요.")
+            self._set_status("chess.com 아이디가 필요해요.", "danger")
+            return
+        self._run(
+            self.btn_everyday_browser,
+            everyday_browser.open_and_watch,
+            "평소 브라우저 다운로드 기다리는 중… 페이지 버튼을 눌러주세요",
+            cfg=self.cfg,
+        )
+
+    def _userscript_install(self) -> None:
+        """유저스크립트 설치 페이지를 평소 브라우저로 연다."""
+        from core import everyday_browser
+        QDesktopServices.openUrl(QUrl(everyday_browser.USERSCRIPT_RAW_URL))
+        self._log(
+            "유저스크립트 설치 페이지를 열었습니다. Tampermonkey/"
+            "Violentmonkey가 설치돼 있으면 설치 확인 창이 뜹니다. "
+            "안 뜨면 먼저 Tampermonkey를 설치하세요. 스크립트 원본: "
+            + everyday_browser.USERSCRIPT_REL)
 
     def _open_fetch_log(self) -> None:
         from core import chesscom as chesscom_mod
