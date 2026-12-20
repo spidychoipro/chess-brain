@@ -273,7 +273,9 @@
     }
     saveState({ page: state.page + 1, running: true });
     say(state.page + '페이지 완료, 다음 페이지로 이동합니다…');
-    next.click();
+    // SPA 다음 버튼 이동은 선택 상태가 남아 같은 파일이 다시
+    // 다운로드될 수 있어, 페이지 URL로 새로 로드한다.
+    location.href = location.pathname + '?page=' + (state.page + 1);
     // SPA라 페이지 이동 없이 목록만 바뀔 수 있다. URL/목록이
     // 바뀌지 않으면 같은 페이지를 다시 받는 셈이라 중단한다.
     var before = location.href;
