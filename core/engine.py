@@ -10,6 +10,7 @@ import hashlib
 import os
 import re
 import shutil
+import stat
 import subprocess
 import tempfile
 import threading
@@ -321,48 +322,134 @@ def _fetch_bundled_zip(zip_path: str) -> tuple:
         return PINNED_BUNDLED_TAG, PINNED_BUNDLED_ZIP_SHA256
 
 
+def _cleanup_stale_engine_backups(dest_dir: str) -> None:
+    """지난 교체에서 남은 .old- 파일을 지운다(실행 중이면 다음에)."""
+    try:
+        names = os.listdir(dest_dir)
+    except OSError:
+        return
+    for name in names:
+        if ".old-" not in name:
+            continue
+        try:
+            os.remove(os.path.join(dest_dir, name))
+        except OSError:
+            pass
+
+
+def _replace_installed_file(src: str, dest: str) -> None:
+    """설치 파일을 안전하게 교체한다.
+
+    Windows에서는 실행 중인 exe를 덮어쓰거나 지울 수 없어
+    Permission denied(Errno 13)가 난다. 하지만 이름 바꾸기는
+    허용되므로, 직접 교체가 막히면 기존 파일을 .old- 이름으로
+    옆에 옮긴 뒤 새 파일을 제자리에 넣는다. 옮긴 옛 파일은
+    바로 지우려 하고, 실행 중이라 못 지우면 다음 설치 때
+    _cleanup_stale_engine_backups가 정리한다. 읽기 전용
+    파일도 쓰기 권한을 풀고 다시 시도한다.
+    """
+    try:
+        os.replace(src, dest)
+        return
+    except OSError:
+        if not os.path.exists(dest):
+            raise
+    try:
+        os.chmod(dest, os.stat(dest).st_mode | stat.S_IWRITE)
+    except OSError:
+        pass
+    try:
+        os.replace(src, dest)
+        return
+    except OSError:
+        pass
+    backup = f"{dest}.old-{os.getpid()}-{int(time.time() * 1000)}"
+    suffix = 0
+    while os.path.exists(backup):
+        suffix += 1
+        backup = f"{dest}.old-{os.getpid()}-{int(time.time() * 1000)}-{suffix}"
+    os.rename(dest, backup)
+    try:
+        os.replace(src, dest)
+    except OSError:
+        try:
+            os.rename(backup, dest)
+        except OSError:
+            pass
+        raise
+    try:
+        os.remove(backup)
+    except OSError:
+        pass
+
+
 def _install_bundled_zip(zip_path: str, dest_dir: str, tag: str,
                          zip_sha256: str) -> str:
-    """공식 해시 검증 후 zip 안 stockfish/ 를 dest_dir에 푼다."""
+    """공식 해시 검증 후 zip 안 stockfish/ 를 dest_dir에 푼다.
+
+    기존 exe를 직접 덮어쓰지 않는다. 같은 폴더 안 임시 폴더에
+    먼저 풀고 파일마다 _replace_installed_file로 교체하므로,
+    실행 중인 엔진이 파일을 잠그고 있어도 교체할 수 있고,
+    중간에 실패해도 기존 엔진이 반쯤 덮인 상태가 되지 않는다.
+    """
     if _sha256_file(zip_path) != zip_sha256:
         raise EngineStartError(
             "받은 Stockfish 체크섬이 공식 해시와 달라 설치하지 않았어요.")
     os.makedirs(dest_dir, exist_ok=True)
     dest_abs = os.path.abspath(dest_dir)
-    total = 0
-    with zipfile.ZipFile(zip_path) as zf:
-        for info in zf.infolist():
-            name = info.filename.replace("\\", "/")
-            if not name.startswith("stockfish/") or name.endswith("/"):
-                continue
-            rel = name[len("stockfish/"):]
-            target = os.path.abspath(os.path.join(dest_abs, rel))
-            if os.path.commonpath([target, dest_abs]) != dest_abs:
-                raise EngineStartError("Stockfish 압축 파일 경로가 올바르지 않아요.")
-            total += info.file_size
-            if total > 512 * 1024 * 1024:
-                raise EngineStartError("Stockfish 압축 해제 크기가 상한을 넘었어요.")
-            os.makedirs(os.path.dirname(target), exist_ok=True)
-            with zf.open(info) as src, open(target, "wb") as out:
-                shutil.copyfileobj(src, out, 1024 * 1024)
+    _cleanup_stale_engine_backups(dest_abs)
+    staging = tempfile.mkdtemp(prefix=".install-", dir=dest_abs)
+    try:
+        total = 0
+        with zipfile.ZipFile(zip_path) as zf:
+            for info in zf.infolist():
+                name = info.filename.replace("\\", "/")
+                if not name.startswith("stockfish/") or name.endswith("/"):
+                    continue
+                rel = name[len("stockfish/"):]
+                target = os.path.abspath(os.path.join(staging, rel))
+                if os.path.commonpath([target, staging]) != staging:
+                    raise EngineStartError(
+                        "Stockfish 압축 파일 경로가 올바르지 않아요.")
+                total += info.file_size
+                if total > 512 * 1024 * 1024:
+                    raise EngineStartError(
+                        "Stockfish 압축 해제 크기가 상한을 넘었어요.")
+                os.makedirs(os.path.dirname(target), exist_ok=True)
+                with zf.open(info) as src, open(target, "wb") as out:
+                    shutil.copyfileobj(src, out, 1024 * 1024)
+        staged_exe = os.path.join(staging, PINNED_BUNDLED_EXE)
+        if not os.path.isfile(staged_exe):
+            # 미래 버전에서 exe 이름이 바뀌어도 번들 경로로 맞춰 둔다.
+            candidates = [os.path.join(staging, name)
+                          for name in os.listdir(staging)
+                          if name.lower().startswith("stockfish")
+                          and name.lower().endswith(".exe")]
+            if len(candidates) != 1:
+                raise EngineStartError(
+                    "받은 Stockfish에서 실행 파일을 찾지 못했어요.")
+            os.replace(candidates[0], staged_exe)
+        for root, _dirs, files in os.walk(staging):
+            for name in files:
+                src = os.path.join(root, name)
+                rel = os.path.relpath(src, staging)
+                dest = os.path.join(dest_abs, rel)
+                os.makedirs(os.path.dirname(dest), exist_ok=True)
+                _replace_installed_file(src, dest)
+    finally:
+        shutil.rmtree(staging, ignore_errors=True)
     exe = os.path.join(dest_abs, PINNED_BUNDLED_EXE)
-    if not os.path.isfile(exe):
-        # 미래 버전에서 exe 이름이 바뀌어도 번들 경로로 맞춰 둔다.
-        candidates = [os.path.join(dest_abs, name)
-                      for name in os.listdir(dest_abs)
-                      if name.lower().startswith("stockfish")
-                      and name.lower().endswith(".exe")]
-        if len(candidates) != 1:
-            raise EngineStartError("받은 Stockfish에서 실행 파일을 찾지 못했어요.")
-        os.replace(candidates[0], exe)
     for old in _bundled_markers(exe):
         try:
             os.remove(old)
         except OSError:
             pass
     marker = os.path.join(dest_abs, f".verified-{tag}-{zip_sha256}")
-    with open(marker, "w", encoding="ascii") as fh:
+    marker_tmp = f"{marker}.tmp-{os.getpid()}"
+    with open(marker_tmp, "w", encoding="ascii") as fh:
         fh.write(f"exe_sha256={_sha256_file(exe)}\n")
+    _replace_installed_file(marker_tmp, marker)
+    _cleanup_stale_engine_backups(dest_abs)
     return exe
 
 
@@ -410,6 +497,10 @@ def ensure_bundled_engine(path: str) -> Optional[str]:
             _ensure_failed_at[dest_dir] = time.monotonic()
             if isinstance(exc, EngineStartError):
                 message = str(exc)
+            elif isinstance(exc, PermissionError):
+                message = ("Stockfish 파일을 교체하지 못했어요. "
+                           "실행 중인 chess-brain이나 Stockfish를 닫고 "
+                           f"다시 시도해주세요. (원본 오류: {exc})")
             else:
                 message = ("Stockfish를 자동으로 받지 못했어요. "
                            f"인터넷 연결을 확인해주세요. (원본 오류: {exc})")

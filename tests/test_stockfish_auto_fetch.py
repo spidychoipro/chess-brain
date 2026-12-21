@@ -1,4 +1,5 @@
 import hashlib
+import os
 import tempfile
 import unittest
 import zipfile
@@ -164,6 +165,53 @@ class StockfishAutoFetchTests(unittest.TestCase):
             problem = engine.ensure_bundled_engine(str(self.exe))
         self.assertIsNotNone(problem)
         self.assertEqual(self.exe.read_bytes(), b"old-stub")
+
+    def test_locked_running_exe_is_renamed_aside_and_replaced(self):
+        # Windows에서는 실행 중인 exe를 덮어쓸 수 없어 Errno 13이
+        # 나지만 이름 바꾸기는 된다. 직접 교체가 막히는 상황을
+        # 흉내 내도 옆으로 옮긴 뒤 새 엔진이 제자리에 들어가야 한다.
+        zip_path, zip_hash = self._fake_zip()
+        real_replace = os.replace
+        attempts = {"exe": 0}
+
+        def locked_replace(src, dest):
+            if str(dest) == str(self.exe):
+                attempts["exe"] += 1
+                if attempts["exe"] <= 2:
+                    raise PermissionError(
+                        13, "Permission denied", str(dest))
+            return real_replace(src, dest)
+
+        with patch.object(engine, "_fetch_bundled_zip",
+                          self._fake_fetch(zip_path, zip_hash)), \
+                patch("core.engine.os.replace", locked_replace):
+            self.assertIsNone(engine.ensure_bundled_engine(str(self.exe)))
+        self.assertEqual(self.exe.read_bytes(), b"new-engine")
+        self.assertIsNone(engine.verify_bundled_engine(str(self.exe)))
+        leftovers = [p.name for p in self.folder.iterdir()
+                     if ".old-" in p.name or p.name.startswith(".install-")]
+        self.assertEqual(leftovers, [])
+
+    def test_stale_old_backup_cleaned_on_install(self):
+        stale = self.folder / (engine.PINNED_BUNDLED_EXE + ".old-1-2")
+        stale.write_bytes(b"stale")
+        zip_path, zip_hash = self._fake_zip()
+        with patch.object(engine, "_fetch_bundled_zip",
+                          self._fake_fetch(zip_path, zip_hash)):
+            self.assertIsNone(engine.ensure_bundled_engine(str(self.exe)))
+        self.assertFalse(stale.exists())
+
+    def test_permission_error_message_guides_to_close_engine(self):
+        zip_path, zip_hash = self._fake_zip()
+        with patch.object(engine, "_fetch_bundled_zip",
+                          self._fake_fetch(zip_path, zip_hash)), \
+                patch.object(engine, "_install_bundled_zip",
+                             side_effect=PermissionError(
+                                 13, "Permission denied", str(self.exe))):
+            problem = engine.ensure_bundled_engine(str(self.exe))
+        self.assertIn("닫고", problem)
+        self.assertIn("Permission denied", problem)
+        self.assertNotIn("인터넷", problem)
 
 
 if __name__ == "__main__":
