@@ -102,6 +102,12 @@ class ChessBoard(QWidget):
                 pass
         self._sync_accessible(); self.update()
 
+    def set_flipped(self, flipped: bool) -> None:
+        """국면·표시는 그대로 두고 보드 방향만 바꾼다 (#286 UX-01)."""
+        self.flipped = bool(flipped)
+        self._sync_accessible()
+        self.update()
+
     def set_interactive(self, on: bool) -> None:
         self._interactive = on
         if not on:

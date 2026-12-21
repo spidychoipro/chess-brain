@@ -340,6 +340,10 @@ class MistakesTab(QWidget):
         r = self._rows[idx]
         revealed = self._is_revealed(r)
         self.btn_explore.setEnabled(True)
+        self.btn_explore.setToolTip(
+            "이 국면에서 다른 수를 두어봅니다."
+            if revealed else
+            "탐색에서 엔진 비교를 보면 추천 수를 미리 본 것으로 기록돼요.")
         self.btn_reveal.setEnabled(True)
         self.btn_reveal.setText("정답 가리기" if revealed else "정답 보기")
         self.lbl_preview_title.setText("선택한 실수")
@@ -460,6 +464,10 @@ class MistakesTab(QWidget):
         if idx < 0 or idx >= len(self._rows):
             return
         item = self._rows[idx]
+        if not self._is_revealed(item):
+            # 탐색의 엔진 비교로 추천 수를 볼 수 있으므로, 정답 보기와
+            # 똑같이 미리보기로 기록한다 (#286 UX-02).
+            self._previewed.add(item["id"])
         ExploreDialog(
             item.get("fen") or chess.STARTING_FEN,
             game_id=item.get("source_game_id") or "",

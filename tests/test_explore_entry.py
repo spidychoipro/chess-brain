@@ -45,6 +45,7 @@ class ExploreEntryTests(unittest.TestCase):
         mid = self.mistake()
         tab = MistakesTab()
         self.widgets.append(tab)
+        tab.refresh()  # 탭 생성만으로는 목록을 불러오지 않는다
         self.assertFalse(tab.btn_explore.isEnabled())
         tab.table.selectRow(0)
         self.assertTrue(tab.btn_explore.isEnabled())
@@ -56,12 +57,19 @@ class ExploreEntryTests(unittest.TestCase):
             self.assertEqual(dialog.call_args.kwargs["source"], "bot")
             dialog.return_value.exec.assert_called_once()
         tab.cb_source.setCurrentIndex(tab.cb_source.findData("human"))
+        if tab._refresh_worker is not None:
+            tab._refresh_worker.wait(5000)
+        APP.processEvents()
         self.assertFalse(tab.btn_explore.isEnabled())
 
     def test_review_entry_keeps_source_and_mistake_link(self):
         mid = self.mistake()
         panel = ReviewPanel([db.get_mistake(mid)], "mistake")
         self.widgets.append(panel)
+        # 피드백 전에는 탐색이 잠겨 있다 (#286 UX-02). 정답을 확인한 뒤 연다.
+        self.assertFalse(panel.btn_explore.isEnabled())
+        panel.btn_reveal.click()
+        self.assertTrue(panel.btn_explore.isEnabled())
         with patch("ui.widgets.ExploreDialog") as dialog:
             panel.btn_explore.click()
             self.assertEqual(dialog.call_args.kwargs["mistake_id"], mid)

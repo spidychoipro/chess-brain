@@ -132,10 +132,46 @@ def _fit_dialog(dialog, preferred_w: int, preferred_h: int) -> None:
     dialog.resize(width, height)
 
 
-def format_compare_lines(result) -> list:
-    """원래 수/최선수/대안의 평가·응수·기물·위협·킹 안전을 함께 표시 (#185)."""
-    lines = []
+COMPARE_BASIS_TEXT = (
+    "비교 기준: 탐색을 시작한 국면에서 둔 수끼리 비교해요. "
+    "평가는 시작 국면 차례인 쪽 기준 폰 단위라 +면 그쪽에 유리해요."
+)
+
+
+def compare_summary_line(result) -> str:
+    """숫자 나열 앞에 붙는 한 줄 해석 (#286 UX-17)."""
     result = result or {}
+    best = result.get("best")
+    if not best:
+        return ""
+    others = []
+    if result.get("original"):
+        others.append(("원래 수", result["original"]))
+    others += [("대안 수", item) for item in result.get("alternatives") or []]
+    # 최선수와 같은 수는 비교 대상에서 뺀다.
+    others = [(label, item) for label, item in others
+              if item.get("uci") != best.get("uci")]
+    if not others:
+        return f"한 줄 해석: 엔진 최선수는 {best['san']}예요 (평가 {best['eval']:+.2f}폰)."
+    label, item = max(others, key=lambda pair: pair[1].get("eval", 0))
+    diff = float(best["eval"]) - float(item["eval"])
+    if diff <= 0.25:
+        return (f"한 줄 해석: {label} {item['san']}도 최선수 {best['san']}와 "
+                f"거의 비슷해요 (평가 차이 {diff:.2f}폰).")
+    return (f"한 줄 해석: 최선수 {best['san']}가 {label} {item['san']}보다 "
+            f"{diff:.2f}폰 좋아요.")
+
+
+def format_compare_lines(result) -> list:
+    """원래 수/최선수/대안의 평가·응수·기물·위협·킹 안전을 함께 표시 (#185).
+
+    맨 앞에 비교 기준과 한 줄 해석을 붙여 숫자만 나열되지 않게 한다 (#286 UX-17).
+    """
+    result = result or {}
+    lines = [COMPARE_BASIS_TEXT]
+    summary = compare_summary_line(result)
+    if summary:
+        lines.append(summary)
 
     def line(label, item):
         safety = item.get("king_safety") or {}
@@ -143,8 +179,8 @@ def format_compare_lines(result) -> list:
         delta = item.get("king_zone_attacked_delta", 0)
         check = ", 체크" if item.get("gives_check") else ""
         return (
-            f"{label} {item['san']}: 평가 {item['eval']:+.2f}, 상대 응수 {item.get('reply_san') or '-'}, "
-            f"기물 손익 {item.get('material_delta', 0):+d}, 위협 {item.get('threats', 0)}"
+            f"{label} {item['san']}: 평가 {item['eval']:+.2f}폰, 상대 응수 {item.get('reply_san') or '-'}, "
+            f"기물 손익 {item.get('material_delta', 0):+d}점, 위협 {item.get('threats', 0)}"
             f"(상대 위협 {item.get('opponent_threats', 0)}), "
             f"킹 주변 공격 칸 {zone}({delta:+d}), 폰 방패 {safety.get('pawn_shield', 0)}{check}"
         )
@@ -155,6 +191,8 @@ def format_compare_lines(result) -> list:
             lines.append(line(label, item))
     for item in result.get("alternatives") or []:
         lines.append(line("대안 수", item))
+    if len(lines) == 1:
+        return []
     return lines
 
 
@@ -182,8 +220,11 @@ class ExploreDialog(QDialog):
         self._compare_generation = 0
         self._compare_worker = None
 
+        # 보드 방향은 시작 국면 차례 쪽으로 고정한다. 매 수 뒤집히면
+        # 공간 추적이 깨지므로, 전환은 버튼으로만 한다 (#286 UX-01).
+        self._flipped = chess.Board(fen).turn == chess.BLACK
         self.board = ChessBoard()
-        self.board.set_position(fen)
+        self.board.set_position(fen, flipped=self._flipped)
         self.board.set_interactive(True)
         self.board.moveMade.connect(self._on_move)
         self.board.illegalMove.connect(self._on_illegal)
@@ -205,6 +246,18 @@ class ExploreDialog(QDialog):
         self.input_question = QLineEdit()
         self.input_question.setPlaceholderText("탐색 질문 (예: 이 수를 두면 퀸이 잡히나?)")
 
+        self.btn_flip = QPushButton("보드 방향 전환")
+        self.btn_flip.setProperty("variant", "ghost")
+        self.btn_flip.setToolTip("보드를 반대쪽에서 봅니다. 수를 둘 때는 방향이 저절로 바뀌지 않아요.")
+        self.btn_flip.clicked.connect(self._flip_board)
+        self.btn_fen = QPushButton("FEN 보기 ▾")
+        self.btn_fen.setProperty("variant", "ghost")
+        self.btn_fen.setCheckable(True)
+        self.lbl_fen = theme.label("", role="small")
+        self.lbl_fen.setWordWrap(True)
+        self.lbl_fen.setTextInteractionFlags(Qt.TextSelectableByMouse)
+        self.lbl_fen.hide()
+        self.btn_fen.toggled.connect(self._toggle_fen)
         self.btn_undo = QPushButton("되돌리기")
         self.btn_redo = QPushButton("다시 두기")
         self.btn_reset = QPushButton("원래 국면")
@@ -241,6 +294,9 @@ class ExploreDialog(QDialog):
         side_l.addWidget(QLabel("탐색 질문"))
         side_l.addWidget(self.input_question)
         side_l.addWidget(self.lbl_status)
+        side_l.addWidget(self.btn_flip, 0, Qt.AlignLeft)
+        side_l.addWidget(self.btn_fen, 0, Qt.AlignLeft)
+        side_l.addWidget(self.lbl_fen)
         side_l.addWidget(self.lbl_illegal)
         btns = QHBoxLayout()
         btns.addWidget(self.btn_undo)
@@ -271,13 +327,28 @@ class ExploreDialog(QDialog):
     def _sync(self):
         b = self.state.board()
         turn = "백" if b.turn == chess.WHITE else "흑"
-        self.lbl_status.setText(f"수순 {self.state.ply}수 · {turn} 차례\nFEN: {self.state.fen()}")
+        sequence = self.state.move_sequence_text()
+        # FEN은 상시 표시하지 않고 접어 둔다. 대신 둔 수순을 보여준다 (#286 UX-17).
+        self.lbl_status.setText(
+            f"수순: {sequence} · {turn} 차례" if sequence
+            else f"아직 둔 수 없음 · {turn} 차례")
+        self.lbl_fen.setText(f"FEN: {self.state.fen()}")
         self.btn_undo.setEnabled(self.state.can_undo())
         self.btn_redo.setEnabled(self.state.can_redo())
 
+    def _toggle_fen(self, on):
+        self.lbl_fen.setVisible(bool(on))
+        self.btn_fen.setText("FEN 접기 ▴" if on else "FEN 보기 ▾")
+
+    def _flip_board(self):
+        self._flipped = not self._flipped
+        self.board.set_flipped(self._flipped)
+
     def _show_state_board(self):
         last = self.state.moves[-1] if self.state.moves else None
-        self.board.set_position(self.state.fen(), last_move_uci=last)
+        # 방향은 고정된 값을 그대로 쓴다. 차례가 바뀌어도 뒤집지 않는다 (#286 UX-01).
+        self.board.set_position(self.state.fen(), flipped=self._flipped,
+                                last_move_uci=last)
         self._sync()
 
     def _invalidate_compare(self):
@@ -546,6 +617,12 @@ class ReviewPanel(QWidget):
         self.btn_retry.clicked.connect(self._show_current)
         self.btn_explore = QPushButton("다른 수 둬보기")
         self.btn_explore.setProperty("variant", "ghost")
+        # 피드백 전에 열면 엔진 비교로 정답을 보고도 기록이 남지 않는다.
+        # 피드백(정답 확인·포기·정답) 뒤에만 연다 (#286 UX-02).
+        self.btn_explore.setEnabled(False)
+        self.btn_explore.setToolTip(
+            "먼저 답하거나 정답을 확인한 뒤에 열립니다. "
+            "피드백 전에 엔진 비교로 정답을 보는 길을 막기 위해서예요.")
         self.btn_explore.clicked.connect(self._open_explore)
         self.btn_hint = QPushButton("힌트 보기")
         self.btn_hint.clicked.connect(self._show_hint)
@@ -652,6 +729,9 @@ class ReviewPanel(QWidget):
         self.lbl_hint.clear()
         self.confidence.setCurrentIndex(0)
         exposed = item["id"] in self._exposed
+        # 이미 정답을 본 뒤의 연습에서는 탐색을 허용한다. 그 외에는
+        # 피드백이 나올 때까지 잠근다 (#286 UX-02).
+        self.btn_explore.setEnabled(exposed)
         self.confidence.setVisible(not exposed)
         self.btn_hint.setVisible(not exposed)
         self.btn_hint.setEnabled(True)
@@ -799,6 +879,9 @@ class ReviewPanel(QWidget):
         self.lbl_reason.setText(reason)
         self.btn_next.setText("세션 결과 보기" if len(self.queue) == 1 else "다음 문제 →")
         self.btn_next.show()
+        # 피드백이 나온 뒤에야 탐색(엔진 비교)을 연다 (#286 UX-02).
+        self.btn_explore.setEnabled(True)
+        self.btn_explore.setToolTip("이 국면에서 다른 수를 두어보고 엔진과 비교합니다.")
         self.replay.setVisible(self._type(self.queue[0]) == "mistake" and bool(self._target(self.queue[0])))
         self.btn_previous.setEnabled(False)
         self.btn_step.setEnabled(False)
@@ -832,6 +915,11 @@ class ReviewPanel(QWidget):
         if not self.queue:
             return
         item = self.queue[0]
+        if not self._feedback and item["id"] not in self._exposed:
+            # 버튼이 잠겨 있어도 다른 경로로 불릴 수 있으니 여기서도 막는다.
+            self.lbl_reason.setText(
+                "다른 수 둬보기는 피드백 뒤에 열립니다. 먼저 답하거나 정답을 확인하세요.")
+            return
         dlg = ExploreDialog(
             item.get("fen") or chess.STARTING_FEN,
             game_id=item.get("source_game_id") or "",
