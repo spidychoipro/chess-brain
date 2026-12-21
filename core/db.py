@@ -889,8 +889,11 @@ def purge_empty_game_shells(conn=None) -> int:
             if prov and prov[0] in ("bot", "human", "coach"):
                 continue
             has_refs = False
+            # problems는 fen/target_san을 자체 보유해 대국 행 없이도
+            # 훈련할 수 있다. 껍데기에만 연결된 문제는 기록을 보존한 채
+            # 연결만 끊고 껍데기를 지운다(실기기: 문제 2~9개 연결된
+            # 빈 행 4개가 모름으로 남아 완료 판정을 막았다).
             for table, column in (("mistakes", "source_game_id"),
-                                  ("problems", "source_game_id"),
                                   ("decisions", "game_id")):
                 if table in tables and conn.execute(
                         f"SELECT 1 FROM {table} WHERE {column}=? LIMIT 1",
@@ -899,6 +902,10 @@ def purge_empty_game_shells(conn=None) -> int:
                     break
             if has_refs:
                 continue
+            if "problems" in tables:
+                conn.execute(
+                    "UPDATE problems SET source_game_id='' "
+                    "WHERE source_game_id=?", (gid,))
             conn.execute(
                 "DELETE FROM game_classification_provenance "
                 "WHERE game_id=?", (gid,))
