@@ -75,21 +75,60 @@ class TrainingTab(QWidget):
         layout.addWidget(desc)
         layout.addStretch(1)
 
-        self.cb_mode.currentIndexChanged.connect(self.refresh)
-        self.cb_source.currentIndexChanged.connect(self.refresh)
-        self.cb_only_wrong.stateChanged.connect(self.refresh)
+        self._refresh_worker = None
+        self._refresh_pending = False
+        self.cb_mode.currentIndexChanged.connect(self.refresh_async)
+        self.cb_source.currentIndexChanged.connect(self.refresh_async)
+        self.cb_only_wrong.stateChanged.connect(self.refresh_async)
 
         idx = self.cb_mode.findData(cfg_mod.get(cfg, "training.default_mode", "recall"))
         self.cb_mode.setCurrentIndex(idx if idx >= 0 else 0)
         idx = self.cb_source.findData(cfg_mod.get(cfg, "training.default_source", "bot"))
         self.cb_source.setCurrentIndex(idx if idx >= 0 else 0)
-        self.refresh()
+        self.refresh_async()
 
     def _src(self):
         source = self.cb_source.currentData()
         return None if source == "both" else source
 
+    def refresh_async(self, *_args) -> None:
+        """설명 표시는 즉시, 문제 수 조회는 백그라운드로."""
+        self._render_description()
+        if self._refresh_worker is not None and self._refresh_worker.isRunning():
+            self._refresh_pending = True
+            return
+        from ui.worker import PipelineWorker
+        src = self._src()
+        worker = PipelineWorker(
+            lambda on_progress=None: {"src": src, "counts": db.problem_counts(src)})
+        self._refresh_worker = worker
+        worker.done.connect(self._apply_counts)
+        worker.ended.connect(self._on_refresh_ended)
+        worker.start()
+
+    def _on_refresh_ended(self, _state):
+        self._refresh_worker = None
+        if self._refresh_pending:
+            self._refresh_pending = False
+            self.refresh_async()
+
+    def _apply_counts(self, data):
+        if data.get("src") != self._src():
+            self._refresh_pending = True
+            return
+        counts = data["counts"]
+        self.lbl_stats.setText(
+            f"문제 {counts['total']}개  ·  지금 복습 {counts['due']}개"
+        )
+
     def refresh(self) -> None:
+        self._render_description()
+        counts = db.problem_counts(self._src())
+        self.lbl_stats.setText(
+            f"문제 {counts['total']}개  ·  지금 복습 {counts['due']}개"
+        )
+
+    def _render_description(self) -> None:
         mode = self.cb_mode.currentData()
         self.cb_source.setVisible(mode != "notation")
         self.cb_only_wrong.setVisible(mode != "notation")
@@ -102,10 +141,6 @@ class TrainingTab(QWidget):
         heading, body = descriptions[mode]
         self.desc_heading.setText(heading)
         self.desc_body.setText(body)
-        counts = db.problem_counts(self._src())
-        self.lbl_stats.setText(
-            f"문제 {counts['total']}개  ·  지금 복습 {counts['due']}개"
-        )
 
     def _start(self) -> None:
         limit = cfg_mod.session_problem_limit(cfg_mod.load_config())

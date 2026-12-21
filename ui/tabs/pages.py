@@ -46,7 +46,7 @@ class TodayPage(QWidget):
 
     def refresh_async(self):
         self.home.refresh_async()
-        self.training.refresh()
+        self.training.refresh_async()
 
 
 class GrowthPage(QWidget):
@@ -145,7 +145,8 @@ class GrowthPage(QWidget):
         self.btn_prepare.setText("내 대국에서 분석 준비하기" if data["games_total"] else "대국 파일 가져오기")
 
     def _prepare(self):
-        (self.openGames if db.game_counts()["total"] else self.openImport).emit()
+        # 마지막으로 조회한 값을 쓴다. 아직 모르면 가져오기로 보낸다.
+        (self.openGames if self._games_total else self.openImport).emit()
 
 
 class ExplorePage(QWidget):
@@ -171,10 +172,42 @@ class ExplorePage(QWidget):
         self.btn_start.clicked.connect(lambda: ExploreDialog(chess.STARTING_FEN, parent=self).exec())
         layout.addWidget(self.btn_start)
         layout.addStretch(1)
-        self.refresh()
+        self._games_total = None
+        self._refresh_worker = None
+        self._refresh_pending = False
+        self.lbl_empty.setText("대국 기록을 확인하고 있어요…")
+        self.btn_prepare.setText("확인 중…")
+        self.refresh_async()
+
+    def refresh_async(self):
+        """탭 전환·생성에서 동기 DB 조회를 하지 않는다."""
+        if self._refresh_worker is not None and self._refresh_worker.isRunning():
+            self._refresh_pending = True
+            return
+        from ui.worker import PipelineWorker
+        worker = PipelineWorker(
+            lambda on_progress=None: {"games": db.game_counts()["total"]})
+        self._refresh_worker = worker
+        worker.done.connect(self._apply_counts)
+        worker.ended.connect(self._on_refresh_ended)
+        worker.start()
+
+    def _on_refresh_ended(self, _state):
+        self._refresh_worker = None
+        if self._refresh_pending:
+            self._refresh_pending = False
+            self.refresh_async()
+
+    def _apply_counts(self, data):
+        self._games_total = data.get("games", 0)
+        self._render(self._games_total)
 
     def refresh(self):
         games = db.game_counts()["total"]
+        self._games_total = games
+        self._render(games)
+
+    def _render(self, games):
         self.lbl_empty.setText(
             "내 대국에서 국면을 선택하고 ‘다른 수 둬보기’를 눌러주세요. 다른 수를 두거나 되돌리고, 탐색 내용을 저장할 수 있어요."
             if games else "먼저 PGN 대국 파일을 가져와주세요. 대국을 분석한 뒤 내 대국에서 국면을 골라 다른 수를 두어볼 수 있어요."
@@ -182,4 +215,5 @@ class ExplorePage(QWidget):
         self.btn_prepare.setText("내 대국에서 국면 선택하기" if games else "대국 파일 가져오기")
 
     def _prepare(self):
-        (self.openGames if db.game_counts()["total"] else self.openImport).emit()
+        # 마지막으로 조회한 값을 쓴다. 아직 모르면 가져오기로 보낸다.
+        (self.openGames if self._games_total else self.openImport).emit()
