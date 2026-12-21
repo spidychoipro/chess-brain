@@ -146,10 +146,11 @@ class WidgetAuditTests(unittest.TestCase):
         panel.btn_hint.click()
         panel.btn_hint.click()
         self.assertEqual(panel._hint_level, 2)
-        self.assertIn("도착 칸은 e4", panel.lbl_hint.text())
+        self.assertIn("e2의 폰", panel.lbl_hint.text())  # #236 후보 좁히기
         panel.confidence.setCurrentIndex(panel.confidence.findData(0.5))
         panel._last_uci = "e2e4"
         panel._on_move("e4")
+        panel.cause.setCurrentIndex(panel.cause.findData("missed"))
         rows = db.list_training_attempts("mistake", mid)
         self.assertEqual(len(rows), 1)
         row = rows[0]
@@ -172,6 +173,7 @@ class WidgetAuditTests(unittest.TestCase):
         panel = self.panel(mid)
         panel._on_move("d4")
         panel.btn_give_up.click()
+        panel.cause.setCurrentIndex(panel.cause.findData("missed"))
         rows = db.list_training_attempts("mistake", mid)
         self.assertEqual(rows[0]["grade"], "failed")
         self.assertEqual(rows[0]["candidates"], ["d4"])
@@ -184,6 +186,7 @@ class WidgetAuditTests(unittest.TestCase):
         panel = self.panel(mid)
         with patch("ui.widgets.db.save_training_attempt", side_effect=RuntimeError("disk")) as save:
             panel._on_move("e4")
+            panel.cause.setCurrentIndex(panel.cause.findData("missed"))
         self.assertEqual(save.call_count, 2)
         self.assertIn("저장에 실패", panel.lbl_reason.text())
         self.assertEqual(db.get_mistake(mid)["correct"], 0)
@@ -202,6 +205,7 @@ class WidgetAuditTests(unittest.TestCase):
 
         with patch("ui.widgets.db.save_training_attempt", side_effect=flaky):
             panel._on_move("e4")
+            panel.cause.setCurrentIndex(panel.cause.findData("missed"))
         self.assertEqual(len(calls), 2)
         self.assertEqual(db.get_mistake(mid)["correct"], 1)
         self.assertEqual(len(db.list_training_attempts("mistake", mid)), 1)

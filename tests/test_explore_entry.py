@@ -69,6 +69,7 @@ class ExploreEntryTests(unittest.TestCase):
         # 피드백 전에는 탐색이 잠겨 있다 (#286 UX-02). 정답을 확인한 뒤 연다.
         self.assertFalse(panel.btn_explore.isEnabled())
         panel.btn_reveal.click()
+        panel.cause.setCurrentIndex(panel.cause.findData("missed"))
         self.assertTrue(panel.btn_explore.isEnabled())
         with patch("ui.widgets.ExploreDialog") as dialog:
             panel.btn_explore.click()

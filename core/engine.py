@@ -696,6 +696,10 @@ class MistakeResult:
     my_san: str
     reply_san: str = ""   # 내가 둔 수에 대한 상대의 최선 응수(왜 나빴는지)
     accepted_sans: List[str] = field(default_factory=list)
+    # #236: MultiPV 후보(둔 쪽 관점 평가)와 배울 수, 어쩔수 판정.
+    candidates: List[Dict[str, Any]] = field(default_factory=list)
+    learn_san: str = ""
+    forced: bool = False
     best_line: List[str] = field(default_factory=list)
     reply_line: List[str] = field(default_factory=list)
     mate_before: Optional[int] = None
@@ -904,16 +908,24 @@ def find_mistake(
 
         my_san = board.san(move)
         best_san = before["best_san"]
-        accepted = []
-        for candidate in candidates:
-            mate = candidate["info"]["score"].pov(board.turn).mate()
-            value = candidate["pawns_white"] * sign
-            if (mate_before is not None and mate_before > 0 and mate is not None and mate > 0) or (
-                mate_before is None and mate is None and score_before - value <= 0.25
-            ):
-                accepted.append(candidate["best_san"])
+        # #236: 후보를 둔 쪽 관점으로 정규화하고 안전 등급까지 인정한다.
+        # 최선수가 아니어도 안전하면 실수가 아니고, 훈련에서도 통과다.
+        from core import learning
+
+        norm_candidates = [{
+            "san": c["best_san"],
+            "eval": round(c["pawns_white"] * sign, 3),
+            "mate": c["info"]["score"].pov(board.turn).mate(),
+            "rank": i + 1,
+        } for i, c in enumerate(candidates)]
+        accepted = learning.accepted_sans(norm_candidates, score_before)
         if best_san not in accepted:
             accepted.insert(0, best_san)
+        learn = learning.choose_learn_move(
+            fen_before, norm_candidates, score_before)
+        forced = learning.is_forced(norm_candidates)
+        obvious_forced = learning.is_obvious_forced(
+            fen_before, norm_candidates)
 
         # 엔진 최선수를 그대로 둔 건 실수가 아니다. 메이트 수용 포함해
         # 측정된 손실은 항상 남긴다 (#189): 메이트를 유지하면 손실 0.
@@ -949,6 +961,10 @@ def find_mistake(
         if on_evaluation:
             on_evaluation(max(0.0, loss))
 
+        # #238: obvious한 어쩔수는 학습 가치가 낮아 카드를 만들지 않는다.
+        # 손실 측정은 위에 남겼으므로 기회 대비 통계는 그대로다.
+        if obvious_forced:
+            return None
         if lost_position:
             return None
         if loss >= threshold:
@@ -968,6 +984,9 @@ def find_mistake(
                 my_san=my_san,
                 reply_san=reply_san,
                 accepted_sans=accepted,
+                candidates=norm_candidates,
+                learn_san=learn.get("san") or best_san,
+                forced=forced,
                 best_line=[m.uci() for m in before["info"].get("pv", [])[:8]],
                 reply_line=([move.uci()] + [m.uci() for m in after["info"].get("pv", [])[:7]]) if after else [move.uci()],
                 mate_before=mate_before,

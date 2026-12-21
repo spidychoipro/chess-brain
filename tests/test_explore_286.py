@@ -152,8 +152,10 @@ class Explore286Tests(unittest.TestCase):
         # 틀린 수를 둬도(피드백 전) 여전히 잠겨 있다.
         panel._on_move("a3")
         self.assertFalse(panel.btn_explore.isEnabled())
-        # 정답 확인 뒤에는 열린다.
+        # 정답 확인 뒤에는 열린다. 원인 찍기 전에는 비교가 공개되지 않는다.
         panel.btn_reveal.click()
+        self.assertFalse(panel.btn_explore.isEnabled())
+        panel.cause.setCurrentIndex(panel.cause.findData("missed"))
         self.assertTrue(panel.btn_explore.isEnabled())
         with patch("ui.widgets.ExploreDialog") as dialog:
             panel.btn_explore.click()
@@ -163,6 +165,7 @@ class Explore286Tests(unittest.TestCase):
         mid = self.mistake()
         panel = self.track(ReviewPanel([db.get_mistake(mid)], "mistake"))
         panel.btn_reveal.click()
+        panel.cause.setCurrentIndex(panel.cause.findData("missed"))
         panel.btn_retry.click()  # 답 가리고 연습: 이미 본 국면이라 허용
         self.assertTrue(panel.btn_explore.isEnabled())
 

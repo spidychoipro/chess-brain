@@ -12,7 +12,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from core import coach, curriculum, db
+from core import coach, curriculum, db, learning
 from core.utils import loss_label
 from ui import theme
 
@@ -136,7 +136,8 @@ class StatsTab(QWidget):
             "기회 대비 큰 손실 비율 · 표본이 30회 이상 쌓인 패턴만 강한 결론으로 표시"
         )
         trends = data["trends"]; cards = trends.get("cards", [])[:3]
-        self.lbl_next.setText("성장 추세 (기간당 측정 10회부터 패턴 후보, 30회부터 강한 결론)\n"
+        self.lbl_next.setText(learning.success_verdict(trends.get("cards", [])) + "\n"
+            + "성장 추세 (기간당 측정 10회부터 패턴 후보, 30회부터 강한 결론)\n"
             + ("\n".join(coach.growth_card_line(c) for c in cards) if cards else "아직 추세를 판단할 표본이 없습니다.")
             + f"\n다음 행동: {trends.get('next_action','')}\n{trends.get('rating_note','')}")
         self.lbl_time_pressure.setText(data["time_pressure"])

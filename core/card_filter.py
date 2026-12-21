@@ -4,8 +4,7 @@
 기준으로는 넣으면 안 되는 카드가 그대로 남는다. 이 모듈은 기존 카드를
 현재 기준으로 다시 평가하는 패스를 반복해 탈락 카드를 제외한다.
 
-기준은 이미 코드에 있는 판정만 쓴다. 새 학습 기준(#236 학습 방향 개편,
-미결정)을 임의로 만들지 않는다.
+기준은 확정된 판정만 쓴다(#236/#238, 2026-12-22).
 
 - 손실 임계값: ``mistakes.loss_threshold`` (기본 0.80폰) 미만이면 제외.
   메이트 관련 국면(mate_before/mate_after)은 손실 수치만으로 판단하지 않는다.
@@ -15,8 +14,8 @@
   카드가 여럿이면 대표 1장만 남긴다. 중복 대국이 다른 game_id로 들어온
   경우 같은 국면 카드가 중복 생성될 수 있기 때문이다.
 - 합법수가 하나뿐인 국면: 둘 수 있는 수가 하나면 실수랄 게 없다.
-  obvious한 어쩔수 중 가장 확실한 경우만 제외한다(#238 기준 미결정이라
-  그 이상은 건드리지 않는다).
+- obvious한 어쩔수(#238): 후보가 저장된 카드에서 어쩔수인데 합법수가
+  적거나 단순 회피인 경우 ``obvious_forced``로 제외한다.
 
 안전 규칙:
 
@@ -49,7 +48,7 @@ from typing import Any, Callable, Dict, List, Optional, Tuple
 import chess
 
 from core import config as cfg_mod
-from core import curriculum, db
+from core import curriculum, db, learning
 
 MAX_PASSES = 10
 MIN_REMOVAL_RATIO = 0.03
@@ -58,12 +57,14 @@ REASON_BELOW_THRESHOLD = "below_threshold"
 REASON_LOST_POSITION = "lost_position"
 REASON_DUPLICATE = "duplicate"
 REASON_ONLY_MOVE = "only_legal_move"
+REASON_OBVIOUS_FORCED = "obvious_forced"
 
 REASON_LABELS = {
     REASON_BELOW_THRESHOLD: "손실이 임계값 미만",
     REASON_LOST_POSITION: "이미 진 국면",
     REASON_DUPLICATE: "같은 국면 중복",
     REASON_ONLY_MOVE: "합법수가 하나뿐인 국면",
+    REASON_OBVIOUS_FORCED: "obvious한 어쩔수",
 }
 
 
@@ -108,6 +109,11 @@ def _judge(card: Dict[str, Any], threshold: float) -> Optional[str]:
             pass
     if _only_legal_move(card.get("fen") or ""):
         return REASON_ONLY_MOVE
+    # #238: 후보가 저장된 카드만 obvious 어쩔수 판정을 한다.
+    # 옛 카드는 후보가 없어 판정하지 않고 그대로 둔다.
+    candidates = learning.parse_candidates(card.get("candidates_json"))
+    if candidates and learning.is_obvious_forced(card.get("fen") or "", candidates):
+        return REASON_OBVIOUS_FORCED
     return None
 
 
