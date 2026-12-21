@@ -147,6 +147,52 @@ def _run_selftest() -> int:
     return 0
 
 
+def _make_ctrl_c_handler(window, force_exit=None):
+    """터미널 Ctrl+C 핸들러를 만든다.
+
+    첫 번째 Ctrl+C는 창 X 버튼과 같은 경로(window.close())로 안전하게
+    닫는다. closeEvent가 작업 정리를 기다리며 종료를 미루는 동안 두 번째
+    Ctrl+C가 오면 강제 종료한다.
+    """
+    import os
+
+    count = 0
+
+    def handler(signum=None, frame=None):
+        nonlocal count
+        count += 1
+        if count >= 2:
+            (force_exit or (lambda: os._exit(130)))()
+            return
+        window.close()
+
+    return handler
+
+
+def _install_ctrl_c_handler(window):
+    """SIGINT(Ctrl+C)를 Qt 이벤트 루프에서 처리하게 연결한다.
+
+    Qt의 C++ 이벤트 루프(app.exec())는 Python 시그널 핸들러를 깨우지
+    않으므로, 주기적 QTimer로 Python 바이트코드가 돌 틈을 만들어
+    핸들러가 실행되게 한다. 반환한 타이머는 참조를 유지해야 한다.
+    """
+    import signal
+
+    try:
+        signal.signal(signal.SIGINT, _make_ctrl_c_handler(window))
+    except (ValueError, OSError, AttributeError):
+        return None
+    try:
+        from PySide6.QtCore import QTimer
+
+        timer = QTimer(window)
+        timer.timeout.connect(lambda: None)
+        timer.start(200)
+        return timer
+    except Exception:
+        return None
+
+
 def main() -> int:
     try:
         return _main()
@@ -218,6 +264,8 @@ def _main() -> int:
     window.show()
     if log:
         log("shown")
+    # 터미널에서 실행(run-dev.ps1)했을 때 Ctrl+C로도 종료할 수 있게 한다.
+    _ctrl_c_timer = _install_ctrl_c_handler(window)  # noqa: F841 - 참조 유지
 
     from ui.window_style import apply_modern_window
 
