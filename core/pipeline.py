@@ -1474,8 +1474,8 @@ class _EnginePool:
         self.sf = sf
         self.sf_path = sf_path
         self.depth = depth
-        self.hash_mb = max(16, int(hash_mb or 256) // max(1, workers))
-        self.workers = max(1, int(workers or 1))
+        self.workers = engine_mod.clamp_workers(workers)
+        self.hash_mb = max(16, int(hash_mb or 256) // self.workers)
         # 2단계 분석 (#231): 스크리닝 후보만 depth 12로 확정한다.
         self.screening = bool(screening) and depth > screen_depth
         self.screen_depth = max(4, int(screen_depth or 8))
@@ -1486,19 +1486,26 @@ class _EnginePool:
         self._local = threading.local()
         self._engines = []
         self._lock = threading.Lock()
+        self._start_lock = threading.Lock()
 
     def _engine(self):
         eng = getattr(self._local, "engine", None)
         if eng is None:
-            eng = engine_mod.Stockfish(
-                self.sf_path, self.depth, threads=1, hash_mb=self.hash_mb)
-            eng.__enter__()
-            # 캐시 키의 엔진 이름/버전을 본 엔진과 맞춘다.
-            eng.engine_name = getattr(self.sf, "engine_name", eng.engine_name)
-            eng.engine_version = getattr(self.sf, "engine_version", eng.engine_version)
-            self._local.engine = eng
-            with self._lock:
-                self._engines.append(eng)
+            # 엔진 프로세스를 한꺼번에 띄우면 시작 순간 리소스 요구가
+            # 몰린다. 하나씩 순서대로 시작한다.
+            with self._start_lock:
+                eng = getattr(self._local, "engine", None)
+                if eng is not None:
+                    return eng
+                eng = engine_mod.Stockfish(
+                    self.sf_path, self.depth, threads=1, hash_mb=self.hash_mb)
+                eng.__enter__()
+                # 캐시 키의 엔진 이름/버전을 본 엔진과 맞춘다.
+                eng.engine_name = getattr(self.sf, "engine_name", eng.engine_name)
+                eng.engine_version = getattr(self.sf, "engine_version", eng.engine_version)
+                self._local.engine = eng
+                with self._lock:
+                    self._engines.append(eng)
         return eng
 
     def compute(self, tasks, *, threshold, skip_lost):
@@ -1594,7 +1601,7 @@ def _audit_screening_queue(cfg, on_progress=None, is_cancelled=None, *, max_seco
     skip_lost = bool(cfg_mod.get(cfg, "mistakes.skip_lost_positions", True))
     hash_mb = int(cfg_mod.get(cfg, "stockfish.hash_mb", 256) or 256)
     workers_cfg = int(cfg_mod.get(cfg, "analysis.workers", 0) or 0)
-    workers = max(1, min(8, workers_cfg or engine_mod.default_workers()))
+    workers = engine_mod.clamp_workers(workers_cfg)
     started = time.monotonic(); audited = 0; missed = 0
     _note(on_progress, "놓친 실수 감사 중 (뒤에서 천천히 확정 분석)...")
     with engine_mod.Stockfish(sf_path, depth, threads=1, hash_mb=hash_mb) as sf:
@@ -1698,8 +1705,7 @@ def _analyze_mistakes_impl(
     old_sample = max(0, int(cfg_mod.get(cfg, "analysis.old_sample_games", 500) or 0))
     max_minutes = max(0, int(cfg_mod.get(cfg, "analysis.max_minutes_per_run", 60) or 0))
     workers_cfg = int(cfg_mod.get(cfg, "analysis.workers", 0) or 0)
-    workers = workers_cfg if workers_cfg > 0 else engine_mod.default_workers()
-    workers = max(1, min(8, workers))
+    workers = engine_mod.clamp_workers(workers_cfg)
     screening = bool(cfg_mod.get(cfg, "analysis.screening", True))
     screen_depth = max(4, min(depth - 1, int(cfg_mod.get(cfg, "analysis.screen_depth", 8) or 8))) if depth > 4 else depth
     screen_nodes = max(1000, int(cfg_mod.get(cfg, "analysis.screen_nodes", 15000) or 20000))
@@ -1995,6 +2001,15 @@ def _analyze_mistakes_impl(
                                             len(processed_ids), total_games))
                     except InterruptedError:
                         raise
+                    except engine_mod.EngineStartError as exc:
+                        # 리소스 고갈로 엔진이 안 뜨면 다음 게임에서
+                        # 또 시도하지 않는다. 풀을 닫고 즉시 중단한다.
+                        try:
+                            db.set_game_analysis_status(gid, "failed", error=str(exc)[:500], finished_at=__import__("time").time_ns() // 1_000_000_000)
+                        except Exception:
+                            pass
+                        pool.close()
+                        raise
                     except Exception as exc:
                         try:
                             db.set_game_analysis_status(gid, "failed", error=str(exc)[:500], finished_at=__import__("time").time_ns() // 1_000_000_000)
@@ -2019,6 +2034,9 @@ def _analyze_mistakes_impl(
             pass
         _note(on_progress, "분석이 중단되었습니다. 남은 게임은 다시 실행할 수 있습니다.")
         raise
+    except engine_mod.EngineStartError as exc:
+        _note(on_progress, str(exc))
+        raise
     pending_remaining = max(0, len(pending) - len(processed_ids))
     if budget_exhausted and pending_remaining:
         _note(on_progress,
@@ -2029,7 +2047,7 @@ def _analyze_mistakes_impl(
         try:
             audit = _audit_screening_queue(cfg, on_progress, is_cancelled)
             stats["mistakes"] += audit.get("missed", 0)
-        except InterruptedError:
+        except (InterruptedError, engine_mod.EngineStartError):
             raise
         except Exception as exc:
             _note(on_progress, f"놓친 실수 감사 실패: {exc}")
