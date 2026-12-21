@@ -1099,64 +1099,77 @@ def _auto_catch_up_impl(
                 result["warnings"].append(guidance)
             return None
         from core import history_download
-        # 전체 다운로드를 자동 동기화마다 반복하지 않는다. 최근 모드에서는
-        # 6시간 안에 완료했거나 로그인 대기가 최근이면 브라우저를 다시 열지 않는다.
-        if not full:
-            state = history_download.load_state()
+        # 전체 다운로드를 자동 동기화마다 반복하지 않는다. 자동 동기화는
+        # 10분마다 돌고, 전체 확인이 미완료로 남으면 should_full_fetch가
+        # 계속 True라 full 모드로 들어온다. 예전에는 full 모드가 아래
+        # 쿨다운을 전부 우회해, 완료/로그인 대기/실패 상태에서도 10분마다
+        # 브라우저를 다시 열었다. 자동 실행 게이트는 full 여부와 무관하게
+        # 적용한다. 수동 버튼(download_all_history)은 이 게이트를 거치지
+        # 않으므로 언제든 다시 시도할 수 있다.
+        state = history_download.load_state()
+        try:
+            from datetime import datetime as _dt
+            age = (_dt.now() - _dt.fromisoformat(
+                str(state.get("updated_at") or ""))).total_seconds()
+        except ValueError:
+            age = None
+        if age is not None and age < 0:
+            age = None
+        if age is not None and state.get("status") == "complete" \
+                and age < 6 * 3600:
             try:
-                from datetime import datetime as _dt
-                age = (_dt.now() - _dt.fromisoformat(
-                    str(state.get("updated_at") or ""))).total_seconds()
-            except ValueError:
-                age = None
-            if age is not None and state.get("status") == "complete" \
-                    and age < 6 * 3600:
-                try:
-                    counts = db.game_classification_counts()
-                except Exception:
-                    counts = {}
-                if _recent_history_skip(state, counts):
-                    if state.get("expected_total") is not None:
-                        result["expected_total"] = int(state["expected_total"])
-                    result["history_download"] = True
-                    result["complete"] = True
-                    result["bot_tab_status"] = state.get("bot_tab_status")
-                    result["bot_tab_games"] = int(
-                        state.get("bot_tab_games") or 0)
-                    result["tab_counts"] = state.get("tab_counts") or {}
-                    return {"ok": True, "complete": True,
-                            "bot_cooldown": False,
-                            "history_download": True,
-                            "recently_verified": True, "error": ""}
-                # 옛 완료 기록이거나 확보/분류가 어긋난 상태다.
-                # 브라우저를 한 번 열어 탭별 확인까지 끝낸다.
-                _note(on_progress,
-                      "이전 완료 기록에 탭별 분류 확인이 없어 "
-                      "공식 다운로드를 다시 확인합니다.")
-            if age is not None and age < 3600 \
-                    and state.get("status") in ("partial", "failed") \
-                    and state.get("bot_tab_status") == "failed":
-                # 봇 탭 확인 실패를 10분 주기마다 반복해 브라우저를
-                # 열지 않는다. 수동 실행은 언제든 다시 시도할 수 있다.
+                counts = db.game_classification_counts()
+            except Exception:
+                counts = {}
+            if _recent_history_skip(state, counts):
+                if state.get("expected_total") is not None:
+                    result["expected_total"] = int(state["expected_total"])
+                result["history_download"] = True
+                result["complete"] = True
+                result["bot_tab_status"] = state.get("bot_tab_status")
+                result["bot_tab_games"] = int(
+                    state.get("bot_tab_games") or 0)
+                result["tab_counts"] = state.get("tab_counts") or {}
+                result["tab_statuses"] = state.get("tab_statuses") or {}
+                return {"ok": True, "complete": True,
+                        "bot_cooldown": False,
+                        "history_download": True,
+                        "recently_verified": True, "error": ""}
+            if age < 3600 and _tabbed_history_complete(state):
+                # 탭 확인까지 끝난 완료 기록인데 확보/분류가 어긋난 상태다. 방금
+                # 확인한 브라우저를 10분 뒤 또 열어 같은 결과를 반복하지
+                # 않는다. 한 시간 뒤 자동 재확인하거나 수동 실행한다.
                 result["history_download"] = True
                 result["complete"] = False
-                result["error"] = state.get("bot_tab_error") or state.get(
-                    "error", "")
-                result["bot_tab_status"] = "failed"
-                result["bot_tab_error"] = result["error"]
+                result["error"] = (
+                    "공식 다운로드 완료 기록과 확보 수가 어긋나 "
+                    "자동 재확인을 한 시간 뒤로 미뤘습니다.")
                 result["history_download_recommended"] = True
                 return {"ok": False, "complete": False,
                         "bot_cooldown": False, "history_download": True,
                         "error": result["error"]}
-            if age is not None and state.get("status") == "needs_login" \
-                    and age < 3600:
-                result["history_download"] = True
-                result["complete"] = False
-                result["error"] = state.get("error", "")
-                result["history_download_recommended"] = True
-                return {"ok": False, "complete": False, "bot_cooldown": False,
-                        "history_download": True,
-                        "error": state.get("error", "")}
+            # 옛 완료 기록이거나 확보/분류가 어긋난 상태다.
+            # 브라우저를 한 번 열어 탭별 확인까지 끝낸다.
+            _note(on_progress,
+                  "이전 완료 기록에 탭별 분류 확인이 없어 "
+                  "공식 다운로드를 다시 확인합니다.")
+        if age is not None and age < 3600 and state.get("status") in (
+                "needs_login", "partial", "failed"):
+            # 로그인 대기 브라우저는 이미 열려 있거나(15분 자동 종료)
+            # 실패 원인이 그대로인 상태다. 10분 주기마다 다시 열어
+            # 방해하지 않는다. 수동 실행은 언제든 다시 시도할 수 있다.
+            result["history_download"] = True
+            result["complete"] = False
+            result["error"] = state.get("bot_tab_error") or state.get(
+                "error", "")
+            if state.get("bot_tab_status"):
+                result["bot_tab_status"] = state["bot_tab_status"]
+            if result["error"]:
+                result["bot_tab_error"] = result["error"]
+            result["history_download_recommended"] = True
+            return {"ok": False, "complete": False,
+                    "bot_cooldown": False, "history_download": True,
+                    "error": result["error"]}
         _note(on_progress,
               f"공식 전체 다운로드로 봇 대국을 확인합니다: {reason}")
         hist = history_download.download_all_history(
