@@ -610,6 +610,14 @@ def _migrate(conn: sqlite3.Connection) -> None:
         created_at INTEGER NOT NULL, audited_at INTEGER, UNIQUE(game_id, ply))""")
     conn.execute("CREATE INDEX IF NOT EXISTS idx_analysis_audit_pending ON analysis_audit_queue(status, screen_loss DESC)")
     _ensure_columns(conn, "mistakes", {"analysis_stage": "TEXT DEFAULT 'confirmed'"})
+    # #236: MultiPV 후보·배울 수·어쩔수 여부. 옛 카드는 비어 있고
+    # accepted_sans만으로 등급을 매긴다(재분석 없이 동작).
+    _ensure_columns(conn, "mistakes", {
+        "candidates_json": "TEXT DEFAULT '[]'", "learn_san": "TEXT DEFAULT ''",
+        "forced": "INTEGER DEFAULT 0"})
+    _ensure_columns(conn, "training_attempts", {
+        "move_grade": "TEXT DEFAULT ''", "threat_choice": "TEXT DEFAULT ''",
+        "cause": "TEXT DEFAULT ''", "learn_san": "TEXT DEFAULT ''"})
     conn.execute("CREATE INDEX IF NOT EXISTS idx_decision_labels_type_key ON decision_labels(label_type, label_key, decision_id)")
     gcols4 = {r["name"] for r in conn.execute("PRAGMA table_info(games)")}
     for name, definition in {
@@ -1861,7 +1869,8 @@ def _mistake_source_clause(source: Optional[str]):
 _MISTAKE_JOIN = (
     "FROM mistakes m "
     "LEFT JOIN game_classification_provenance p "
-    "ON p.game_id=m.source_game_id"
+    "ON p.game_id=m.source_game_id "
+    "LEFT JOIN games g ON g.game_id=m.source_game_id"
 )
 
 
@@ -1927,6 +1936,9 @@ def add_mistake(
     theme: str = "",
     explanation: str = "",
     analysis_stage: str = "confirmed",
+    candidates=None,
+    learn_san: str = "",
+    forced: bool = False,
 ) -> int:
     """Insert a mistake, or return the id of the existing identical one."""
     # 최선수를 그대로 둔 수는 실수가 아니다(가짜 실수 방지).
@@ -1987,13 +1999,18 @@ def add_mistake(
             ).fetchone()
             mid = row["id"] if row else 0
         if mid:
+            _ensure_columns(conn, "mistakes", {
+                "candidates_json": "TEXT DEFAULT '[]'",
+                "learn_san": "TEXT DEFAULT ''", "forced": "INTEGER DEFAULT 0"})
             conn.execute("UPDATE mistakes SET accepted_sans=?, best_line=?, reply_line=?, "
-                         "mate_before=?, mate_after=?, "
+                         "mate_before=?, mate_after=?, candidates_json=?, learn_san=?, forced=?, "
                          "theme=CASE WHEN COALESCE(theme,'')='' THEN ? ELSE theme END, "
                          "explanation=CASE WHEN COALESCE(explanation,'')='' THEN ? ELSE explanation END, "
                          "excluded=? WHERE id=?",
                          (json.dumps(accepted_sans or []), json.dumps(best_line or []),
                           json.dumps(reply_line or []), mate_before, mate_after,
+                          json.dumps(candidates or [], ensure_ascii=False),
+                          learn_san or "", 1 if forced else 0,
                           theme or "", explanation or "", excluded, mid))
         conn.commit()
         return int(mid)
@@ -2070,7 +2087,7 @@ def mistakes_due(
         where.append("m.wrong >= 1")
     clause = ("WHERE " + " AND ".join(where)) if where else ""
     sql = f"""
-        SELECT m.*, p.opponent_type AS opponent_type {_MISTAKE_JOIN}
+        SELECT m.*, p.opponent_type AS opponent_type, g.time_control AS time_control {_MISTAKE_JOIN}
         {clause}
         ORDER BY
             CASE WHEN m.due_at>0 AND m.due_at<=? THEN 0
@@ -2116,7 +2133,7 @@ def list_mistakes(
     try:
         rows = conn.execute(
             f"""
-            SELECT m.*, p.opponent_type AS opponent_type
+            SELECT m.*, p.opponent_type AS opponent_type, g.time_control AS time_control
             {_MISTAKE_JOIN} {clause}
             ORDER BY m.loss DESC, m.last_wrong DESC, m.id DESC
             LIMIT ?
@@ -2396,7 +2413,14 @@ def problems_due(
     conn = connect()
     try:
         rows = conn.execute(
-            f"SELECT p.* FROM problems p LEFT JOIN mistakes m ON m.id=p.mistake_id {clause} ORDER BY {order} LIMIT ?",
+            "SELECT p.*, m.best_san AS best_san, m.my_san AS my_san, "
+            "m.reply_san AS reply_san, m.eval_before AS eval_before, "
+            "m.loss AS loss, m.theme AS theme, "
+            "m.candidates_json AS candidates_json, m.learn_san AS learn_san, "
+            "m.forced AS forced, g.time_control AS time_control "
+            "FROM problems p LEFT JOIN mistakes m ON m.id=p.mistake_id "
+            f"LEFT JOIN games g ON g.game_id=p.source_game_id {clause} "
+            f"ORDER BY {order} LIMIT ?",
             (*params, now, limit),
         ).fetchall()
         return [_row_to_dict(r) for r in rows]
@@ -2855,7 +2879,8 @@ def analysis_audit_stats() -> Dict[str, Any]:
 
 def save_training_attempt(*, item_type="problem", item_id=None, problem_id=None, mistake_id=None,
                           attempts=1, hint_used=False, hint_level=0, revealed=False, time_ms=None,
-                          confidence=None, candidate_san="", candidates=None, grade="", created_at=None) -> int:
+                          confidence=None, candidate_san="", candidates=None, grade="", created_at=None,
+                          move_grade="", threat_choice="", cause="", learn_san="") -> int:
     """훈련 시도 기록 (#120/#184). 힌트 단계·후보 목록·시간·자신감을 그대로 남긴다."""
     candidate_list = [str(c) for c in (candidates or []) if c]
     if not candidate_list and candidate_san:
@@ -2875,13 +2900,16 @@ def save_training_attempt(*, item_type="problem", item_id=None, problem_id=None,
     try:
         _ensure_columns(conn, "training_attempts", {
             "hint_level": "INTEGER DEFAULT 0", "candidate_count": "INTEGER DEFAULT 0",
-            "candidates_json": "TEXT DEFAULT '[]'"})
+            "candidates_json": "TEXT DEFAULT '[]'", "move_grade": "TEXT DEFAULT ''",
+            "threat_choice": "TEXT DEFAULT ''", "cause": "TEXT DEFAULT ''",
+            "learn_san": "TEXT DEFAULT ''"})
         cur = conn.execute(
-            "INSERT INTO training_attempts(item_type,item_id,problem_id,mistake_id,attempts,hint_used,hint_level,revealed,time_ms,confidence,candidate_san,candidate_count,candidates_json,grade,created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            "INSERT INTO training_attempts(item_type,item_id,problem_id,mistake_id,attempts,hint_used,hint_level,revealed,time_ms,confidence,candidate_san,candidate_count,candidates_json,grade,created_at,move_grade,threat_choice,cause,learn_san) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
             (item_type, item_id, problem_id, mistake_id, max(1, int(attempts or 1)),
              1 if (hint_used or hint_level) else 0, hint_level, 1 if revealed else 0, time_ms, confidence,
              candidate_san or "", len(candidate_list),
-             json.dumps(candidate_list, ensure_ascii=False), grade or "", int(created_at or now_ts())))
+             json.dumps(candidate_list, ensure_ascii=False), grade or "", int(created_at or now_ts()),
+             move_grade or "", threat_choice or "", cause or "", learn_san or ""))
         conn.commit(); return int(cur.lastrowid)
     finally:
         conn.close()

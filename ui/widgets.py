@@ -7,7 +7,7 @@ from typing import Optional
 import chess
 from PySide6.QtCore import QRect, QSize, Qt, Signal
 from PySide6.QtWidgets import QApplication, QComboBox, QDialog, QHBoxLayout, QLabel, QLayout, QLineEdit, QMessageBox, QProgressBar, QPushButton, QScrollArea, QVBoxLayout, QWidget, QWidgetItem
-from core import coach, db, sr as sr_mod
+from core import coach, db, learning, sr as sr_mod
 from core import config as cfg_mod, engine as engine_mod
 from core.explore_compare import compare_moves
 from core.exploration import ExploreState, save_exploration_record, save_exploration_as_problem
@@ -587,6 +587,10 @@ class ReviewPanel(QWidget):
         self._item_started_at = None
         self._save_error = ""
         self._move_warning = ""
+        # #236 훈련 흐름: 위협 -> 후보 -> 원인 -> 최선수 비교
+        self._pending = None
+        self._move_grade = ""
+        self._chosen_san = ""
         header = QHBoxLayout()
         header.addWidget(theme.label(title, role="h1"))
         self.lbl_score = theme.label("", role="small")
@@ -635,6 +639,23 @@ class ReviewPanel(QWidget):
         self.confidence.addItem("자신감 높음", 0.9)
         self.btn_give_up = QPushButton("포기하고 실패로 기록")
         self.btn_give_up.clicked.connect(self._give_up)
+        self.threat = QComboBox()
+        for value, label in learning.THREAT_OPTIONS:
+            self.threat.addItem(label, value)
+        self.threat.currentIndexChanged.connect(self._on_threat_chosen)
+        self.cause = QComboBox()
+        for value, label in learning.CAUSE_OPTIONS:
+            self.cause.addItem(label, value)
+        self.cause.currentIndexChanged.connect(self._on_cause_chosen)
+        # #239: 나머지 후보는 답한 뒤에만, 기본 접힘으로 펼친다.
+        self.btn_candidates = QPushButton("후보 펼쳐보기 ▾")
+        self.btn_candidates.setProperty("variant", "ghost")
+        self.btn_candidates.setCheckable(True)
+        self.btn_candidates.toggled.connect(self._toggle_candidates)
+        self.lbl_candidates = theme.label("", role="small")
+        self.lbl_candidates.setWordWrap(True)
+        self.lbl_candidates.hide()
+        self.btn_candidates.hide()
 
         self.replay = QWidget()
         replay_layout = QVBoxLayout(self.replay)
@@ -662,8 +683,11 @@ class ReviewPanel(QWidget):
         side_layout.setContentsMargins(8, 0, 8, 0)
         side_layout.setSpacing(14)
         for widget in (self.lbl_section, self.lbl_turn, self.lbl_prompt, self.lbl_context,
-                       self.confidence, self.btn_hint, self.lbl_hint, self.btn_reveal, self.btn_give_up,
-                       self.lbl_feedback, self.lbl_reason, self.replay, self.btn_retry, self.btn_explore, self.btn_next):
+                       self.threat, self.confidence, self.btn_hint, self.lbl_hint,
+                       self.btn_reveal, self.btn_give_up, self.cause,
+                       self.lbl_feedback, self.lbl_reason, self.btn_candidates,
+                       self.lbl_candidates, self.replay, self.btn_retry,
+                       self.btn_explore, self.btn_next):
             side_layout.addWidget(widget)
         side_layout.addStretch(1)
         scroll = QScrollArea()
@@ -691,6 +715,9 @@ class ReviewPanel(QWidget):
         self._candidates = []
         self._save_error = ""
         self._move_warning = ""
+        self._pending = None
+        self._move_grade = ""
+        self._chosen_san = ""
         self._item_started_at = time.monotonic()
         self.progress.setRange(0, max(1, self.total))
         self.progress.setValue(self.done)
@@ -714,7 +741,16 @@ class ReviewPanel(QWidget):
         self.lbl_context.setText("이전 기보\n" + (item.get("context_sans") or "시작 국면"))
         if item.get("session_reason"):
             self.lbl_context.setText(self.lbl_context.text() + "\n오늘 세션: " + str(item["session_reason"]))
-        self.lbl_prompt.setText("이 국면에서 더 좋은 수를 찾아보세요")
+        if self._is_learning_item(item) and item.get("forced"):
+            self.lbl_prompt.setText(
+                "어쩔수 국면이에요. 1단계 위협 찾기 → 2단계 후보 좁히기 → "
+                "3단계 유일수 찾기 순서로 가세요")
+        elif self._is_learning_item(item):
+            self.lbl_prompt.setText(
+                "1단계 상대 위협을 고르고, 2단계 안전한 후보를 두세요. "
+                "최선수가 아니어도 안전하면 통과해요")
+        else:
+            self.lbl_prompt.setText("이 국면에서 더 좋은 수를 찾아보세요")
         if self._type(item) == "problem" and item.get("exploration_id"):
             self.lbl_prompt.setText("탐색에서 저장한 수를 다시 찾아보세요")
             self.lbl_context.setText(self.lbl_context.text() + "\n직접 지정한 해법입니다. 엔진 최선수로 검증된 수는 아닙니다.")
@@ -727,11 +763,26 @@ class ReviewPanel(QWidget):
         self.lbl_feedback.clear()
         self.lbl_reason.clear()
         self.lbl_hint.clear()
+        self.lbl_candidates.clear()
+        self.lbl_candidates.hide()
+        self.btn_candidates.hide()
+        self.btn_candidates.setChecked(False)
+        self.btn_candidates.setText("후보 펼쳐보기 ▾")
         self.confidence.setCurrentIndex(0)
+        self.threat.setCurrentIndex(0)
+        self.cause.setCurrentIndex(0)
         exposed = item["id"] in self._exposed
         # 이미 정답을 본 뒤의 연습에서는 탐색을 허용한다. 그 외에는
         # 피드백이 나올 때까지 잠근다 (#286 UX-02).
         self.btn_explore.setEnabled(exposed)
+        # #236: 실수 카드는 위협을 고르기 전에는 보드를 잠근다.
+        threat_gate = self._is_learning_item(item) and not exposed
+        self.threat.setVisible(threat_gate)
+        self.threat.setEnabled(threat_gate)
+        self.cause.setVisible(threat_gate)
+        self.cause.setEnabled(False)
+        if threat_gate:
+            self.board.set_interactive(False)
         self.confidence.setVisible(not exposed)
         self.btn_hint.setVisible(not exposed)
         self.btn_hint.setEnabled(True)
@@ -755,6 +806,62 @@ class ReviewPanel(QWidget):
     def _target(self, item):
         return item.get("best_san", "") if self._type(item) == "mistake" else item.get("target_san", "")
 
+    def _engine_candidates(self, item):
+        return learning.parse_candidates(item.get("candidates_json"))
+
+    def _is_learning_item(self, item):
+        # 실수 카드와, 후보가 연결된 실수 파생 문제는 같은 훈련 흐름을 쓴다.
+        return self._type(item) == "mistake" or (
+            item.get("origin") == "mistake"
+            and bool(self._engine_candidates(item)))
+
+    def _learn_san(self, item):
+        if not self._is_learning_item(item):
+            return self._target(item)
+        if item.get("learn_san"):
+            return item["learn_san"]
+        candidates = self._engine_candidates(item)
+        if candidates:
+            chosen = learning.choose_learn_move(
+                item["fen"], candidates, item.get("eval_before"),
+                item.get("time_control") or "")
+            if chosen.get("san"):
+                return chosen["san"]
+        return self._target(item)
+
+    def _grade_for(self, item, san):
+        candidates = self._engine_candidates(item)
+        if candidates:
+            return learning.grade_move(
+                candidates, san, item.get("eval_before"),
+                item.get("time_control") or "")
+        # 옛 카드: 후보 평가가 없어 저장된 인정 수만으로 등급을 매긴다.
+        if san and san == self._target(item):
+            grade = "best"
+        elif san in self._accepted(item):
+            grade = "good"
+        else:
+            grade = "unsafe"
+        return {"grade": grade, "diff": None, "allowance": None,
+                "rank": None, "san": san}
+
+    def _on_threat_chosen(self, _index=0):
+        if self._feedback or self._pending or not self.queue:
+            return
+        if self.threat.currentData():
+            self.board.set_interactive(True)
+            self.lbl_reason.setText(
+                "2단계: 안전한 후보를 두세요. 최선수가 아니어도 "
+                "안전 등급이면 통과합니다.")
+
+    def _on_cause_chosen(self, _index=0):
+        if self._pending and self.cause.currentData():
+            self._finalize_pending()
+
+    def _toggle_candidates(self, on):
+        self.lbl_candidates.setVisible(bool(on))
+        self.btn_candidates.setText("후보 접기 ▴" if on else "후보 펼쳐보기 ▾")
+
     def _remember_uci(self, uci):
         self._last_uci = uci
 
@@ -762,10 +869,13 @@ class ReviewPanel(QWidget):
         self._move_warning = warning
 
     def _show_hint(self):
-        if not self.queue or self._feedback:
+        if not self.queue or self._feedback or self._pending:
             return
         item = self.queue[0]
-        uci = _uci_of(item["fen"], self._target(item))
+        # #236: 힌트는 위협 -> 후보 좁히기 -> 배울 수 순서다.
+        # 엔진 최선수의 출발/도착 칸을 바로 알려주지 않는다.
+        learn_san = self._learn_san(item)
+        uci = _uci_of(item["fen"], learn_san)
         if not uci:
             return
         self._hint_level = min(3, self._hint_level + 1)
@@ -775,25 +885,74 @@ class ReviewPanel(QWidget):
         from core.rules_explain import PIECE_NAMES
         piece_name = PIECE_NAMES[piece.piece_type] if piece else "기물"
         if self._hint_level == 1:
-            self.board.glow_square(move.from_square)
-            self.lbl_hint.setText(f"힌트 1단계: {chess.square_name(move.from_square)}의 {piece_name}을 움직이는 수입니다.")
+            self.lbl_hint.setText(
+                learning.threat_hint(item["fen"], item.get("reply_san") or ""))
         elif self._hint_level == 2:
-            self.board.glow_square(move.to_square)
-            self.lbl_hint.setText(f"힌트 2단계: 도착 칸은 {chess.square_name(move.to_square)}입니다.")
+            self.board.glow_square(move.from_square)
+            self.lbl_hint.setText(
+                f"힌트 2단계(후보 좁히기): {chess.square_name(move.from_square)}의 "
+                f"{piece_name}을 움직이는 수부터 보세요.")
         else:
             self.board.show_hint(uci)
-            self.lbl_hint.setText("힌트 3단계: 화살표가 추천 수의 방향입니다.")
+            self.lbl_hint.setText("힌트 3단계: 화살표가 배울 수의 방향입니다.")
             self.btn_hint.setEnabled(False)
         if self._hint_level < 3:
             self.btn_hint.setText(f"힌트 더 보기 ({self._hint_level + 1}단계)")
 
     def _give_up(self):
-        if not self.queue or self._feedback:
+        if not self.queue or self._feedback or self._pending:
             return
         item = self.queue[0]
-        key = item["id"]
-        if key in self._exposed:
+        if item["id"] in self._exposed:
             return
+        if self._needs_cause(item):
+            self._start_pending({"kind": "give_up"})
+            return
+        self._finalize_give_up(item)
+
+    def _needs_cause(self, item):
+        return (self._is_learning_item(item) and not self._is_practice(item)
+                and item["id"] not in self._exposed
+                and not self.cause.currentData())
+
+    def _start_pending(self, pending):
+        # 원인(3단계)을 찍기 전에는 최선수 비교를 공개하지 않는다.
+        self._pending = pending
+        self.board.set_interactive(False)
+        self.btn_hint.hide()
+        self.btn_reveal.hide()
+        self.btn_give_up.hide()
+        self.confidence.hide()
+        self.cause.setVisible(True)
+        self.cause.setEnabled(True)
+        self.cause.setFocus()
+        if pending.get("kind") == "move":
+            grade = learning.GRADE_LABELS.get(self._move_grade, self._move_grade)
+            self.lbl_feedback.setText(f"통과 · 등급 {grade}")
+        elif pending.get("kind") == "reveal":
+            self.lbl_feedback.setText("원인을 먼저 찍어주세요")
+        else:
+            self.lbl_feedback.setText("포기했어요")
+        theme.set_state(self.lbl_feedback, "success")
+        self.lbl_reason.setText(
+            "3단계: 실전에서 왜 틀렸는지 한 번 찍으면, 그다음에 "
+            "엔진 최선수와 비교해 보여줍니다.")
+
+    def _finalize_pending(self):
+        pending, self._pending = self._pending, None
+        if not pending or not self.queue:
+            return
+        item = self.queue[0]
+        kind = pending.get("kind")
+        if kind == "move":
+            self._finalize_move(item, pending)
+        elif kind == "reveal":
+            self._finalize_reveal(item)
+        elif kind == "give_up":
+            self._finalize_give_up(item)
+
+    def _finalize_give_up(self, item):
+        key = item["id"]
         self.attempted.add(key)
         if not self._is_practice(item):
             self._apply_attempt(item, correct=False,
@@ -804,37 +963,63 @@ class ReviewPanel(QWidget):
         self._show_feedback("포기했어요", note + " 정답은 공개하지 않았습니다. 다음에 다시 만나요.")
 
     def _accepted(self, item):
+        if self._is_learning_item(item):
+            candidates = self._engine_candidates(item)
+            if candidates:
+                accepted = learning.accepted_sans(
+                    candidates, item.get("eval_before"),
+                    item.get("time_control") or "")
+                if accepted:
+                    return accepted
         targets = [self._target(item)]
         if self._type(item) == "mistake":
             try:
                 targets += json.loads(item.get("accepted_sans") or "[]")
             except (ValueError, TypeError):
                 pass
-        return list(dict.fromkeys(targets))
+        return list(dict.fromkeys(t for t in targets if t))
 
     def _on_move(self, san):
-        if not self.queue or self._feedback:
+        if not self.queue or self._feedback or self._pending:
             return
         item = self.queue[0]
         self._candidates.append(san)
         first_try = item["id"] not in self.attempted
         self.attempted.add(item["id"])
         self._attempt_counts[item["id"]] = self._attempt_counts.get(item["id"], 0) + 1
+        graded = self._grade_for(item, san)
         if san not in self._accepted(item):
             if self._last_uci:
                 self.board.show_wrong(self._last_uci)
-            self.lbl_feedback.setText("저장된 해법과 달라요. 다시 생각해 보세요.")
+            self.lbl_feedback.setText("안전 등급에 못 미쳐요. 다시 생각해 보세요.")
             theme.set_state(self.lbl_feedback, "danger")
-            self.lbl_reason.setText("다른 좋은 수가 있을 수도 있습니다. 정답과 변형을 보고 비교할 수 있어요.")
+            diff = graded.get("diff")
+            detail = (f" 최선수와 차이 {diff:.2f}폰이라 위험 등급입니다."
+                      if diff is not None else "")
+            self.lbl_reason.setText(
+                "위협을 막는 안전한 후보를 다시 찾아보세요." + detail)
             return
+        self._move_grade = graded["grade"]
+        self._chosen_san = san
+        pending = {"kind": "move", "san": san, "first_try": first_try,
+                   "uci": self._last_uci}
+        if self._needs_cause(item):
+            self._start_pending(pending)
+            return
+        self._finalize_move(item, pending)
+
+    def _finalize_move(self, item, pending):
+        san = pending["san"]
         exposed = item["id"] in self._exposed
         if not exposed and not self._is_practice(item):
             self._apply_attempt(item, correct=True, attempts=self._attempt_counts.get(item["id"], 1), candidate_san=san)
-        if first_try and not exposed and self._hint_level == 0:
+        if pending.get("first_try") and not exposed and self._hint_level == 0:
             self.correct_first_try += 1
-        if self._last_uci:
-            self._show_played_move(item, self._last_uci)
-        message = "연습 완료 · 재학습 일정은 유지됩니다" if exposed else f"좋아요! {san}"
+        if pending.get("uci"):
+            self._show_played_move(item, pending["uci"])
+        grade = learning.GRADE_LABELS.get(self._move_grade, self._move_grade)
+        message = ("연습 완료 · 재학습 일정은 유지됩니다" if exposed
+                   else f"좋아요! {san} · 등급 {grade}")
         self._show_feedback(message, self._reason_text(item))
 
     def _show_played_move(self, item, uci):
@@ -845,9 +1030,15 @@ class ReviewPanel(QWidget):
         self.board.show_hint(uci)
 
     def _reveal(self):
-        if not self.queue or self._feedback:
+        if not self.queue or self._feedback or self._pending:
             return
         item = self.queue[0]
+        if self._needs_cause(item):
+            self._start_pending({"kind": "reveal"})
+            return
+        self._finalize_reveal(item)
+
+    def _finalize_reveal(self, item):
         key = item["id"]
         if key not in self._exposed:
             self.revealed += 1
@@ -857,11 +1048,12 @@ class ReviewPanel(QWidget):
                                     candidate_san=self._candidates[-1] if self._candidates else "")
         self._exposed.add(key)
         self.attempted.add(key)
-        uci = _uci_of(item["fen"], self._target(item))
+        learn_san = self._learn_san(item)
+        uci = _uci_of(item["fen"], learn_san)
         if uci:
             self._show_played_move(item, uci)
         note = "연습 모드라 일정은 변경하지 않습니다." if self._is_practice(item) else f"{max(1, self.wrong_due_seconds // 60)}분 뒤 다시 복습합니다. 따라 두는 연습은 일정을 변경하지 않습니다."
-        self._show_feedback(f"추천 수: {self._target(item)}", self._reason_text(item) + "\n" + note)
+        self._show_feedback(f"배울 수: {learn_san}", self._reason_text(item) + "\n" + note)
         self.btn_retry.setVisible(bool(uci))
 
     def _show_feedback(self, title, reason):
@@ -871,6 +1063,19 @@ class ReviewPanel(QWidget):
         self.btn_hint.hide()
         self.btn_give_up.hide()
         self.confidence.hide()
+        self.threat.hide()
+        self.cause.hide()
+        # #239: 후보는 피드백 뒤에만, 접힌 상태로 연다.
+        item = self.queue[0] if self.queue else {}
+        candidates = self._engine_candidates(item) if item else []
+        if candidates:
+            self.lbl_candidates.setText("\n".join(learning.candidate_lines(
+                item["fen"], candidates, self._learn_san(item),
+                item.get("eval_before"), item.get("time_control") or "")))
+            self.btn_candidates.show()
+        else:
+            self.btn_candidates.hide()
+            self.lbl_candidates.hide()
         self.lbl_feedback.setText(title)
         theme.set_state(self.lbl_feedback, "success")
         extras = [x for x in (self._move_warning, self._save_error) if x]
@@ -890,9 +1095,31 @@ class ReviewPanel(QWidget):
     def _reason_text(self, item):
         if self._type(item) == "problem" and item.get("exploration_id"):
             return "탐색에서 직접 지정한 해법입니다. 엔진 최선수로 검증된 수는 아닙니다."
-        if self._type(item) != "mistake":
+        if not self._is_learning_item(item):
             return "실제 기보의 지정 수를 재현하는 연습입니다." if item.get("origin") == "line" else "실수 분석에서 찾은 추천 수입니다."
-        text = f"내 수 {item.get('my_san') or '?'}"
+        text = f"실전에서 둔 수 {item.get('my_san') or '?'}"
+        if self._chosen_san:
+            graded = self._grade_for(item, self._chosen_san)
+            grade = learning.GRADE_LABELS.get(graded["grade"], graded["grade"])
+            text += f"\n내가 고른 수 {self._chosen_san} · 등급 {grade}"
+            if graded.get("diff") is not None:
+                text += f" (엔진 최선수와 차이 {graded['diff']:.2f}폰)"
+        learn_san = self._learn_san(item)
+        best_san = item.get("best_san") or "?"
+        if learn_san and learn_san != best_san:
+            text += (f"\n배울 수 {learn_san} · 엔진 최선수 {best_san} "
+                     "(최선수는 비교용입니다)")
+        else:
+            text += f"\n엔진 최선수 {best_san}"
+        threat = learning.detect_threat(item["fen"], item.get("reply_san") or "")
+        chosen_threat = self.threat.currentData()
+        if chosen_threat:
+            text += (f"\n위협 찾기: 내가 고른 답 "
+                     f"'{learning.THREAT_LABELS.get(chosen_threat, chosen_threat)}' · "
+                     f"국면 판정 '{learning.THREAT_LABELS.get(threat, threat)}'")
+        cause = self.cause.currentData()
+        if cause:
+            text += f"\n원인: {learning.CAUSE_LABELS.get(cause, cause)}"
         if item.get("loss") is not None:
             text += f"\n[엔진] 저장된 평가 손실: {loss_label(item)}"
         from core import curriculum
@@ -908,7 +1135,7 @@ class ReviewPanel(QWidget):
         else:
             text += "\n[엔진] 저장된 상대 응수가 없습니다."
         if len(self._accepted(item)) > 1:
-            text += "\n[엔진] 함께 인정되는 저장된 수: " + ", ".join(self._accepted(item))
+            text += "\n[엔진] 안전 등급 이상으로 인정되는 수: " + ", ".join(self._accepted(item))
         return text
 
     def _open_explore(self):
@@ -1010,7 +1237,11 @@ class ReviewPanel(QWidget):
                     item_type=self._type(item), item_id=item["id"], attempts=attempts,
                     hint_used=hint_used, hint_level=hint_level, revealed=revealed,
                     time_ms=time_ms, confidence=self.confidence.currentData(),
-                    candidate_san=candidate_san, candidates=candidates, grade=grade_name)
+                    candidate_san=candidate_san, candidates=candidates, grade=grade_name,
+                    move_grade=self._move_grade,
+                    threat_choice=self.threat.currentData() or "",
+                    cause=self.cause.currentData() or "",
+                    learn_san=self._learn_san(item))
                 saved = True
                 break
             except Exception as exc:  # 재시도 후에도 실패하면 아래에서 표시
@@ -1018,17 +1249,17 @@ class ReviewPanel(QWidget):
         if not saved:
             self._save_error = (f"시도 기록 저장에 실패했어요 ({last_exc}). "
                                 "복습 일정은 갱신하지 않았습니다. 다음에 다시 만나면 다시 기록됩니다.")
-            self.session_results.append({"theme": item.get("theme") or "tactic", "grade": grade_name, "revealed": revealed})
+            self.session_results.append({"theme": item.get("theme") or "tactic", "grade": grade_name, "revealed": revealed, "move_grade": self._move_grade, "cause": self.cause.currentData() or ""})
             return
         update = db.update_mistake_sr if self._type(item) == "mistake" else db.update_problem_sr
         try:
             update(item["id"], state, first_try=(grade_name == "first_try"))
         except Exception as exc:
             self._save_error = f"시도 기록은 저장됐지만 복습 일정 갱신에 실패했어요 ({exc})."
-            self.session_results.append({"theme": item.get("theme") or "tactic", "grade": grade_name, "revealed": revealed})
+            self.session_results.append({"theme": item.get("theme") or "tactic", "grade": grade_name, "revealed": revealed, "move_grade": self._move_grade, "cause": self.cause.currentData() or ""})
             return
         item.update(vars(state))
-        self.session_results.append({"theme": item.get("theme") or "tactic", "grade": grade_name, "revealed": revealed})
+        self.session_results.append({"theme": item.get("theme") or "tactic", "grade": grade_name, "revealed": revealed, "move_grade": self._move_grade, "cause": self.cause.currentData() or ""})
 
     def _apply(self, item, grade, first_try=False):
         state = sr_mod.review_state(db.row_to_sr(item), grade, self.wrong_due_seconds)

@@ -1752,11 +1752,13 @@ def _audit_screening_queue(cfg, on_progress=None, is_cancelled=None, *, max_seco
                             best_line=res.best_line, reply_line=res.reply_line,
                             mate_before=res.mate_before, mate_after=res.mate_after,
                             theme=theme, explanation=curriculum.explain(raw, theme),
-                            analysis_stage="audit_confirmed")
+                            analysis_stage="audit_confirmed",
+                            candidates=res.candidates, learn_san=res.learn_san,
+                            forced=res.forced)
                         if mid and res.best_san:
                             db.add_problem(
                                 fen=item["fen"], context_sans=item.get("context_sans") or "",
-                                target_san=res.best_san, source_game_id=item["game_id"],
+                                target_san=res.learn_san or res.best_san, source_game_id=item["game_id"],
                                 source=item["source"], ply=item["ply"],
                                 origin="mistake", mistake_id=mid)
                     # 확정 손실로 의사결정 통계를 교체한다(스크리닝 값과 섞지 않음).
@@ -2075,13 +2077,15 @@ def _analyze_mistakes_impl(
                                 mate_after=res.mate_after,
                                 theme=theme,
                                 explanation=curriculum.explain(item, theme),
+                                candidates=res.candidates, learn_san=res.learn_san,
+                                forced=res.forced,
                             )
                             stats["mistakes"] += 0 if mid == 0 else 1
                             if mid and res.best_san:
                                 pid = db.add_problem(
                                     fen=ln.fen_before,
                                     context_sans=ln.context_sans,
-                                    target_san=res.best_san,
+                                    target_san=res.learn_san or res.best_san,
                                     source_game_id=gid,
                                     source=gsource,
                                     ply=ln.ply,

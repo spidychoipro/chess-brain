@@ -100,6 +100,7 @@ class LearningTests(unittest.TestCase):
         mid = self.mistake()
         panel = self.panel(mid)
         panel._reveal()
+        panel.cause.setCurrentIndex(panel.cause.findData('missed'))  # #236 원인 찍기 뒤에 기록/공개
         first = db.get_mistake(mid)
         self.assertAlmostEqual(first['due_at'] - utils.now_ts(), 600, delta=2)
         panel._show_current()
@@ -114,6 +115,7 @@ class LearningTests(unittest.TestCase):
         mid = self.mistake()
         panel = self.panel(mid)
         panel._on_move('d4')
+        panel.cause.setCurrentIndex(panel.cause.findData('missed'))
         self.assertEqual(db.get_mistake(mid)['correct'], 1)
         self.assertEqual(panel.done, 0)
         self.assertTrue(panel._feedback)
@@ -125,6 +127,7 @@ class LearningTests(unittest.TestCase):
         panel = self.panel(mid)
         panel._on_move('Nf3')
         panel._on_move('e4')
+        panel.cause.setCurrentIndex(panel.cause.findData('missed'))
         self.assertEqual(db.recent_review_stats()['first_try'], 0)
 
     def test_practice_never_changes_schedule_or_statistics(self):
@@ -140,6 +143,7 @@ class LearningTests(unittest.TestCase):
     def test_replay_forward_and_backward(self):
         panel = self.panel(self.mistake())
         panel._reveal()
+        panel.cause.setCurrentIndex(panel.cause.findData('missed'))
         panel._start_replay(False)
         panel._step_replay(1)
         self.assertEqual(panel.board.board.piece_at(chess.A3), chess.Piece(chess.PAWN, chess.WHITE))
