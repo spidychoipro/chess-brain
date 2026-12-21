@@ -146,7 +146,7 @@ def open_and_watch(
     result: Dict[str, Any] = {
         "ok": False, "complete": False, "error": "",
         "games": 0, "new_games": 0, "problems": 0, "files": 0,
-        "bot_games": 0, "human_games": 0, "unknown_games": 0,
+        "bot_games": 0, "human_games": 0, "coach_games": 0, "unknown_games": 0,
         "skipped_variant": 0, "errors": 0,
     }
     if not username:
@@ -236,7 +236,7 @@ def open_and_watch(
             _note(f"새 다운로드 감지: {name} — 가져오는 중…")
             stats = import_file(path)
             for key in ("games", "new_games", "problems", "bot_games",
-                        "human_games", "unknown_games", "skipped_variant",
+                        "human_games", "coach_games", "unknown_games", "skipped_variant",
                         "errors"):
                 result[key] += int(stats.get(key) or 0)
             result["files"] += 1

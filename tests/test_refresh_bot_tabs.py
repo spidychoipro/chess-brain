@@ -169,10 +169,10 @@ class RefreshBotTabsTests(unittest.TestCase):
         self.assertEqual(result['bot_tab_status'], 'complete')
         self.assertEqual(result['bot_tab_games'], 2)
         counts = db.game_classification_counts()
-        # 실시간+일일=사람 3, 봇=2, 코치=봇 1(출처 coach-tab). 합은 확보와 같다.
-        self.assertEqual(counts, {'total': 6, 'human': 3, 'bot': 3,
-                                  'unknown': 0})
-        self.assertEqual(counts['human'] + counts['bot']
+        # 실시간+일일=사람 3, 봇=2, 코치=1(별도 분류). 합은 확보와 같다.
+        self.assertEqual(counts, {'total': 6, 'human': 3, 'bot': 2,
+                                  'coach': 1, 'unknown': 0})
+        self.assertEqual(counts['human'] + counts['bot'] + counts['coach']
                          + counts['unknown'], counts['total'])
         state = history_download.load_state()
         self.assertEqual(state['status'], 'complete')
@@ -190,7 +190,8 @@ class RefreshBotTabsTests(unittest.TestCase):
         again = history_download.download_all_history(CFG, driver=driver)
         self.assertTrue(again['complete'], again)
         self.assertIn(('bot', 1), driver.goto_calls)
-        self.assertEqual(db.game_classification_counts()['bot'], 3)  # 봇2+코치1
+        counts = db.game_classification_counts()
+        self.assertEqual((counts['bot'], counts['coach']), (2, 1))
         self.assertEqual(db.game_classification_counts()['total'], 6)
 
     def test_bot_tab_failure_is_partial_not_complete(self):
@@ -312,7 +313,7 @@ class EmptyCoachTabTests(RefreshBotTabsTests):
         self.assertEqual(result['tab_counts']['coach'], 0)
         self.assertEqual(result['cumulative_downloaded_games'], 5)
         counts = db.game_classification_counts()
-        self.assertEqual(counts, {'total': 5, 'human': 3, 'bot': 2,
+        self.assertEqual(counts, {'total': 5, 'human': 3, 'bot': 2, 'coach': 0,
                                   'unknown': 0})
 
 

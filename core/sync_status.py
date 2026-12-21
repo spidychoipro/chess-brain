@@ -63,6 +63,7 @@ def build_snapshot(
     total = _int(counts.get("total"))
     human = _int(counts.get("human"))
     bot_count = _int(counts.get("bot"))
+    coach_count = _int(counts.get("coach"))
     unknown = _int(counts.get("unknown"))
 
     def expected(result_key: str, previous_key: str) -> Optional[int]:
@@ -164,6 +165,7 @@ def build_snapshot(
         "total": total,
         "human": human,
         "bot": bot_count,
+        "coach": coach_count,
         "unknown": unknown,
         "expected_total": expected_total,
         "expected_human": expected_human,
@@ -191,6 +193,7 @@ def format_snapshot(snapshot: Dict[str, Any], *, compact: bool = False) -> str:
     total = _int(snapshot.get("total"))
     human = _int(snapshot.get("human"))
     bot = _int(snapshot.get("bot"))
+    coach = _int(snapshot.get("coach"))
     unknown = _int(snapshot.get("unknown"))
     expected_total = snapshot.get("expected_total")
     expected_human = snapshot.get("expected_human")
@@ -200,7 +203,7 @@ def format_snapshot(snapshot: Dict[str, Any], *, compact: bool = False) -> str:
         expected = f"/{expected_total}" if expected_total is not None else ""
         status = "전체 확보 완료" if snapshot.get("complete") else "전체 확보 미완료"
         text = (f"{status} · 확보 {total}{expected}판 "
-                f"(사람 {human} · 봇 {bot} · 모름 {unknown})")
+                f"(사람 {human} · 봇 {bot} · 코치 {coach} · 모름 {unknown})")
         if snapshot.get("history_download_recommended"):
             text += " · 공식 전체 다운로드 권장"
         return text
@@ -208,7 +211,8 @@ def format_snapshot(snapshot: Dict[str, Any], *, compact: bool = False) -> str:
     lines = [
         f"확보 현황: 전체 {_expected_text(total, expected_total)}",
         f"사람 {_expected_text(human, expected_human)} · "
-        f"봇 {_expected_text(bot, expected_bot)} · 분류 모름 {unknown}판",
+        f"봇 {_expected_text(bot, expected_bot)} · 코치 {coach}판 · "
+        f"분류 모름 {unknown}판",
     ]
     if unknown and snapshot.get("bot_tab_status") == "complete":
         lines.append(

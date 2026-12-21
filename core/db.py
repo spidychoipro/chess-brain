@@ -60,7 +60,7 @@ CREATE TABLE IF NOT EXISTS games (
 
 CREATE TABLE IF NOT EXISTS game_classification_provenance (
     game_id TEXT PRIMARY KEY,
-    opponent_type TEXT NOT NULL CHECK(opponent_type IN ('bot','human','unknown')),
+    opponent_type TEXT NOT NULL CHECK(opponent_type IN ('bot','human','coach','unknown')),
     classification_source TEXT NOT NULL DEFAULT '',
     opponent_name TEXT DEFAULT '',
     opponent_id TEXT DEFAULT '',
@@ -626,13 +626,7 @@ def _migrate(conn: sqlite3.Connection) -> None:
                 conn.execute(f"ALTER TABLE {table} ADD COLUMN {name} {definition}")
     # #225: 봇/사람 분류 provenance. 기간 한정 봇이 사라져도 가져오기
     # 시점 분류가 남도록 additive 테이블로 둔다 (기존 CHECK 재구축 없음).
-    conn.execute(
-        "CREATE TABLE IF NOT EXISTS game_classification_provenance ("
-        "game_id TEXT PRIMARY KEY, "
-        "opponent_type TEXT NOT NULL CHECK(opponent_type IN ('bot','human','unknown')), "
-        "classification_source TEXT NOT NULL DEFAULT '', "
-        "opponent_name TEXT DEFAULT '', opponent_id TEXT DEFAULT '', "
-        "confidence REAL DEFAULT 0.0, observed_at INTEGER NOT NULL)")
+    _ensure_provenance(conn)
     if ver < 3:
         conn.execute("INSERT OR IGNORE INTO schema_version(version, applied_at) VALUES (3, ?)", (now_ts(),))
     if ver < 2:
@@ -1111,11 +1105,46 @@ def canonical_game_ids() -> set:
 _PROVENANCE_DDL = (
     "CREATE TABLE IF NOT EXISTS game_classification_provenance ("
     "game_id TEXT PRIMARY KEY, "
-    "opponent_type TEXT NOT NULL CHECK(opponent_type IN ('bot','human','unknown')), "
+    "opponent_type TEXT NOT NULL CHECK(opponent_type IN ('bot','human','coach','unknown')), "
     "classification_source TEXT NOT NULL DEFAULT '', "
     "opponent_name TEXT DEFAULT '', opponent_id TEXT DEFAULT '', "
     "confidence REAL DEFAULT 0.0, observed_at INTEGER NOT NULL)")
 
+
+
+def _ensure_provenance(conn) -> None:
+    """provenance 테이블을 보장하고 코치 분류 마이그레이션을 적용한다.
+
+    코치 대국은 봇과 별도 분류(coach)다 (2026-12-21 사용자 결정).
+    옛 CHECK(bot/human/unknown) 테이블은 재구축하고, 코치 탭 출처로
+    봇에 분류됐던 기존 대국은 coach로 옮긴다. 분석 버킷
+    (games.source)은 기존대로 bot이라 분석 대상은 바뀌지 않는다.
+    """
+    conn.execute(_PROVENANCE_DDL)
+    row = conn.execute(
+        "SELECT sql FROM sqlite_master WHERE type='table' "
+        "AND name='game_classification_provenance'").fetchone()
+    sql = (row[0] if row else "") or ""
+    if "'coach'" not in sql:
+        conn.execute(
+            "CREATE TABLE game_classification_provenance_new ("
+            "game_id TEXT PRIMARY KEY, "
+            "opponent_type TEXT NOT NULL CHECK(opponent_type IN "
+            "('bot','human','coach','unknown')), "
+            "classification_source TEXT NOT NULL DEFAULT '', "
+            "opponent_name TEXT DEFAULT '', opponent_id TEXT DEFAULT '', "
+            "confidence REAL DEFAULT 0.0, observed_at INTEGER NOT NULL)")
+        conn.execute(
+            "INSERT INTO game_classification_provenance_new "
+            "SELECT * FROM game_classification_provenance")
+        conn.execute("DROP TABLE game_classification_provenance")
+        conn.execute(
+            "ALTER TABLE game_classification_provenance_new "
+            "RENAME TO game_classification_provenance")
+    conn.execute(
+        "UPDATE game_classification_provenance SET opponent_type='coach' "
+        "WHERE opponent_type='bot' "
+        "AND classification_source LIKE '%:coach-tab'")
 
 def record_game_classification(game_id, opponent_type, classification_source="",
                                opponent_name="", opponent_id="",
@@ -1128,13 +1157,13 @@ def record_game_classification(game_id, opponent_type, classification_source="",
     unknown만 이후의 명시 근거로 해소할 수 있다. 실제로 썼으면 True.
     """
     otype = str(opponent_type or "unknown").strip().lower()
-    if otype not in ("bot", "human", "unknown"):
+    if otype not in ("bot", "human", "coach", "unknown"):
         otype = "unknown"
     if confidence is None:
         confidence = 0.0 if otype == "unknown" else 0.8
     conn = connect()
     try:
-        conn.execute(_PROVENANCE_DDL)
+        _ensure_provenance(conn)
         row = conn.execute(
             "SELECT opponent_type FROM game_classification_provenance WHERE game_id=?",
             (game_id,)).fetchone()
@@ -1153,10 +1182,12 @@ def record_game_classification(game_id, opponent_type, classification_source="",
             (game_id, otype, str(classification_source or ""),
              str(opponent_name or ""), str(opponent_id or ""),
              float(confidence), int(observed_at or now_ts())))
-        if otype in ("bot", "human"):
-            # 분석 버킷(games.source)도 확정 분류와 맞춘다.
+        if otype in ("bot", "human", "coach"):
+            # 분석 버킷(games.source)은 bot/human뿐이다. 코치 대국은
+            # 기존처럼 bot 버킷에서 분석하고 분류 표시만 coach로 분리한다.
+            bucket = "bot" if otype == "coach" else otype
             conn.execute("UPDATE games SET source=? WHERE game_id=?",
-                         (otype, game_id))
+                         (bucket, game_id))
         conn.commit()
         return True
     finally:
@@ -1170,7 +1201,7 @@ def game_classification(game_id) -> Dict[str, Any]:
     """
     conn = connect()
     try:
-        conn.execute(_PROVENANCE_DDL)
+        _ensure_provenance(conn)
         row = conn.execute(
             "SELECT * FROM game_classification_provenance WHERE game_id=?",
             (game_id,)).fetchone()
@@ -1188,7 +1219,7 @@ def game_classifications() -> Dict[str, str]:
     """game_id -> opponent_type 전체 맵 (동기화 중 게임마다 조회 금지, #209)."""
     conn = connect()
     try:
-        conn.execute(_PROVENANCE_DDL)
+        _ensure_provenance(conn)
         return {r["game_id"]: r["opponent_type"] for r in conn.execute(
             "SELECT game_id, opponent_type FROM game_classification_provenance")}
     finally:
@@ -1213,13 +1244,13 @@ def game_classification_counts() -> Dict[str, int]:
     """
     conn = connect()
     try:
-        conn.execute(_PROVENANCE_DDL)
+        _ensure_provenance(conn)
         rows = conn.execute(
             "SELECT COALESCE(p.opponent_type, 'unknown') AS opponent_type, "
             "COUNT(*) AS c FROM games g "
             "LEFT JOIN game_classification_provenance p ON p.game_id=g.game_id "
             "GROUP BY COALESCE(p.opponent_type, 'unknown')").fetchall()
-        counts = {"total": 0, "human": 0, "bot": 0, "unknown": 0}
+        counts = {"total": 0, "human": 0, "bot": 0, "coach": 0, "unknown": 0}
         for row in rows:
             kind = row["opponent_type"] if row["opponent_type"] in counts else "unknown"
             counts[kind] += int(row["c"] or 0)
@@ -2379,7 +2410,7 @@ def migrate_game_identity(old_id, new_id, signatures):
         conn.execute("UPDATE games SET game_id=? WHERE game_id=?", (new_id, old_id))
         conn.execute("UPDATE problems SET source_game_id=? WHERE source_game_id=?", (new_id, old_id))
         conn.execute("UPDATE mistakes SET source_game_id=? WHERE source_game_id=?", (new_id, old_id))
-        conn.execute(_PROVENANCE_DDL)
+        _ensure_provenance(conn)
         conn.execute("UPDATE OR IGNORE game_classification_provenance SET game_id=? WHERE game_id=?", (new_id, old_id))
         conn.commit()
     finally:
