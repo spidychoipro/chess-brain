@@ -242,7 +242,8 @@ class CountFirstTests(unittest.TestCase):
                     'problems': 0, 'error': '', 'games_listed': 3,
                     'games_known': 3, 'games_missing': 0, 'failed': 0}
 
-        # 완료 기록을 7시간 전으로 돌려 6시간 게이트를 지난 자동 동기화.
+        # 완료 기록을 7시간 전으로 돌려도 확보/분류가 정확히 맞으면
+        # 자동 동기화는 브라우저를 열지 않는다.
         state = history_download.load_state()
         state['updated_at'] = (
             datetime.now() - timedelta(hours=7)).isoformat(timespec='seconds')
@@ -251,9 +252,20 @@ class CountFirstTests(unittest.TestCase):
                 patch.object(history_download, 'download_all_history',
                              fake_history):
             pipeline.auto_catch_up(CFG, fetch_all=True)
+        self.assertEqual(calls, [])
+
+        # 개수가 어긋나면(새 대국) count_first로 브라우저 확인한다.
+        mismatch = {'total': 7, 'human': 4, 'bot': 2, 'coach': 1,
+                    'unknown': 0}
+        with patch.object(chesscom, 'reconcile_archives', fake_reconcile), \
+                patch.object(history_download, 'download_all_history',
+                             fake_history), \
+                patch.object(db, 'game_classification_counts',
+                             return_value=mismatch):
+            pipeline.auto_catch_up(CFG, fetch_all=True)
         self.assertEqual(len(calls), 1)
         self.assertTrue(calls[0].get('count_first'))
-        self.assertEqual(calls[0].get('db_counts')['total'], 6)
+        self.assertEqual(calls[0].get('db_counts')['total'], 7)
 
         calls.clear()
         with patch.object(history_download, 'download_all_history',

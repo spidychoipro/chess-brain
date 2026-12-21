@@ -100,6 +100,37 @@ class AutoHistoryBrowserGateTests(unittest.TestCase):
         self.run_auto(fetch_all=True)
         self.assertEqual(len(self.calls), 1)
 
+    def test_old_exact_complete_never_reopens_browser(self):
+        # 전부 가져온 뒤에는 완료 기록이 오래돼도 브라우저를 띄우지 않는다.
+        old = datetime.now() - timedelta(days=3)
+        self.save_state(updated_at=old.isoformat(timespec='seconds'))
+        counts = {'total': 450, 'human': 373, 'bot': 77, 'coach': 0,
+                  'unknown': 0}
+        with patch.object(db, 'game_classification_counts',
+                          return_value=counts):
+            result = self.run_auto(fetch_all=True)
+        self.assertEqual(self.calls, [])
+        self.assertTrue(result['full_complete'], result)
+        self.assertTrue(result['completeness']['complete'], result)
+
+    def test_old_complete_new_human_game_reopens_for_incremental(self):
+        # 새 사람 대국이 아카이브로 먼저 들어오면 개수가 어긋나
+        # 봇/코치까지 브라우저로 확인한다.
+        old = datetime.now() - timedelta(days=3)
+        self.save_state(updated_at=old.isoformat(timespec='seconds'))
+        counts = {'total': 451, 'human': 374, 'bot': 77, 'coach': 0,
+                  'unknown': 0}
+        with patch.object(db, 'game_classification_counts',
+                          return_value=counts):
+            self.run_auto(fetch_all=True)
+        self.assertEqual(len(self.calls), 1)
+
+    def test_recent_running_state_does_not_reopen(self):
+        self.save_state(status='running', error='')
+        result = self.run_auto(fetch_all=True)
+        self.assertEqual(self.calls, [])
+        self.assertFalse(result['full_complete'], result)
+
     def test_tabbed_complete_count_mismatch_waits_an_hour(self):
         self.save_state()
         counts = {'total': 377, 'human': 285, 'bot': 77, 'coach': 0,
