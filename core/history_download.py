@@ -687,11 +687,21 @@ def import_download_file(path: Path, cfg: Dict[str, Any], on_progress=None,
 def run_download_loop(driver, cfg: Dict[str, Any], *, ingest_file=None,
                       on_progress=None, is_cancelled=None,
                       max_pages: int = MAX_PAGES,
-                      force_bot_tab: bool = True) -> Dict[str, Any]:
+                      force_bot_tab: bool = True,
+                      count_first: bool = False,
+                      db_counts=None,
+                      preimported_new_games: int = 0) -> Dict[str, Any]:
     """페이지 단위 전체 선택+다운로드를 끝까지 반복한다. 체크포인트 재개.
 
     완료 기록이 있어도 이 함수를 직접 실행하면 처음부터 다시 받는다.
     모두 탭 뒤 봇 탭 확인(force_bot_tab)까지 끝나야 complete다.
+
+    ``count_first``는 자동 동기화 전용이다. 이전 완료 기록·DB 확보/
+    분류 수·지금 읽은 전체 총판수가 모두 일치하면 탭 패스를 생략하고,
+    총판수만 늘었으면 각 탭에서 이미 아는 대국이 섞인 페이지까지만
+    받아 새 대국만 확인한다(최신순 목록 전제, 최종 개수가 늘어난
+    만큼과 맞지 않으면 완료로 만들지 않는다). 수동 실행은 기본값
+    False라 언제나 강제 재실행이다.
     """
     username = (cfg_mod.get(cfg, "chesscom.username", "") or "").strip()
     result: Dict[str, Any] = {
@@ -709,6 +719,7 @@ def run_download_loop(driver, cfg: Dict[str, Any], *, ingest_file=None,
         "tab_counts": {}, "tab_statuses": {},
         "live_tab_games": 0, "daily_tab_games": 0,
         "coach_tab_games": 0, "tabbed_download": False,
+        "count_first_skipped": False, "incremental": False,
     }
     if not username:
         result["error"] = "설정에서 chess.com 아이디를 먼저 입력하세요."
@@ -720,6 +731,8 @@ def run_download_loop(driver, cfg: Dict[str, Any], *, ingest_file=None,
                 is_cancelled=is_cancelled, trusted_official=True)
 
     state = load_state()
+    prev_state = state if isinstance(state, dict) else {}
+    incremental_delta = None
     if state.get("username") != username or state.get("status") == "complete":
         state = {"username": username, "status": "running", "next_page": 1,
                  "pages_done": 0, "file_hashes": [],
@@ -994,6 +1007,7 @@ def run_download_loop(driver, cfg: Dict[str, Any], *, ingest_file=None,
         entry.setdefault("games", 0)
         entry.setdefault("pages", 0)
         entry.setdefault("hashes", [])
+        entry.setdefault("new_games", 0)
         entry["error"] = ""
         tab_hashes = set(entry.get("hashes") or [])
         start = max(1, int(entry.get("next_page") or 1))
@@ -1177,11 +1191,22 @@ def run_download_loop(driver, cfg: Dict[str, Any], *, ingest_file=None,
             if key == "bot":
                 result["bot_tab_new_games"] += int(
                     stats.get("new_games") or 0)
+            page_new = int(stats.get("new_games") or 0)
+            entry["new_games"] = int(entry.get("new_games") or 0) + page_new
             result["downloaded_games"] += page_games
-            result["cumulative_downloaded_games"] += page_games
+            # 증분 확인에서는 entry["games"]가 이전 탭 총수에서 시작하므로
+            # 누적도 새로 들어온 만큼만 늘린다. 실제 받은 파일 판수는
+            # downloaded_games에 그대로 남는다.
+            if "incremental_base" in entry:
+                result["cumulative_downloaded_games"] += page_new
+            else:
+                result["cumulative_downloaded_games"] += page_games
             result["downloaded_files"] += 1
             result["pages_done"] += 1
-            entry["games"] = int(entry.get("games") or 0) + page_games
+            if "incremental_base" in entry:
+                entry["games"] = int(entry.get("games") or 0) + page_new
+            else:
+                entry["games"] = int(entry.get("games") or 0) + page_games
             entry["pages"] = int(entry.get("pages") or 0) + 1
             entry["next_page"] = page + 1
             entry["hashes"] = sorted(tab_hashes)
@@ -1194,6 +1219,20 @@ def run_download_loop(driver, cfg: Dict[str, Any], *, ingest_file=None,
                   f"일일 {result['tab_counts'].get('daily', 0)} · "
                   f"봇 {result['tab_counts'].get('bot', 0)} · "
                   f"코치 {result['tab_counts'].get('coach', 0)})")
+            if (incremental_delta is not None and page_games > 0
+                    and page_new < page_games):
+                # 최신순 목록에서 이미 아는 대국이 섞인 페이지를 만났다.
+                # 그보다 오래된 페이지는 이전 완료 기록으로 이미 확보·
+                # 분류가 끝난 구간이라 더 받지 않는다. 새 대국 총합이
+                # 늘어난 총판수와 맞는지는 _run_tabbed_download가
+                # 마지막에 대조하므로, 삭제+추가 같은 어긋남은 여기서
+                # 완료로 굳지 않는다.
+                entry["status"] = "complete"
+                _sync_tab_result()
+                _checkpoint("running", 1)
+                _note(f"{label} 탭 증분 확인 완료 · 새 대국 "
+                      f"{entry['new_games']}판 · 탭 총 {entry['games']}판")
+                return ""
             snap = driver.snapshot()
             if not snap.get("next_available"):
                 entry["status"] = "complete"
@@ -1284,6 +1323,13 @@ def run_download_loop(driver, cfg: Dict[str, Any], *, ingest_file=None,
                 "읽지 못한 상태라 완료로 처리하지 않습니다. 공식 전체 "
                 "다운로드를 다시 실행하세요.")
         if not result["reconciled"]:
+            if incremental_delta is not None:
+                # 증분 확인으로 설명되지 않는 변화(삭제+추가, 변종 등)다.
+                # 증분 탭 상태를 남기면 다음 실행이 그 구간을 건너뛰므로
+                # 비워서 다음에는 전체 탭 패스로 확인하게 한다.
+                tab_statuses.clear()
+                result["tab_statuses"] = tab_statuses
+                _sync_tab_result()
             return False, (
                 f"탭 합계가 전체 총판수와 맞지 않습니다. {breakdown}, "
                 f"전체 {expected}판. 일부 탭이 겹치거나 빠졌을 수 있어 "
@@ -1291,6 +1337,113 @@ def run_download_loop(driver, cfg: Dict[str, Any], *, ingest_file=None,
         _note(f"탭 합계 대조 완료 · {breakdown} · 전체 {expected}판")
         return True, ""
 
+
+    def _count_first_skip():
+        """개수 일치 시 완료 결과, 증분이면 None(탭 패스 준비), 아니면 None.
+
+        이전 완료 기록·DB 확보/분류·지금 총판수가 모두 맞아야만
+        생략/증분으로 간다. 하나라도 어긋나면 기존 전체 탭 패스다.
+        """
+        nonlocal incremental_delta
+        prev = prev_state
+        if prev.get("status") != "complete":
+            return None
+        if prev.get("username") != username:
+            return None
+        if prev.get("bot_tab_status") != "complete":
+            return None
+        prev_statuses = prev.get("tab_statuses")
+        if not isinstance(prev_statuses, dict):
+            return None
+        for key, _label in _TAB_SPECS:
+            if (prev_statuses.get(key) or {}).get("status") != "complete":
+                return None
+        prev_counts = prev.get("tab_counts")
+        if not isinstance(prev_counts, dict):
+            return None
+        try:
+            counts = {key: int(prev_counts[key]) for key, _ in _TAB_SPECS}
+            prev_total = int(prev["expected_total"])
+            current_total = int(result["expected_total"])
+        except (KeyError, TypeError, ValueError):
+            return None
+        if sum(counts.values()) != prev_total:
+            return None
+        if not isinstance(db_counts, dict):
+            return None
+        try:
+            db_total = int(db_counts["total"])
+            db_human = int(db_counts["human"])
+            db_bot = int(db_counts["bot"])
+            db_coach = int(db_counts["coach"])
+            db_unknown = int(db_counts["unknown"])
+        except (KeyError, TypeError, ValueError):
+            return None
+        # 자동 동기화는 사람 아카이브 대조가 먼저 돌아 새 사람 대국이
+        # 이미 DB에 들어와 있을 수 있다. 그만큼은 DB가 이전 완료
+        # 기록보다 많은 게 정상이라 따로 셈에 넣는다.
+        preimported = max(0, int(preimported_new_games or 0))
+        if db_total != prev_total + preimported or db_unknown != 0:
+            return None
+        if db_human != counts["live"] + counts["daily"] + preimported:
+            return None
+        if db_bot != counts["bot"] or db_coach != counts["coach"]:
+            return None
+        delta = current_total - prev_total
+        if delta < preimported:
+            return None
+        if delta > preimported:
+            # 새 대국만 늘어난 경우: 탭 총수를 이전 값에서 시작해
+            # 경계 페이지까지만 받는 증분 패스로 준비한다.
+            incremental_delta = delta - preimported
+            result["incremental"] = True
+            tab_statuses.clear()
+            for key, _label in _TAB_SPECS:
+                tab_statuses[key] = {
+                    "status": "pending", "next_page": 1,
+                    "games": counts[key], "pages": 0, "hashes": [],
+                    "new_games": 0, "incremental_base": counts[key],
+                    "error": "",
+                }
+            if preimported:
+                # 아카이브로 먼저 들어온 새 사람 대국은 실시간 탭 몫으로
+                # 셈한다(일일이어도 사람 합계는 같다).
+                tab_statuses["live"]["games"] += preimported
+                tab_statuses["live"]["incremental_base"] += preimported
+            result["tab_statuses"] = tab_statuses
+            result["cumulative_downloaded_games"] = prev_total + preimported
+            result["pages_done"] = 0
+            _sync_tab_result()
+            _note(f"새 대국 {delta}판 중 {incremental_delta}판만 "
+                  f"탭별 첫 구간에서 확인합니다 "
+                  f"(전체 {prev_total}→{current_total}판).")
+            return None
+        if preimported:
+            counts = dict(counts)
+            counts["live"] += preimported
+        result["ok"] = True
+        result["complete"] = True
+        result["reconciled"] = True
+        result["count_first_skipped"] = True
+        result["tabbed_download"] = True
+        result["tab_counts"] = counts
+        result["tab_statuses"] = prev_statuses
+        result["bot_tab_status"] = "complete"
+        result["bot_tab_games"] = counts["bot"]
+        result["bot_tab_pages"] = int(prev.get("bot_tab_pages") or 0)
+        result["live_tab_games"] = counts["live"]
+        result["daily_tab_games"] = counts["daily"]
+        result["coach_tab_games"] = counts["coach"]
+        result["cumulative_downloaded_games"] = current_total
+        result["pages_done"] = int(prev.get("pages_done") or 0)
+        # _checkpoint가 result의 탭 상태를 쓰므로 state 쪽 참조도 맞춘다.
+        state["tab_statuses"] = prev_statuses
+        _checkpoint("complete", 1)
+        _note(f"대국 수가 그대로라 전체 다운로드를 생략합니다 · "
+              f"전체 {current_total}판 · 실시간 {counts['live']} · "
+              f"일일 {counts['daily']} · 봇 {counts['bot']} · "
+              f"코치 {counts['coach']}")
+        return result
 
     keep_open = False
     try:
@@ -1318,6 +1471,10 @@ def run_download_loop(driver, cfg: Dict[str, Any], *, ingest_file=None,
         # 읽고, 실시간/일일/봇/코치 탭을 각각 받아 탭 출처로
         # 분류를 확정한다. 탭 합계가 전체와 맞아야 완료다.
         if callable(getattr(driver, "ensure_tab_view", None)):
+            if count_first:
+                skipped = _count_first_skip()
+                if skipped is not None:
+                    return skipped
             done, error = _run_tabbed_download(state.get("expected_total"))
             if error == "login":
                 result["needs_login"] = True
@@ -2551,7 +2708,10 @@ class CdpHistoryDriver:
 
 def download_all_history(cfg: Dict[str, Any], on_progress=None,
                          is_cancelled=None, driver=None,
-                         force_bot_tab: bool = True) -> Dict[str, Any]:
+                         force_bot_tab: bool = True,
+                         count_first: bool = False,
+                         db_counts=None,
+                         preimported_new_games: int = 0) -> Dict[str, Any]:
     """공식 전체 다운로드 진입점. 드라이버 주입은 테스트용이다.
 
     완료 기록이 있어도 직접 실행하면 탭별 다운로드와 봇 탭 확인까지
@@ -2561,4 +2721,6 @@ def download_all_history(cfg: Dict[str, Any], on_progress=None,
     driver = driver or CdpHistoryDriver(cfg)
     return run_download_loop(driver, cfg, on_progress=on_progress,
                              is_cancelled=is_cancelled,
-                             force_bot_tab=force_bot_tab)
+                             force_bot_tab=force_bot_tab,
+                             count_first=count_first, db_counts=db_counts,
+                             preimported_new_games=preimported_new_games)

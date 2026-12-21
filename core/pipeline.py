@@ -1172,9 +1172,18 @@ def _auto_catch_up_impl(
                     "error": result["error"]}
         _note(on_progress,
               f"공식 전체 다운로드로 봇 대국을 확인합니다: {reason}")
+        try:
+            db_counts = db.game_classification_counts()
+        except Exception:
+            db_counts = None
+        # 자동 동기화 전용 개수 먼저 확인: 이전 완료 기록·DB 확보/분류·
+        # 지금 총판수가 같으면 탭 패스를 생략하고, 새 대국만 늘었으면
+        # 경계 페이지까지만 받는다. 수동 버튼(pipeline.download_all_history)은
+        # count_first를 켜지 않아 언제나 강제 재실행이다.
         hist = history_download.download_all_history(
             cfg, on_progress=on_progress, is_cancelled=is_cancelled,
-            force_bot_tab=True)
+            force_bot_tab=True, count_first=True, db_counts=db_counts,
+            preimported_new_games=int(result.get("new_games") or 0))
         result["new_games"] += int(hist.get("new_games") or 0)
         result["bot_new_games"] += int(
             hist.get("bot_tab_new_games")
@@ -1183,7 +1192,8 @@ def _auto_catch_up_impl(
         for field in ("bot_tab_status", "bot_tab_games", "bot_tab_error",
                       "tab_counts", "tab_statuses", "live_tab_games",
                       "daily_tab_games", "coach_tab_games",
-                      "tabbed_download"):
+                      "tabbed_download", "count_first_skipped",
+                      "incremental"):
             if hist.get(field) is not None:
                 result[field] = hist[field]
         result["problems"] += int(hist.get("problems") or 0)
