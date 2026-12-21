@@ -242,6 +242,34 @@ def _opponent_name(headers, username: str) -> str:
     return ""
 
 
+def _is_empty_game_chunk(game) -> bool:
+    """수순도 신원 헤더도 없는 빈 PGN 덩어리인지 판정한다.
+
+    선수/날짜/링크가 있는 0수 대국(중단 대국 등)은 실제 대국이므로
+    False다. python-chess 기본값('?', '????.??.??', '*')과 명시적
+    빈 문자열은 신원이 없는 것으로 본다.
+    """
+    try:
+        if next(iter(game.mainline_moves()), None) is not None:
+            return False
+    except Exception:
+        return False
+    headers = game.headers
+
+    def blank(key, *defaults):
+        return (headers.get(key) or "").strip() in ("",) + defaults
+
+    return (
+        blank("White", "?")
+        and blank("Black", "?")
+        and blank("Result", "*")
+        and blank("Date", "????.??.??")
+        and blank("UTCDate", "????.??.??")
+        and not (headers.get("Link") or "").strip()
+        and "/game/" not in (headers.get("Site") or "").lower()
+    )
+
+
 def ingest_pgn_text(
     pgn_text: str,
     source: str,
@@ -458,6 +486,13 @@ def ingest_pgn_text(
         if game.errors:
             stats["errors"] += 1
             _note(on_progress, f"잘못된 PGN 건너뜀: {game.errors[0]}")
+            continue
+        if _is_empty_game_chunk(game):
+            # 수순도 신원 헤더도 없는 빈 덩어리(파일 끝 쓰레기, 빈
+            # 헤더만 있는 항목)는 대국이 아니다. 저장하면 선수/결과가
+            # 빈 껍데기 행이 되어 확보 수를 부풀린다 (실기기 모름 8행).
+            stats["skipped"] += 1
+            _note(on_progress, "빈 PGN 항목 건너뜀")
             continue
         stats["games"] += 1
         _kind, eff_source = _effective(game.headers)

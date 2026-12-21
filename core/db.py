@@ -372,6 +372,8 @@ def init_db(force=False) -> None:
     try:
         conn.executescript(SCHEMA)
         _migrate(conn)
+        # 신원 없는 빈 껍데기 행은 시작할 때 정리한다 (백업은 위에서 완료).
+        purge_empty_game_shells(conn)
         conn.commit()
     finally:
         conn.close()
@@ -814,6 +816,100 @@ def upsert_game(
         conn.commit()
     finally:
         conn.close()
+
+
+def _headers_from_pgn_text(pgn_text: str) -> Dict[str, str]:
+    """PGN 헤더 태그만 정규식으로 뽑는다 (빈 행 신원 복구용)."""
+    headers: Dict[str, str] = {}
+    for key, value in re.findall(r'\[(\w+)\s+"([^"]*)"\]', pgn_text or ""):
+        headers.setdefault(key, value)
+    return headers
+
+
+def purge_empty_game_shells(conn=None) -> int:
+    """신원이 전혀 없는 빈 games 행(껍데기)만 지우고 개수를 돌려준다.
+
+    실기기 2026-12-21: 모름 8행이 전부 white/black/result/played_at/
+    chesscom_id 빈 문자열에 provenance도 없었다. 헤더 컬럼
+    (pgn_text/headers_json/white_name 등)이 나중에 ALTER TABLE로
+    붙으면서 옛 행은 기본값 ''를 받았고, 같은 game_id로 다시
+    upsert되지 않은 행이 껍데기로 남았다. 확보 수가 전체를 넘어
+    (458/450) 완료 판정을 막았다.
+
+    실제 대국은 절대 지우지 않는다. 지우는 조건은 전부 만족할 때만:
+    선수/결과/날짜/chesscom_id가 비고, pgn_text와 headers_json에도
+    신원이 없고, 명시 분류(bot/human/coach)가 없고, 실수/문제/결정
+    기록이 하나도 연결돼 있지 않을 때. pgn_text에 헤더가 있으면
+    지우는 대신 신원을 복구한다.
+    """
+    own = conn is None
+    conn = conn or connect()
+    try:
+        _ensure_provenance(conn)
+        tables = {r["name"] for r in conn.execute(
+            "SELECT name FROM sqlite_master WHERE type='table'")}
+        rows = conn.execute(
+            "SELECT game_id, pgn_text, headers_json, white_name, "
+            "black_name, result, played_at, chesscom_id FROM games "
+            "WHERE COALESCE(white_name,'')='' "
+            "AND COALESCE(black_name,'')='' "
+            "AND COALESCE(result,'')='' "
+            "AND COALESCE(played_at,'')='' "
+            "AND COALESCE(chesscom_id,'')=''").fetchall()
+        removed = 0
+        for row in rows:
+            gid = row["game_id"]
+            headers: Dict[str, Any] = {}
+            try:
+                parsed = json.loads(row["headers_json"] or "{}")
+                if isinstance(parsed, dict):
+                    headers = parsed
+            except Exception:
+                headers = {}
+            if not headers:
+                headers = _headers_from_pgn_text(row["pgn_text"] or "")
+            white = str(headers.get("White") or "").strip()
+            black = str(headers.get("Black") or "").strip()
+            result = str(headers.get("Result") or "").strip()
+            played = str(headers.get("Date")
+                         or headers.get("UTCDate") or "").strip()
+            chesscom_id = _chesscom_id_from_headers(headers)
+            if white or black or result or played or chesscom_id:
+                # 신원이 복구되는 실제 대국이다. 지우지 않고 채운다.
+                conn.execute(
+                    "UPDATE games SET white_name=?, black_name=?, "
+                    "result=?, played_at=?, chesscom_id=? WHERE game_id=?",
+                    (white, black, result, played, chesscom_id, gid))
+                continue
+            if (row["pgn_text"] or "").strip():
+                continue  # 수순이 있으면 실제 대국일 수 있어 남긴다.
+            prov = conn.execute(
+                "SELECT opponent_type FROM game_classification_provenance "
+                "WHERE game_id=?", (gid,)).fetchone()
+            if prov and prov[0] in ("bot", "human", "coach"):
+                continue
+            has_refs = False
+            for table, column in (("mistakes", "source_game_id"),
+                                  ("problems", "source_game_id"),
+                                  ("decisions", "game_id")):
+                if table in tables and conn.execute(
+                        f"SELECT 1 FROM {table} WHERE {column}=? LIMIT 1",
+                        (gid,)).fetchone():
+                    has_refs = True
+                    break
+            if has_refs:
+                continue
+            conn.execute(
+                "DELETE FROM game_classification_provenance "
+                "WHERE game_id=?", (gid,))
+            conn.execute("DELETE FROM games WHERE game_id=?", (gid,))
+            removed += 1
+        if own:
+            conn.commit()
+        return removed
+    finally:
+        if own:
+            conn.close()
 
 
 def get_engine_cache(
