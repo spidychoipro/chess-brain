@@ -155,6 +155,8 @@ def classify_chesscom_link(headers) -> str:
     """
     values = {str(k).lower(): str(v or "") for k, v in dict(headers).items()}
     link = (values.get("link") or values.get("site") or "").lower()
+    if "/game/coach/" in link:
+        return "coach"
     if "/game/computer/" in link or "/game/bot/" in link:
         return "bot"
     if "/game/live/" in link or "/game/daily/" in link:
@@ -278,7 +280,7 @@ def ingest_pgn_text(
     # opponent_type="auto_link": 공식 전체 다운로드처럼 한 파일에 봇/사람이
     # 섞인 경우 게임마다 Link로 분류한다 (#227).
     auto_link = opponent_type == "auto_link"
-    if not auto_link and opponent_type not in ("bot", "human", "unknown"):
+    if not auto_link and opponent_type not in ("bot", "human", "coach", "unknown"):
         opponent_type = source if source in ("bot", "human") else "unknown"
     if not classification_source:
         classification_source = "ingest:source-arg"
@@ -297,7 +299,7 @@ def ingest_pgn_text(
     # 선수/결과가 같은 기존 대국과 수순(UCI)이 완전히 같으면 같은
     # 대국으로 합쳐 분류만 해소한다.
     fingerprint_candidates = {}
-    if auto_link or opponent_type in ("bot", "human"):
+    if auto_link or opponent_type in ("bot", "human", "coach"):
         try:
             for row in db.game_identity_candidates():
                 try:
@@ -339,7 +341,10 @@ def ingest_pgn_text(
             # games.source CHECK는 bot/human뿐이라 unknown을 그대로 넣으면
             # 저장 실패로 전체 다운로드가 완료되지 못한다. 분석 버킷은
             # human으로 두되 provenance는 unknown으로 박제한다 (#225).
-            return kind, kind if kind in ("bot", "human") else "human"
+            # 코치는 분류만 분리하고 분석 버킷은 기존처럼 bot이다.
+            bucket = {"bot": "bot", "coach": "bot",
+                      "human": "human"}.get(kind, "human")
+            return kind, bucket
         return opponent_type, source
 
     def _record_classification(gid, headers):
@@ -350,9 +355,8 @@ def ingest_pgn_text(
         # 코치 탭은 사람/봇 어느 쪽도 아니라는 명시 근거라, 예전
         # 오분류가 있어도 unknown으로 바로잡는다.
         force = (":tab" in classification_source
-                 and (kind in ("bot", "human")
-                      or classification_source.endswith(":coach-tab")))
-        if existing in ("bot", "human") and not force:
+                 and kind in ("bot", "human", "coach"))
+        if existing in ("bot", "human", "coach") and not force:
             return
         if existing == "unknown" and kind == "unknown" and not force:
             return
@@ -372,7 +376,7 @@ def ingest_pgn_text(
 
     stats = {"games": 0, "new_games": 0, "lines": 0, "problems": 0,
              "skipped": 0, "skipped_variant": 0, "purged_variant": 0, "errors": 0,
-             "bot_games": 0, "human_games": 0, "unknown_games": 0}
+             "bot_games": 0, "human_games": 0, "coach_games": 0, "unknown_games": 0}
     if purge_variants:
         stats["purged_variant"] = purge_existing_variant_games(on_progress)
 

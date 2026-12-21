@@ -52,7 +52,7 @@ class CompletenessTests(unittest.TestCase):
             'human', self.cfg, opponent_type='unknown')
         self.assertEqual(
             db.game_classification_counts(),
-            {'total': 4, 'human': 2, 'bot': 1, 'unknown': 1})
+            {'total': 4, 'human': 2, 'bot': 1, 'coach': 0, 'unknown': 1})
 
     def test_401_snapshot_does_not_invent_expected_bot_count(self):
         snap = sync_status.build_snapshot(

@@ -155,4 +155,4 @@ class CoachEmptyDedupeTests(DedupeBotTests):
         self.assertEqual(result['removed'], 1)
         counts = db.game_classification_counts()
         self.assertEqual(counts, {'total': 1, 'human': 0, 'bot': 1,
-                                  'unknown': 0})
+                                  'coach': 0, 'unknown': 0})

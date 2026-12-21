@@ -600,23 +600,23 @@ def import_download_file(path: Path, cfg: Dict[str, Any], on_progress=None,
     """다운로드 파일(.pgn/.zip) 하나를 가져온다.
 
     opponent_type이 탭 이름(live/daily/bot/coach)이면 탭 출처 자체가
-    분류 근거다: 실시간·일일=사람, 봇·코치=봇. 코치는 Chess.com의
-    가상 코치/AI 상대라 봇으로 분류하되, classification_source에
-    coach-tab 출처를 남겨 따로 볼 수 있게 한다.
+    분류 근거다: 실시간·일일=사람, 봇=봇, 코치=코치. 코치 대국은 봇과 별도
+    분류로 저장한다 (2026-12-21 사용자 결정). 분석 버킷은 기존처럼
+    bot이라 분석 대상은 바뀌지 않는다.
     """
     from core import pipeline
 
     totals = {"games": 0, "new_games": 0, "problems": 0, "errors": 0,
-              "skipped_variant": 0, "bot_games": 0, "human_games": 0,
+              "skipped_variant": 0, "bot_games": 0, "human_games": 0, "coach_games": 0,
               "unknown_games": 0, "files": 0}
 
     def _ingest(text: str, label: str) -> None:
         _record_header_sample(text)
         tab_kind = {"live": "human", "daily": "human", "bot": "bot",
-                    "coach": "bot", "human": "human"}.get(opponent_type)
+                    "coach": "coach", "human": "human"}.get(opponent_type)
         tab = tab_kind is not None
         stats = pipeline.ingest_pgn_text(
-            text, tab_kind if tab_kind in ("bot", "human") else "human", cfg,
+            text, "bot" if tab_kind in ("bot", "coach") else tab_kind if tab_kind == "human" else "human", cfg,
             file_id="chesscom-history-download:" + label,
             on_progress=on_progress, is_cancelled=is_cancelled,
             purge_variants=False,
@@ -663,7 +663,7 @@ def run_download_loop(driver, cfg: Dict[str, Any], *, ingest_file=None,
     result: Dict[str, Any] = {
         "ok": False, "complete": False, "needs_login": False, "error": "",
         "pages_done": 0, "games": 0, "new_games": 0, "problems": 0,
-        "bot_games": 0, "human_games": 0, "unknown_games": 0,
+        "bot_games": 0, "human_games": 0, "coach_games": 0, "unknown_games": 0,
         "skipped_variant": 0, "errors": 0, "downloaded_files": 0,
         "expected_total": None, "downloaded_games": 0,
         "cumulative_downloaded_games": 0, "total_pages": None,
@@ -924,7 +924,7 @@ def run_download_loop(driver, cfg: Dict[str, Any], *, ingest_file=None,
             driver.wait_ready(previous_signature=snap.get("signature"))
         return "봇 탭 페이지 상한에 닿았습니다."
 
-    # 탭별 다운로드: 실시간=사람, 일일=사람, 봇=봇, 코치=봇(출처 유지).
+    # 탭별 다운로드: 실시간=사람, 일일=사람, 봇=봇, 코치=코치.
     # 모두 탭 파일은 헤더만으로 분류가 안 돼(봇 0 실기기) 탭 출처로
     # 확정한다. 실기기 확인: 실시간+봇=449, 전체 450, 차이 1=일일.
     _TAB_SPECS = (("live", "실시간"), ("daily", "일일"),
@@ -1134,7 +1134,7 @@ def run_download_loop(driver, cfg: Dict[str, Any], *, ingest_file=None,
                 _sync_tab_result()
                 return entry["error"]
             for field in ("games", "new_games", "problems", "bot_games",
-                          "human_games", "unknown_games",
+                          "human_games", "coach_games", "unknown_games",
                           "skipped_variant", "errors"):
                 result[field] += int(stats.get(field) or 0)
             if key == "bot":
@@ -1457,7 +1457,7 @@ def run_download_loop(driver, cfg: Dict[str, Any], *, ingest_file=None,
             page_games = int(stats.get("games") or 0)
             page_errors = int(stats.get("errors") or 0)
             for key in ("games", "new_games", "problems", "bot_games",
-                        "human_games", "unknown_games", "skipped_variant",
+                        "human_games", "coach_games", "unknown_games", "skipped_variant",
                         "errors"):
                 result[key] += int(stats.get(key) or 0)
             result["downloaded_games"] += page_games
