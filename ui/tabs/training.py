@@ -50,7 +50,9 @@ class TrainingTab(QWidget):
         tool.setContentsMargins(14, 10, 14, 10)
         tool.addWidget(QLabel("모드"))
         tool.addWidget(self.cb_mode)
-        tool.addWidget(QLabel("상대"))
+        # 기보 모드에서 콤보만 숨기면 '상대' 라벨이 고아로 남는다 (#287 UX-05).
+        self.lbl_source = QLabel("상대")
+        tool.addWidget(self.lbl_source)
         tool.addWidget(self.cb_source)
         tool.addWidget(self.cb_only_wrong)
         tool.addStretch(1)
@@ -83,13 +85,20 @@ class TrainingTab(QWidget):
 
         idx = self.cb_mode.findData(cfg_mod.get(cfg, "training.default_mode", "recall"))
         self.cb_mode.setCurrentIndex(idx if idx >= 0 else 0)
-        idx = self.cb_source.findData(cfg_mod.get(cfg, "training.default_source", "bot"))
+        idx = self.cb_source.findData(cfg_mod.get(cfg, "training.default_source", "both"))
         self.cb_source.setCurrentIndex(idx if idx >= 0 else 0)
         self.refresh_async()
 
     def _src(self):
         source = self.cb_source.currentData()
         return None if source == "both" else source
+
+    def _count_state(self):
+        return {
+            "mode": self.cb_mode.currentData(),
+            "src": self._src(),
+            "only_wrong": self.cb_only_wrong.isChecked(),
+        }
 
     def refresh_async(self, *_args) -> None:
         """설명 표시는 즉시, 문제 수 조회는 백그라운드로."""
@@ -98,9 +107,13 @@ class TrainingTab(QWidget):
             self._refresh_pending = True
             return
         from ui.worker import PipelineWorker
-        src = self._src()
+        state = self._count_state()
         worker = PipelineWorker(
-            lambda on_progress=None: {"src": src, "counts": db.problem_counts(src)})
+            lambda on_progress=None: {
+                "state": state,
+                "counts": db.training_counts(
+                    state["mode"], state["src"], state["only_wrong"]),
+            })
         self._refresh_worker = worker
         worker.done.connect(self._apply_counts)
         worker.ended.connect(self._on_refresh_ended)
@@ -112,26 +125,39 @@ class TrainingTab(QWidget):
             self._refresh_pending = False
             self.refresh_async()
 
+    # 모드별 통계 문구 (#287 UX-05): 숫자가 어느 모드 기준인지 함께 말한다.
+    _COUNT_LABELS = {
+        "recall": "다음 수 맞추기 문제",
+        "drill": "실수 집중 훈련 카드",
+        "exploration": "탐색에서 만든 문제",
+    }
+
     def _apply_counts(self, data):
-        if data.get("src") != self._src():
+        if data.get("state") != self._count_state():
             self._refresh_pending = True
             return
         counts = data["counts"]
+        label = self._COUNT_LABELS.get(data["state"]["mode"], "문제")
         self.lbl_stats.setText(
-            f"문제 {counts['total']}개  ·  지금 복습 {counts['due']}개"
+            f"{label} {counts['total']}개  ·  지금 풀 수 있음 {counts['due']}개"
         )
 
     def refresh(self) -> None:
         self._render_description()
-        counts = db.problem_counts(self._src())
-        self.lbl_stats.setText(
-            f"문제 {counts['total']}개  ·  지금 복습 {counts['due']}개"
-        )
+        state = self._count_state()
+        self._apply_counts({
+            "state": state,
+            "counts": db.training_counts(
+                state["mode"], state["src"], state["only_wrong"]),
+        })
 
     def _render_description(self) -> None:
         mode = self.cb_mode.currentData()
+        self.lbl_source.setVisible(mode != "notation")
         self.cb_source.setVisible(mode != "notation")
         self.cb_only_wrong.setVisible(mode != "notation")
+        # 기보 읽기는 문제 집합이 없어 통계 숫자 자체를 숨긴다 (#287 UX-05).
+        self.lbl_stats.setVisible(mode != "notation")
         descriptions = {
             "exploration": ("탐색에서 저장한 수 다시 찾기", "직접 지정한 해법을 복습합니다. 엔진 최선수로 검증된 수는 아닙니다."),
             "notation": ("기물 글자부터 기보 읽기까지", "1단계 기물과 글자 → 2단계 칸 이름 → 3단계 수 읽기 → 4단계 머릿속 보드. 진행은 저장됩니다."),

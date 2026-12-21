@@ -86,7 +86,7 @@ DEFAULTS: Dict[str, Any] = {
     },
     "training": {
         "session_minutes": 7,
-        "default_source": "bot",  # bot|human|both
+        "default_source": "both",  # bot|human|both (화면 기본값 전체로 통일 #287)
         "default_mode": "recall",  # recall|drill
     },
     "sr": {

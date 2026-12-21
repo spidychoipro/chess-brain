@@ -57,6 +57,7 @@ class MistakesTab(QWidget):
         self.cb_source = QComboBox()
         self.cb_source.addItem("사람", "human")
         self.cb_source.addItem("봇", "bot")
+        self.cb_source.addItem("코치", "coach")
         self.cb_source.addItem("전체", "both")
         # both 로 분석했는데 목록은 Human 만 보여서 '사람만 했다'로 보이던 문제.
         # 기본을 Both 로 둬서 분석한 게 다 보이게 한다.
@@ -297,7 +298,9 @@ class MistakesTab(QWidget):
         vals = [
             "M" if "메이트" in loss_label(r) else f"{float(r.get('loss') or 0):.2f}",
             grade,
-            "봇" if r["source"] == "bot" else "사람",
+            ("코치" if r.get("opponent_type") == "coach"
+             or r["source"] == "coach"
+             else "봇" if r["source"] == "bot" else "사람"),
             r["my_san"],
             r["best_san"] if revealed else "•••",
             (r.get("reply_san") or "-") if revealed else "•••",
@@ -393,10 +396,13 @@ class MistakesTab(QWidget):
     def _compute_refresh(state: dict) -> dict:
         """백그라운드 계산: 카운트 + 목록 조회 (테이블 채우기는 UI에서)."""
         src, only_wrong = state["src"], state["only_wrong"]
-        counts = db.mistake_counts(src)
+        # 등급 조건은 LIMIT 전 DB 조회에서 적용하고 카운트도 같은 조건으로
+        # 센다 (#287 UX-04). 예전에는 100개를 가져온 뒤 화면에서 걸러서,
+        # 101번째부터 있는 등급이 '없어요'로 보였다.
+        counts = db.mistake_counts(src, grade=state["grade"])
         gc = db.game_counts(src)
         rows = db.list_mistakes(limit=state["limit"], source=src,
-                                only_wrong=only_wrong)
+                                only_wrong=only_wrong, grade=state["grade"])
         has_any = bool(rows) or bool(
             db.list_mistakes(limit=1, source=src, only_wrong=only_wrong))
         return {"state": state, "counts": counts, "gc": gc,
@@ -441,7 +447,6 @@ class MistakesTab(QWidget):
         rows = data["rows"]
         self.btn_more.setText(f"{self._limit}개 더 보기 · 전체 {counts['total']}개")
         self.btn_more.setVisible(len(rows) >= self._limit)
-        rows = self._filter_by_grade(rows)
         self._rows = rows
         self.lbl_empty.setVisible(not rows)
         self.empty_icon.setVisible(not rows)
@@ -482,26 +487,6 @@ class MistakesTab(QWidget):
     def _show_more(self) -> None:
         self._limit += 100
         self.refresh_async()
-
-    def _filter_by_grade(self, rows: list) -> list:
-        want = self.cb_grade.currentData()
-        if want in (None, "all"):
-            return rows
-
-        def keep(r) -> bool:
-            try:
-                loss = float(r.get("loss") or 0.0)
-            except (TypeError, ValueError):
-                loss = 0.0
-            if want == "blunder":
-                return loss >= 2.0
-            if want == "mistake":
-                return loss >= 1.0
-            if want == "inaccuracy":
-                return loss < 1.0
-            return True
-
-        return [r for r in rows if keep(r)]
 
     def _cfg(self):
         return cfg_mod.load_config()
