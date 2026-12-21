@@ -8,18 +8,28 @@
 대표 레코드에 분석·카드·학습 기록을 보존하고 중복본만 제거한다.
 실행 전에 DB 파일을 백업하므로 되돌릴 수 있다. 자동 실행하지 않고
 사용자가 버튼으로 실행한다.
+
+같은 실행에서 다운로드 폴더(data/chesscom-downloads와 imported/)의
+중복 PGN/ZIP 파일도 정리한다. 크기와 SHA-256 해시가 완전히 같은
+파일만 중복으로 보고 대표 파일 하나는 반드시 남기므로, 실제 대국
+데이터가 사라지지 않는다.
 """
 from __future__ import annotations
 
+import hashlib
 import io
 import json
+import os
 import shutil
 import time
-from typing import Any, Dict, List
+from pathlib import Path
+from typing import Any, Dict, List, Optional
 
 import chess.pgn
 
-from core import db
+from core import db, utils
+
+DOWNLOAD_FILE_SUFFIXES = {".pgn", ".zip"}
 
 
 def _fingerprint(row) -> tuple:
@@ -219,6 +229,110 @@ def _merge_into(conn, rep_id: str, dup_id: str) -> None:
     conn.execute("DELETE FROM games WHERE game_id=?", (dup_id,))
 
 
+def _sha256(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as fh:
+        for chunk in iter(lambda: fh.read(1024 * 1024), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def cleanup_duplicate_download_files(
+        downloads_dir: Optional[Path] = None,
+        on_progress=None, is_cancelled=None) -> Dict[str, Any]:
+    """다운로드 폴더의 해시 동일 PGN/ZIP 중복본을 지운다.
+
+    대표 파일 하나는 남긴다(imported/ 안의 파일을 우선하고, 그다음
+    오래된 파일). 심볼릭 링크는 따라가지 않고, 삭제 직전에 크기와
+    해시를 다시 확인해 스캔 뒤 바뀐 파일은 건드리지 않는다.
+    """
+    def note(msg):
+        if on_progress:
+            on_progress(msg)
+
+    def cancelled():
+        return bool(is_cancelled and is_cancelled())
+
+    root = (Path(downloads_dir) if downloads_dir is not None
+            else utils.data_dir() / "chesscom-downloads")
+    result: Dict[str, Any] = {
+        "scanned": 0, "groups": 0, "removed": 0,
+        "bytes_removed": 0, "failed": 0, "cancelled": False,
+    }
+    if not root.is_dir() or root.is_symlink():
+        return result
+
+    note("중복 다운로드 파일 찾는 중…")
+    by_hash: Dict[tuple, List[dict]] = {}
+    for dirpath, dirnames, filenames in os.walk(root, followlinks=False):
+        # 심볼릭 링크 폴더는 따라가지 않는다.
+        dirnames[:] = [d for d in dirnames
+                       if not (Path(dirpath) / d).is_symlink()]
+        for name in filenames:
+            path = Path(dirpath) / name
+            if path.suffix.lower() not in DOWNLOAD_FILE_SUFFIXES:
+                continue
+            if path.is_symlink() or not path.is_file():
+                continue
+            try:
+                stat = path.stat()
+                digest = _sha256(path)
+            except OSError:
+                result["failed"] += 1
+                continue
+            result["scanned"] += 1
+            by_hash.setdefault((stat.st_size, digest), []).append({
+                "path": path, "size": stat.st_size,
+                "mtime_ns": stat.st_mtime_ns, "digest": digest,
+            })
+
+    for (size, digest), entries in by_hash.items():
+        if len(entries) < 2:
+            continue
+        result["groups"] += 1
+
+        def rep_key(entry):
+            try:
+                rel = entry["path"].relative_to(root)
+            except ValueError:
+                rel = entry["path"]
+            in_imported = 0 if rel.parts[:1] == ("imported",) else 1
+            return (in_imported, entry["mtime_ns"], str(entry["path"]))
+
+        entries.sort(key=rep_key)
+        representative = entries[0]
+        for entry in entries[1:]:
+            if cancelled():
+                result["cancelled"] = True
+                note("중복 다운로드 파일 정리가 중단됐습니다.")
+                return result
+            path = entry["path"]
+            try:
+                # 스캔 뒤 파일이 바뀌었거나 대표 파일이 사라졌으면
+                # 지우지 않는다.
+                rep_path = representative["path"]
+                if (path.is_symlink() or rep_path.is_symlink()
+                        or not rep_path.is_file()
+                        or _sha256(rep_path) != digest):
+                    result["failed"] += 1
+                    continue
+                stat = path.stat()
+                if (stat.st_size != size
+                        or stat.st_mtime_ns != entry["mtime_ns"]
+                        or _sha256(path) != digest):
+                    result["failed"] += 1
+                    continue
+                path.unlink()
+            except OSError:
+                result["failed"] += 1
+                continue
+            result["removed"] += 1
+            result["bytes_removed"] += size
+    if result["removed"]:
+        note(f"중복 다운로드 파일 {result['removed']}개 정리")
+    return result
+
+
 def merge_duplicate_games(on_progress=None, is_cancelled=None) -> Dict[str, Any]:
     """중복 그룹을 합치고 결과 요약을 돌려준다. 실행 전 DB 백업.
 
@@ -271,8 +385,22 @@ def merge_duplicate_games(on_progress=None, is_cancelled=None) -> Dict[str, Any]
     except Exception:
         conn.rollback()
         raise
+    # DB 병합이 성공한 뒤에만 다운로드 파일 중복본을 지운다.
+    # 파일 정리가 실패해도 이미 끝난 DB 병합을 실패로 만들지 않는다.
+    try:
+        file_result = cleanup_duplicate_download_files(
+            on_progress=on_progress, is_cancelled=is_cancelled)
+    except Exception as exc:  # noqa: BLE001
+        file_result = {"scanned": 0, "groups": 0, "removed": 0,
+                       "bytes_removed": 0, "failed": 1,
+                       "cancelled": False, "error": str(exc)}
+        note(f"중복 다운로드 파일 정리 실패: {exc}")
     counts = db.game_classification_counts()
-    note(f"중복 정리 완료: 그룹 {len(groups)}개, 중복 {removed}판 제거")
+    note(f"중복 정리 완료: 그룹 {len(groups)}개, 중복 {removed}판 제거, "
+         f"중복 파일 {file_result['removed']}개 제거")
     return {"groups": len(groups), "removed": removed,
             "empty_removed": empty_removed,
+            "duplicate_files": file_result,
+            "duplicate_files_removed": file_result["removed"],
+            "duplicate_files_bytes": file_result["bytes_removed"],
             "backup": backup, "counts": counts}
