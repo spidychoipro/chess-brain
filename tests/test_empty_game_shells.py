@@ -80,8 +80,9 @@ class EmptyGameShellTests(unittest.TestCase):
             conn.commit()
         finally:
             conn.close()
-        self.assertEqual(db.purge_empty_game_shells(), 0)
-        self.assertEqual(db.game_classification_counts()['total'], 2)
+        # 명시 분류 행은 남고, 문제만 연결된 껍데기는 문제가 보존된 채 지워진다.
+        self.assertEqual(db.purge_empty_game_shells(), 1)
+        self.assertEqual(db.game_classification_counts()['total'], 1)
 
     def test_ingest_skips_empty_chunks_but_keeps_zero_move_game(self):
         empty = '[White ""]\n[Black ""]\n[Result ""]\n[Date ""]\n\n*\n'
@@ -117,3 +118,35 @@ class EmptyGameShellTests(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+class ShellWithProblemsTests(unittest.TestCase):
+    setUp = EmptyGameShellTests.setUp
+    tearDown = EmptyGameShellTests.tearDown
+    _insert_shell = EmptyGameShellTests._insert_shell
+    def test_shell_with_only_problems_purged_problems_kept(self):
+        self._insert_shell('shell-problems')
+        conn = db.connect()
+        try:
+            for i in range(3):
+                conn.execute(
+                    "INSERT INTO problems (fen, target_san, source_game_id,"
+                    " source, origin) VALUES (?,?,?,?,?)",
+                    (f'8/8/8/8/8/8/8/4K2k w - - 0 {i}', 'Ke2',
+                     'shell-problems', 'human', 'line'))
+            conn.commit()
+        finally:
+            conn.close()
+        removed = db.purge_empty_game_shells()
+        self.assertEqual(removed, 1)
+        conn = db.connect()
+        try:
+            rows = conn.execute(
+                "SELECT source_game_id, target_san FROM problems").fetchall()
+            self.assertEqual(len(rows), 3)
+            self.assertTrue(all(r[0] == '' for r in rows))
+            self.assertIsNone(conn.execute(
+                "SELECT 1 FROM games WHERE game_id='shell-problems'"
+            ).fetchone())
+        finally:
+            conn.close()

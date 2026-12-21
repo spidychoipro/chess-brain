@@ -5,7 +5,7 @@ from __future__ import annotations
 import os
 from pathlib import Path
 
-from PySide6.QtCore import QUrl, Signal
+from PySide6.QtCore import Qt, QUrl, Signal
 from PySide6.QtGui import QDesktopServices
 from PySide6.QtWidgets import (
     QCheckBox,
@@ -469,10 +469,15 @@ class SettingsTab(QWidget):
         self.btn_backup_folder = QPushButton("백업 폴더 열기")
         self.btn_backup_folder.setProperty("variant", "ghost")
         self.btn_backup_folder.clicked.connect(self._open_backup)
-        cback.addWidget(self.btn_backup_folder)
         self.btn_restore_backup=QPushButton("백업 복구…")
+        self.btn_restore_backup.setProperty("variant", "ghost")
         self.btn_restore_backup.clicked.connect(self._restore_backup)
-        cback.addWidget(self.btn_restore_backup)
+        backup_actions = QHBoxLayout()
+        backup_actions.setSpacing(8)
+        backup_actions.addWidget(self.btn_backup_folder)
+        backup_actions.addWidget(self.btn_restore_backup)
+        backup_actions.addStretch(1)
+        cback.addLayout(backup_actions)
 
         self.btn_save = QPushButton("설정 저장")
         self.btn_save.setProperty("variant", "primary")
@@ -507,19 +512,40 @@ class SettingsTab(QWidget):
         basic = QWidget()
         basic_layout = QVBoxLayout(basic)
         basic_layout.setContentsMargins(0, 0, 8, 0)
+        basic_layout.setSpacing(14)
         self.lbl_free = theme.label(FREE_CORE_NOTICE, role="muted")
         self.lbl_free.setWordWrap(True)
         basic_layout.addWidget(self.lbl_free)
+        # 기본 탭 폼은 카드 안에 넣고 입력 너비를 제한한다. 창이 넓을 때
+        # 입력·버튼이 화면 끝까지 늘어나 라벨과 멀어 보이던 문제 방지.
+        card_basic = theme.card()
+        cb = QVBoxLayout(card_basic)
+        cb.setContentsMargins(18, 16, 18, 16)
+        cb.setSpacing(10)
+        cb.addWidget(theme.label("기본 설정", role="h2"))
         basic_form = QFormLayout()
-        basic_form.addRow(theme.label("chess.com 아이디 (선택)", role="muted"), self.in_username)
+        basic_form.setLabelAlignment(Qt.AlignRight | Qt.AlignVCenter)
+        basic_form.setFormAlignment(Qt.AlignLeft | Qt.AlignTop)
+        basic_form.setHorizontalSpacing(16)
+        basic_form.setVerticalSpacing(12)
+        basic_form.setFieldGrowthPolicy(QFormLayout.FieldsStayAtSizeHint)
+        self.in_username.setMaximumWidth(360)
+        self.cb_quality.setMaximumWidth(360)
+        self.sp_minutes.setMaximumWidth(140)
         self.btn_import_files = QPushButton("PGN 파일 가져오기")
+        self.btn_import_files.setProperty("variant", "ghost")
         self.btn_import_files.clicked.connect(self._import_pgn_files)
+        for btn in (self.btn_import_files, self.btn_dedupe):
+            btn.setMinimumWidth(220)
+            btn.setMaximumWidth(360)
+        basic_form.addRow(theme.label("chess.com 아이디 (선택)", role="muted"), self.in_username)
         basic_form.addRow(theme.label("대국 가져오기", role="muted"), self.btn_import_files)
         # 중복 정리는 확보 수가 전체를 넘을 때 바로 찾아야 해서 기본 탭 위쪽에 둔다.
         basic_form.addRow(theme.label("중복 대국", role="muted"), self.btn_dedupe)
         basic_form.addRow(theme.label("분석 품질", role="muted"), self.cb_quality)
         basic_form.addRow(theme.label("오늘 훈련 시간", role="muted"), self.sp_minutes)
-        basic_layout.addLayout(basic_form)
+        cb.addLayout(basic_form)
+        basic_layout.addWidget(card_basic)
         basic_layout.addWidget(card_backup)
         basic_layout.addStretch(1)
         self.basic_scroll = QScrollArea()
@@ -540,7 +566,11 @@ class SettingsTab(QWidget):
         self.lbl_status.setWordWrap(True)
         outer.addWidget(self.lbl_status)
         outer.addWidget(self.settings_tabs, 1)
-        outer.addWidget(self.btn_save)
+        save_row = QHBoxLayout()
+        save_row.addStretch(1)
+        self.btn_save.setMinimumWidth(200)
+        save_row.addWidget(self.btn_save)
+        outer.addLayout(save_row)
 
         self._load_into_widgets()
 
