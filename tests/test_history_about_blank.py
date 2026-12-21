@@ -58,29 +58,29 @@ class AboutBlankTests(unittest.TestCase):
     def test_choose_page_target_prefers_chess_tab_over_blank(self):
         targets = [
             {'type': 'page', 'url': 'about:blank',
-             'webSocketDebuggerUrl': 'ws://blank'},
+             'webSocketDebuggerUrl': 'ws://127.0.0.1:9222/devtools/page/blank'},
             {'type': 'page', 'url': URL,
-             'webSocketDebuggerUrl': 'ws://games'},
+             'webSocketDebuggerUrl': 'ws://127.0.0.1:9222/devtools/page/games'},
             {'type': 'service_worker', 'url': URL,
-             'webSocketDebuggerUrl': 'ws://sw'},
+             'webSocketDebuggerUrl': 'ws://127.0.0.1:9222/devtools/page/sw'},
         ]
         self.assertEqual(
-            hd._choose_page_target(targets)['webSocketDebuggerUrl'], 'ws://games')
+            hd._choose_page_target(targets)['webSocketDebuggerUrl'], 'ws://127.0.0.1:9222/devtools/page/games')
         self.assertEqual(
-            hd._choose_page_target(targets[:1])['webSocketDebuggerUrl'], 'ws://blank')
+            hd._choose_page_target(targets[:1])['webSocketDebuggerUrl'], 'ws://127.0.0.1:9222/devtools/page/blank')
         self.assertIsNone(hd._choose_page_target([]))
 
     def test_open_reuses_running_browser_without_new_process(self):
         (self.profile / 'DevToolsActivePort').write_text('9222\n/x')
         driver = hd.CdpHistoryDriver(CFG)
         targets = [{'id': 'games', 'type': 'page', 'url': URL,
-                    'webSocketDebuggerUrl': 'ws://games'}]
+                    'webSocketDebuggerUrl': 'ws://127.0.0.1:9222/devtools/page/games'}]
         with patch.object(driver, '_list_targets', return_value=targets), \
                 patch.object(hd.subprocess, 'Popen') as popen:
             driver.open(URL)
         popen.assert_not_called()
         self.assertTrue(driver.reused)
-        self.assertEqual(FakeCdp.instances[0].ws_url, 'ws://games')
+        self.assertEqual(FakeCdp.instances[0].ws_url, 'ws://127.0.0.1:9222/devtools/page/games')
         self.assertIn(('Page.navigate', {'url': URL}),
                       FakeCdp.instances[0].calls)
         # 살아 있는 브라우저의 포트 파일을 지우지 않는다.
@@ -92,11 +92,11 @@ class AboutBlankTests(unittest.TestCase):
         (self.profile / 'DevToolsActivePort').write_text('9222\n/x')
         targets = [
             {'id': 'blank1', 'type': 'page', 'url': 'about:blank',
-             'webSocketDebuggerUrl': 'ws://blank1'},
+             'webSocketDebuggerUrl': 'ws://127.0.0.1:9222/devtools/page/blank1'},
             {'id': 'blank2', 'type': 'page', 'url': 'about:blank',
-             'webSocketDebuggerUrl': 'ws://blank2'},
+             'webSocketDebuggerUrl': 'ws://127.0.0.1:9222/devtools/page/blank2'},
             {'id': 'games', 'type': 'page', 'url': URL,
-             'webSocketDebuggerUrl': 'ws://games'},
+             'webSocketDebuggerUrl': 'ws://127.0.0.1:9222/devtools/page/games'},
         ]
         closed = []
 
@@ -115,7 +115,7 @@ class AboutBlankTests(unittest.TestCase):
         popen.assert_not_called()
         # 매번 같은 작업 탭에 붙고, 빈 탭 2개만 닫으려 한다.
         self.assertEqual([c.ws_url for c in FakeCdp.instances],
-                         ['ws://games'] * 3)
+                         ['ws://127.0.0.1:9222/devtools/page/games'] * 3)
         self.assertTrue(all('/json/close/blank' in u for u in closed))
         self.assertEqual(len(closed), 6)
 
@@ -129,7 +129,7 @@ class AboutBlankTests(unittest.TestCase):
             return proc
 
         with patch.object(driver, '_probe_page_target',
-                          return_value={'webSocketDebuggerUrl': 'ws://new'}), \
+                          return_value={'webSocketDebuggerUrl': 'ws://127.0.0.1:9333/devtools/page/new'}), \
                 patch.object(hd.subprocess, 'Popen',
                              side_effect=fake_popen) as popen:
             driver.open(URL)
@@ -141,7 +141,7 @@ class AboutBlankTests(unittest.TestCase):
     def test_wait_ready_renavigates_from_about_blank(self):
         driver = hd.CdpHistoryDriver(CFG)
         driver.url = URL
-        driver.cdp = FakeCdp('ws://games')
+        driver.cdp = FakeCdp('ws://127.0.0.1:9222/devtools/page/games')
         snaps = iter([
             {'url': 'about:blank', 'login_required': False,
              'checkbox_count': 0, 'signature': 'a'},

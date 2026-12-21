@@ -33,7 +33,7 @@ from core import update as update_mod
 from core import version
 from core.product import FREE_CORE_NOTICE
 from ui import theme
-from ui.widgets import collapsible_help
+from ui.widgets import FlowLayout, collapsible_help
 from ui.worker import PipelineWorker
 
 
@@ -45,7 +45,7 @@ def import_pgn_files(paths, cfg, on_progress=None, is_cancelled=None):
     Zen/Firefox에서 직접 Game History를 다운로드한 파일도 이 경로로
     넣으면 봇 대국이 사람전으로 섞이지 않는다.
     """
-    from core import history_download, pipeline
+    from core import history_download, limits, pipeline
     totals = {"games": 0, "new_games": 0, "problems": 0, "files": 0, "errors": 0,
               "skipped_variant": 0, "purged_variant": 0,
               "bot_games": 0, "human_games": 0, "unknown_games": 0}
@@ -56,7 +56,7 @@ def import_pgn_files(paths, cfg, on_progress=None, is_cancelled=None):
         explicit = drive.classify_source(path.parts)
         if explicit or path.suffix.lower() not in (".pgn", ".zip"):
             result = pipeline.ingest_pgn_text(
-                path.read_text(encoding="utf-8", errors="replace"),
+                limits.read_file_text_capped(path, label="PGN 파일"),
                 explicit or "human", cfg,
                 file_id="local:" + str(path),
                 modified_time=str(int(path.stat().st_mtime)),
@@ -139,6 +139,7 @@ class SettingsTab(QWidget):
             "넣으세요. 봇/사람은 PGN Link로 분류됩니다.",
             role="muted",
         )
+        self.lbl_history_help.setWordWrap(True)
 
         self.cb_browser = QComboBox()
         self.cb_browser.currentIndexChanged.connect(self._browser_picked)
@@ -250,15 +251,15 @@ class SettingsTab(QWidget):
         cch.setContentsMargins(18, 16, 18, 16)
         cch.setSpacing(10)
         cch.addWidget(theme.label("chess.com 자동 수집", role="h2"))
-        cch.addWidget(
-            theme.label(
+        lbl_chesscom_intro = theme.label(
                 "앱을 켜면 최근 7일치만 빠르게 확인해서 바로 훈련을 시작할 수 있게 해요. "
                 "과거 전부는 6시간에 한 번 자동으로 훑고, 아래 버튼으로 언제든 직접 받을 수 있어요. "
                 "사람 게임은 공개 API, 봇 게임은 공식 Game History 전체 다운로드로 가져옵니다. "
                 "3일치 30판이든 5개월치 300판이든 똑같이 처리되고, 이미 받은 게임은 다시 받지 않습니다.",
                 role="muted",
             )
-        )
+        lbl_chesscom_intro.setWordWrap(True)
+        cch.addWidget(lbl_chesscom_intro)
         cch.addWidget(self.lbl_completeness)
         cch.addWidget(self.chk_auto_fetch)
         cch.addWidget(self.chk_history_fallback)
@@ -270,13 +271,13 @@ class SettingsTab(QWidget):
         cch.addLayout(browser_row)
         cch.addWidget(self.lbl_history_help)
         cch.addWidget(self.in_fetch_script)
-        fetch_actions = QHBoxLayout()
+        # 버튼 5개 한 줄은 좁은 창에서 잘린다. 넘치면 줄바꿈한다.
+        fetch_actions = FlowLayout(spacing=8)
         fetch_actions.addWidget(self.btn_fetch_now)
         fetch_actions.addWidget(self.btn_fetch_log)
         fetch_actions.addWidget(self.btn_history_download)
         fetch_actions.addWidget(self.btn_everyday_browser)
         fetch_actions.addWidget(self.btn_userscript_install)
-        fetch_actions.addStretch(1)
         cch.addLayout(fetch_actions)
         cch.addWidget(self.lbl_everyday_help)
 
@@ -396,9 +397,11 @@ class SettingsTab(QWidget):
         sf_form.addRow(theme.label("최근 전수 분석 판수", role="muted"), self.sp_recent_full)
         sf_form.addRow(theme.label("오래된 대국 표본 판수", role="muted"), self.sp_old_sample)
         sf_form.addRow(theme.label("분석 1회 최대 시간", role="muted"), self.sp_analysis_minutes)
-        sf_form.addRow("", theme.label(
+        lbl_analysis_note = theme.label(
             "대국이 많을 때 depth를 낮추지 않고 최근 전수 + 오래된 대국 층화 표본부터 분석해요. 나머지는 다음 실행에 이어서 합니다.",
-            role="small"))
+            role="small")
+        lbl_analysis_note.setWordWrap(True)
+        sf_form.addRow("", lbl_analysis_note)
 
         self.lbl_sf = collapsible_help(
             "Stockfish는 대국의 실수 분석에 사용해요. 엔진 없이도 기보 연습을 할 수 있어요.\n"
@@ -567,12 +570,19 @@ class SettingsTab(QWidget):
         outer.addWidget(self.lbl_status)
         outer.addWidget(self.settings_tabs, 1)
         save_row = QHBoxLayout()
+        self.btn_cancel_work = QPushButton("작업 취소")
+        self.btn_cancel_work.setProperty("variant", "ghost")
+        self.btn_cancel_work.setVisible(False)
+        self.btn_cancel_work.clicked.connect(self._cancel_work)
+        save_row.addWidget(self.btn_cancel_work)
         save_row.addStretch(1)
         self.btn_save.setMinimumWidth(200)
         save_row.addWidget(self.btn_save)
         outer.addLayout(save_row)
 
+        self._dirty = False
         self._load_into_widgets()
+        self._watch_dirty()
 
     # -- config <-> widgets -------------------------------------------------
 
@@ -734,10 +744,48 @@ class SettingsTab(QWidget):
         cfg_mod.set_(self.cfg, "training.default_mode", self.cb_mode.currentData())
         cfg_mod.set_(self.cfg, "training.session_minutes", self.sp_minutes.value())
 
+    def _watch_dirty(self) -> None:
+        """입력 위젯이 바뀌면 저장 버튼에 변경 표시를 남긴다."""
+        for edit in (self.in_username, self.in_fetch_script,
+                     self.in_browser_path, self.in_parent, self.in_api_key,
+                     self.in_local, self.in_rclone_remote, self.in_rclone_bin,
+                     self.in_rclone_conf, self.in_mount_point,
+                     self.in_stockfish):
+            edit.textChanged.connect(self._mark_dirty)
+        for check in (self.chk_auto_fetch, self.chk_history_fallback):
+            check.toggled.connect(self._mark_dirty)
+        for combo in (self.cb_browser, self.cb_quality, self.cb_source,
+                      self.cb_mode):
+            combo.currentIndexChanged.connect(self._mark_dirty)
+        for spin in (self.sp_depth, self.sp_minutes, self.sp_threshold,
+                     self.sp_recent_full, self.sp_old_sample,
+                     self.sp_analysis_minutes):
+            spin.valueChanged.connect(self._mark_dirty)
+
+    def _mark_dirty(self, *_args) -> None:
+        if self._dirty:
+            return
+        self._dirty = True
+        self.btn_save.setText("설정 저장 ●")
+        # 작업 중에는 진행 상태 문구를 덮지 않는다. 버튼 표시만 남긴다.
+        if self._worker is None or not self._worker.isRunning():
+            self._set_status(
+                "저장되지 않은 변경이 있어요. '설정 저장'을 눌러주세요.",
+                "accent")
+
     def _save(self) -> None:
         self._collect()
-        cfg_mod.save_config(self.cfg)
+        try:
+            cfg_mod.save_config(self.cfg)
+        except Exception as exc:  # noqa: BLE001 - 저장 실패를 화면에 남긴다
+            self._log(f"저장 실패: {exc}")
+            self._set_status(f"설정 저장 실패: {exc}", "danger")
+            return
+        self._dirty = False
+        self.btn_save.setText("설정 저장")
         self._log("저장 완료.")
+        # 기본 탭에서도 보이게 상태 라벨에 남긴다(로그는 고급 탭에 있다).
+        self._set_status("설정 저장됨.", "success")
         self.config_saved.emit()
 
     # -- actions ------------------------------------------------------------
@@ -815,6 +863,19 @@ class SettingsTab(QWidget):
 
     def _log(self, msg: str) -> None:
         self.log.appendPlainText(msg)
+
+    def _note_busy(self) -> None:
+        self._log("이미 작업이 실행 중입니다.")
+        self._set_status(
+            "이미 작업이 실행 중이에요. 끝나면 다시 눌러주세요.", "accent")
+
+    def _cancel_work(self) -> None:
+        worker = self._worker
+        if worker is not None and worker.isRunning():
+            worker.requestInterruption()
+            self.btn_cancel_work.setEnabled(False)
+            self._set_status("취소 요청함… 작업이 멈추면 알려드릴게요.",
+                             "accent")
 
     def _set_status(self, text: str, state: str = "muted") -> None:
         self.lbl_status.setText(text)
@@ -921,24 +982,47 @@ class SettingsTab(QWidget):
     ) -> bool:
         """워커 실행 + 버튼에 '진행 중' 표시(눌렀는지 알 수 있게)."""
         if self._worker is not None and self._worker.isRunning():
-            self._log("이미 작업이 실행 중입니다.")
+            self._note_busy()
             return False
         orig = btn.text()
         self._worker = PipelineWorker(fn, **kwargs)
         self._worker.message.connect(self._log)
         self._worker.done.connect(on_done or self._on_done)
         self._worker.failed.connect(on_failed or self._on_sync_failed)
-        btn.setEnabled(False)
+        self._worker.ended.connect(self._on_work_ended)
+        # 작업 중 다른 동작 버튼을 눌러 로그에만 안내가 남던 문제 방지:
+        # 관련 버튼을 잠그고, 취소 버튼을 보여준다.
+        action_buttons = (
+            self.btn_fetch_now, self.btn_history_download,
+            self.btn_everyday_browser, self.btn_dedupe,
+            self.btn_import_files, self.btn_local_sync, self.btn_sync,
+            self.btn_pull, self.btn_rclone, self.btn_mount,
+            self.btn_unmount, self.btn_detect_sf, self.btn_update_check,
+            self.btn_save,
+        )
+        was_enabled = {b: b.isEnabled() for b in action_buttons}
+        for button in action_buttons:
+            button.setEnabled(False)
         btn.setText(busy_text)
+        self.btn_cancel_work.setVisible(True)
+        self.btn_cancel_work.setEnabled(True)
         self._set_status(f"{busy_text} ...", "muted")
 
         def _restore() -> None:
-            btn.setEnabled(True)
+            for button, enabled in was_enabled.items():
+                button.setEnabled(enabled)
             btn.setText(orig)
+            self.btn_cancel_work.setVisible(False)
+            self._refresh_mount_status()
 
         self._worker.finished.connect(_restore)
         self._worker.start()
         return True
+
+    def _on_work_ended(self, state: str) -> None:
+        if state == "cancelled":
+            self._log("작업이 취소됐어요.")
+            self._set_status("작업이 취소됐어요.", "accent")
 
     _CRED_STEPS = (
         "credentials.json이 없어요. 구글드라이브 연결을 선택했다면 다음 순서로 준비해주세요:\n"
@@ -1005,7 +1089,10 @@ class SettingsTab(QWidget):
             self.in_stockfish.setText(path)
 
     def _detect_stockfish(self, quick: bool = False) -> None:
-        """PATH·앱 옆·흔한 설치 위치에서 stockfish*.exe 를 찾는다.
+        """PATH·앱 옆·설치 위치에서 stockfish*.exe 를 찾는다.
+
+        다운로드/문서 폴더에 떨어진 파일은 자동 실행하지 않으므로
+        찾지 않는다. 그런 파일은 찾아보기로 직접 선택해야 한다.
 
         ``quick=True`` 는 흔한 자리만 본다(탭 열 때 조용히). 버튼은 전체 탐색인데
         몇 초 걸릴 수 있어 워커 스레드에서 돌린다.
@@ -1022,7 +1109,7 @@ class SettingsTab(QWidget):
             return
 
         if self._worker is not None and self._worker.isRunning():
-            self._log("이미 작업이 실행 중입니다.")
+            self._note_busy()
             return
         self._log("Stockfish 찾는 중...")
         self._run(
@@ -1048,7 +1135,10 @@ class SettingsTab(QWidget):
                     "Stockfish를 찾지 못했어요. 설치한 엔진을 '찾아보기'로 선택해주세요. 기보 연습은 엔진 없이 사용할 수 있어요."
                 )
             return
+        # quiet 자동 감지는 사용자가 바꾼 게 아니므로 dirty로 표시하지 않는다.
+        self.in_stockfish.blockSignals(quiet)
         self.in_stockfish.setText(path)
+        self.in_stockfish.blockSignals(False)
         if not quiet:
             self._save()
             self._log(f"Stockfish 자동 감지: {path}")
@@ -1073,7 +1163,7 @@ class SettingsTab(QWidget):
             self._log("붙일 드라이브 문자를 입력하세요. (예: X:)")
             return
         if self._worker is not None and self._worker.isRunning():
-            self._log("이미 작업이 실행 중입니다.")
+            self._note_busy()
             return
         self._run(
             self.btn_mount,
@@ -1087,7 +1177,7 @@ class SettingsTab(QWidget):
         from core import pipeline
 
         if self._worker is not None and self._worker.isRunning():
-            self._log("이미 작업이 실행 중입니다.")
+            self._note_busy()
             return
         self._run(
             self.btn_unmount,
@@ -1235,7 +1325,7 @@ class SettingsTab(QWidget):
             self._set_status("먼저 로컬 PGN 폴더를 선택하세요.", "danger")
             return
         if self._worker is not None and self._worker.isRunning():
-            self._log("이미 작업이 실행 중입니다.")
+            self._note_busy()
             return
         self._run(
             self.btn_local_sync,
@@ -1249,7 +1339,7 @@ class SettingsTab(QWidget):
 
         self._save()
         if self._worker is not None and self._worker.isRunning():
-            self._log("이미 작업이 실행 중입니다.")
+            self._note_busy()
             return
         self._run(self.btn_sync, pipeline.sync_drive, "동기화 중…", cfg=self.cfg)
 
@@ -1261,7 +1351,7 @@ class SettingsTab(QWidget):
             self._log("먼저 '로컬 PGN 폴더'를 지정하세요. 내려받은 PGN 을 여기에 저장합니다.")
             return
         if self._worker is not None and self._worker.isRunning():
-            self._log("이미 작업이 실행 중입니다.")
+            self._note_busy()
             return
         self._run(
             self.btn_pull,
@@ -1295,7 +1385,7 @@ class SettingsTab(QWidget):
             self._log("rclone 원격 경로를 입력하세요. (예: gdrive:chess-brian)")
             return
         if self._worker is not None and self._worker.isRunning():
-            self._log("이미 작업이 실행 중입니다.")
+            self._note_busy()
             return
         self._run(
             self.btn_rclone,

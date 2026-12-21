@@ -66,13 +66,17 @@ class GrowthPage(QWidget):
         empty = QVBoxLayout(self.empty_card)
         self.lbl_empty = theme.label("", role="muted")
         self.lbl_empty.setWordWrap(True)
-        self.btn_prepare = QPushButton()
+        self.btn_prepare = QPushButton("확인 중…")
         self.btn_prepare.setProperty("variant", "ghost")
+        # 조회 전에는 대국이 있는지 모르므로 눌러도 엉뚱한 곳으로
+        # 보내지 않게 비활성화한다. _apply가 값을 채우면 켜진다.
+        self.btn_prepare.setEnabled(False)
         self.btn_prepare.clicked.connect(self._prepare)
         empty.addWidget(self.lbl_empty)
         empty.addWidget(self.btn_prepare)
         layout.addWidget(self.empty_card)
         layout.addWidget(self.tabs)
+        self._games_total = None
         self._refresh_worker = None
         self._refresh_pending = False
         # 두 탭의 상대 선택이 바뀌면 공유 집계로 한 번에 다시 계산한다.
@@ -125,6 +129,12 @@ class GrowthPage(QWidget):
     def _apply_failed(self, msg: str) -> None:
         self.stats.lbl_tip.setText(f"성장 지표를 불러오지 못했어요: {msg}")
         self.curriculum.lbl_note.setText(f"패턴을 불러오지 못했어요: {msg}")
+        if self._games_total is None:
+            # 한 번도 조회에 성공하지 못했으면 다시 확인할 길을 연다.
+            self.empty_card.setVisible(True)
+            self.lbl_empty.setText(f"성장 지표를 불러오지 못했어요: {msg}")
+            self.btn_prepare.setText("다시 확인하기")
+            self.btn_prepare.setEnabled(True)
 
     def refresh(self):
         self._apply(self._compute(self.stats._src(), self.curriculum._src()))
@@ -142,10 +152,17 @@ class GrowthPage(QWidget):
             "대국 기록을 모으고 있어요. 가져온 대국을 분석하면 기회 대비 손실을 관찰할 수 있어요. "
             "기록이 부족할 때는 실력의 향상이나 약점을 단정하지 않아요."
         )
+        self._games_total = data["games_total"]
         self.btn_prepare.setText("내 대국에서 분석 준비하기" if data["games_total"] else "대국 파일 가져오기")
+        self.btn_prepare.setEnabled(True)
 
     def _prepare(self):
-        # 마지막으로 조회한 값을 쓴다. 아직 모르면 가져오기로 보낸다.
+        if self._games_total is None:
+            # 조회 실패 뒤의 '다시 확인하기'. 모르는 상태로 이동하지 않는다.
+            self.btn_prepare.setText("확인 중…")
+            self.btn_prepare.setEnabled(False)
+            self.refresh_async()
+            return
         (self.openGames if self._games_total else self.openImport).emit()
 
 
@@ -177,6 +194,8 @@ class ExplorePage(QWidget):
         self._refresh_pending = False
         self.lbl_empty.setText("대국 기록을 확인하고 있어요…")
         self.btn_prepare.setText("확인 중…")
+        # 조회 전 클릭이 대국이 있어도 가져오기로 보내던 오동작 방지.
+        self.btn_prepare.setEnabled(False)
         self.refresh_async()
 
     def refresh_async(self):
@@ -189,8 +208,16 @@ class ExplorePage(QWidget):
             lambda on_progress=None: {"games": db.game_counts()["total"]})
         self._refresh_worker = worker
         worker.done.connect(self._apply_counts)
+        worker.failed.connect(self._apply_failed)
         worker.ended.connect(self._on_refresh_ended)
         worker.start()
+
+    def _apply_failed(self, msg: str) -> None:
+        if self._games_total is not None:
+            return  # 이미 아는 값이 있으면 그 경로를 그대로 쓴다.
+        self.lbl_empty.setText(f"대국 기록을 확인하지 못했어요: {msg}")
+        self.btn_prepare.setText("다시 확인하기")
+        self.btn_prepare.setEnabled(True)
 
     def _on_refresh_ended(self, _state):
         self._refresh_worker = None
@@ -213,7 +240,13 @@ class ExplorePage(QWidget):
             if games else "먼저 PGN 대국 파일을 가져와주세요. 대국을 분석한 뒤 내 대국에서 국면을 골라 다른 수를 두어볼 수 있어요."
         )
         self.btn_prepare.setText("내 대국에서 국면 선택하기" if games else "대국 파일 가져오기")
+        self.btn_prepare.setEnabled(True)
 
     def _prepare(self):
-        # 마지막으로 조회한 값을 쓴다. 아직 모르면 가져오기로 보낸다.
+        if self._games_total is None:
+            # 조회 실패 뒤의 '다시 확인하기'. 모르는 상태로 이동하지 않는다.
+            self.btn_prepare.setText("확인 중…")
+            self.btn_prepare.setEnabled(False)
+            self.refresh_async()
+            return
         (self.openGames if self._games_total else self.openImport).emit()

@@ -70,7 +70,11 @@ class MainWindow(QMainWindow):
         super().__init__()
         self.setWindowTitle("chess-brain")
         self.setWindowIcon(theme.icon("logo", theme.ACCENT))
+        # 이보다 좁으면 헤더 버튼·보드·표가 겹치거나 잘린다. 좁은 구간
+        # (1024 미만)에서는 사이드바를 아이콘만으로 접어 본문을 지킨다.
+        self.setMinimumSize(920, 620)
         self.resize(1080, 680)
+        self._compact = None
         self._pages = {}
 
         # DB 초기화는 창이 뜬 뒤(_deferred_startup)로 미룬다. 창 표시 전에
@@ -105,14 +109,18 @@ class MainWindow(QMainWindow):
         header_layout.setContentsMargins(20, 12, 20, 12)
         glyph = QLabel("♞")
         glyph.setObjectName("BrandGlyph")
-        brand = QLabel("chess-brain")
-        brand.setObjectName("Brand")
+        self.brand = QLabel("chess-brain")
+        self.brand.setObjectName("Brand")
+        brand = self.brand
         self.lbl_sub = theme.label("", role="small")
+        # 부제·동기화 문구는 헤더에서 제일 먼저 줄어들어야 버튼이 안 잘린다.
+        self.lbl_sub.setMinimumWidth(0)
         self.lbl_sync = theme.label("대국 확인 중…", role="small")
         # 긴 경고/진단 문구가 헤더에서 겹치지 않게 한 줄로 줄이고
         # 전체 문구는 툴팁으로 보여준다.
         self.lbl_sync.setWordWrap(False)
         self.lbl_sync.setMaximumWidth(520)
+        self.lbl_sync.setMinimumWidth(0)
         self.progress = QProgressBar()
         self.progress.setObjectName("HeaderProgress")
         self.progress.setFixedWidth(150)
@@ -180,6 +188,28 @@ class MainWindow(QMainWindow):
         # 창이 먼저 뜨도록 DB 초기화와 동기화 예약은 이벤트 루프가 돈 뒤에 한다.
         QTimer.singleShot(0, self._deferred_startup)
         QTimer.singleShot(0, self._build_home_deferred)
+
+    def resizeEvent(self, event) -> None:  # noqa: N802 - Qt name
+        super().resizeEvent(event)
+        self._apply_responsive(event.size().width())
+
+    def _apply_responsive(self, width: int) -> None:
+        """좁은 창에서는 사이드바·헤더를 접어 본문과 버튼을 지킨다."""
+        if not hasattr(self, "nav"):  # 생성자 안 resize()가 먼저 온다
+            return
+        compact = width < 1024
+        if compact == getattr(self, "_compact", None):
+            return
+        self._compact = compact
+        self.nav.setFixedWidth(72 if compact else 190)
+        for i, (title, _key) in enumerate(PAGES):
+            item = self.nav.item(i)
+            item.setText("" if compact else title)
+            item.setToolTip(title if compact else "")
+        self.brand.setVisible(not compact)
+        self.lbl_sub.setVisible(not compact)
+        self.lbl_sync.setMaximumWidth(260 if compact else 520)
+        self.progress.setFixedWidth(80 if compact else 150)
 
     def _ensure_db(self) -> None:
         """DB 초기화를 한 번만, 필요해지는 첫 순간에 한다.

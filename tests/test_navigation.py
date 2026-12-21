@@ -73,6 +73,10 @@ class NavigationTests(unittest.TestCase):
     def test_empty_explore_routes_to_import_without_technical_setup(self):
         with patch.object(self.window, "_goto_import") as importing:
             page = self.window._page("explore")
+            # 조회 전에는 버튼이 비활성이다. 조회가 끝난 뒤 눌러야 한다.
+            self.assertFalse(page.btn_prepare.isEnabled())
+            page.refresh()
+            self.assertTrue(page.btn_prepare.isEnabled())
             page.btn_prepare.click()
             importing.assert_called_once()
         self.assertIn("PGN", page.lbl_empty.text())
@@ -82,6 +86,8 @@ class NavigationTests(unittest.TestCase):
         for key in ("explore", "stats"):
             page = self.window._page(key)
             self.window._navigate(key)
+            page.refresh()  # 조회 완료 전 버튼은 비활성이므로 먼저 채운다
+            self.assertTrue(page.btn_prepare.isEnabled())
             page.btn_prepare.click()
             self.assertIs(self.window.stack.currentWidget(), self.window._page("mistakes"))
         self.assertIn("모으고", self.window._page("stats").lbl_empty.text())

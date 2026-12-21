@@ -10,7 +10,7 @@ import json
 import urllib.request
 from typing import Any, Callable, Dict, Optional
 
-from core import version
+from core import limits, version
 
 Progress = Optional[Callable[[str], None]]
 
@@ -38,7 +38,8 @@ def check_latest(on_progress: Progress = None) -> Dict[str, Any]:
     )
     try:
         with urllib.request.urlopen(request, timeout=6) as response:
-            tags = json.loads(response.read().decode("utf-8"))
+            tags = json.loads(limits.read_stream_capped(
+                response, limits.MAX_JSON_BYTES, "업데이트 응답").decode("utf-8"))
     except Exception as exc:
         return {
             "ok": False,

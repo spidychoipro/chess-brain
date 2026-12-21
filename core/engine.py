@@ -6,7 +6,9 @@ path simply disables the mistakes tab instead of breaking the app.
 """
 from __future__ import annotations
 
+import hashlib
 import os
+import re
 import shutil
 import subprocess
 from dataclasses import dataclass, field
@@ -68,6 +70,140 @@ def clamp_workers(value: Any) -> int:
 
 
 # -- stockfish 자동 감지 ------------------------------------------------------
+#
+# 자동 실행 신뢰 경계: 번들 엔진(해시 재검증 통과), 설치 위치
+# (Program Files/WinGet/scoop/chocolatey/PATH), 앱 폴더만 자동
+# 감지한다. cwd/Downloads/Desktop/Documents/홈 폴더에 떨어진
+# stockfish.exe는 이름만으로 실행하지 않는다. 그런 파일은 사용자가
+# 설정에서 직접 선택했을 때만 쓴다.
+
+# fetch-stockfish.ps1이 고정 해시로 검증해 받는 번들 엔진.
+PINNED_BUNDLED_TAG = "sf_19"
+PINNED_BUNDLED_ZIP_SHA256 = (
+    "3c8bf1f9ea66a09350a40df4f632288285ac206d99f33ab5842c408fc30b48a7")
+PINNED_BUNDLED_EXE = "stockfish-windows-x86-64-universal.exe"
+_MARKER_RE = re.compile(r"^\.verified-([A-Za-z0-9_.-]+)-([0-9a-f]{64})$")
+_EXE_HASH_RE = re.compile(r"(?:exe_sha256=)?([0-9a-f]{64})")
+# (경로, mtime, 크기, 기록 해시)가 같으면 재해시하지 않는다.
+_verified_bundled_cache = set()
+
+
+def _sha256_file(path: str) -> str:
+    digest = hashlib.sha256()
+    with open(path, "rb") as fh:
+        for chunk in iter(lambda: fh.read(1024 * 1024), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def _project_root() -> Optional[str]:
+    try:
+        from core.utils import project_root
+
+        return os.path.abspath(str(project_root()))
+    except Exception:
+        return None
+
+
+def _is_under(path: str, root: Optional[str]) -> bool:
+    if not root:
+        return False
+    try:
+        return os.path.commonpath(
+            [os.path.abspath(path), os.path.abspath(root)]) == os.path.abspath(root)
+    except ValueError:
+        return False
+
+
+def _bundled_marker(path: str) -> Optional[str]:
+    folder = os.path.dirname(os.path.abspath(path))
+    try:
+        names = os.listdir(folder)
+    except OSError:
+        return None
+    for name in names:
+        if _MARKER_RE.match(name):
+            return os.path.join(folder, name)
+    return None
+
+
+def _looks_bundled(path: str) -> bool:
+    ap = os.path.abspath(path)
+    root = _project_root()
+    if root and _is_under(ap, os.path.join(root, "engines")):
+        return True
+    if _bundled_marker(ap):
+        return True
+    parts = ap.replace("\\", "/").split("/")
+    return (len(parts) >= 3 and parts[-1] == PINNED_BUNDLED_EXE
+            and parts[-2] == "stockfish" and parts[-3] == "engines")
+
+
+def verify_bundled_engine(path: str) -> Optional[str]:
+    """번들 엔진이면 실행 전 해시를 재검증한다.
+
+    문제가 없으면 None, 번들이 아니면 None, 번들인데 검증에
+    실패하면 사유 문자열을 돌려준다. 검증 사슬: fetch 스크립트가
+    고정 zip 해시를 확인한 뒤 exe 해시를 마커에 기록하고, 실행
+    때마다 마커의 고정 태그/zip 해시와 exe 해시를 다시 대조한다.
+    """
+    if not _looks_bundled(path):
+        return None
+    marker = _bundled_marker(path)
+    if not marker:
+        return ("번들 Stockfish 검증 기록이 없어 실행하지 않았어요. "
+                "fetch-stockfish.ps1을 다시 실행해주세요.")
+    match = _MARKER_RE.match(os.path.basename(marker))
+    if (not match or match.group(1) != PINNED_BUNDLED_TAG
+            or match.group(2) != PINNED_BUNDLED_ZIP_SHA256):
+        return ("번들 Stockfish 검증 기록이 고정 버전과 달라 "
+                "실행하지 않았어요. fetch-stockfish.ps1을 다시 실행해주세요.")
+    try:
+        with open(marker, "r", encoding="utf-8", errors="replace") as fh:
+            content = fh.read(4096)
+    except OSError:
+        content = ""
+    hash_match = _EXE_HASH_RE.search(content)
+    if not hash_match:
+        return ("번들 Stockfish exe 해시 기록이 없어 실행하지 않았어요. "
+                "fetch-stockfish.ps1을 다시 실행해주세요.")
+    try:
+        stat = os.stat(path)
+        cache_key = (os.path.abspath(path), stat.st_mtime_ns, stat.st_size,
+                     hash_match.group(1))
+    except OSError as exc:
+        return f"번들 Stockfish를 읽지 못했어요: {exc}"
+    if cache_key in _verified_bundled_cache:
+        return None
+    try:
+        actual = _sha256_file(path)
+    except OSError as exc:
+        return f"번들 Stockfish를 읽지 못했어요: {exc}"
+    if actual != hash_match.group(1):
+        return ("번들 Stockfish 해시가 검증 기록과 달라 실행하지 "
+                "않았어요. 파일이 바뀌었을 수 있으니 "
+                "fetch-stockfish.ps1을 다시 실행해주세요.")
+    _verified_bundled_cache.add(cache_key)
+    return None
+
+
+def _untrusted_location(path: str) -> bool:
+    """자동 실행하면 안 되는 위치(cwd/다운로드/바탕화면/문서)인지.
+
+    앱 폴더 안이면 제외한다. 릴리스 zip을 Downloads에 풀어 실행하는
+    경우 번들 엔진까지 막으면 안 되기 때문이다(번들은 해시 검증).
+    """
+    ap = os.path.abspath(path)
+    root = _project_root()
+    if root and _is_under(ap, root):
+        return False
+    if _is_under(ap, os.getcwd()):
+        return True
+    home = os.environ.get("USERPROFILE") or os.path.expanduser("~")
+    for name in ("Downloads", "Desktop", "Documents"):
+        if _is_under(ap, os.path.join(home, name)):
+            return True
+    return False
 
 # 이름에 CPU 명령셋이 들어간 빌드가 여러 개 있으면 빠른 것부터 고른다.
 def _sf_rank(name: str) -> int:
@@ -92,6 +228,7 @@ _SKIP_DIRS = {
 
 
 def _common_dirs() -> List[str]:
+    """자동 감지할 설치 위치만. 홈/다운로드/문서 등은 훑지 않는다."""
     env = os.environ.get
     home = env("USERPROFILE", "")
     local = env("LOCALAPPDATA", "")
@@ -104,31 +241,16 @@ def _common_dirs() -> List[str]:
         r"C:\Program Files",
         r"C:\Program Files (x86)",
         r"C:\ProgramData\chocolatey\bin",
-        r"C:\stockfish",
-        home,
-        home + r"\Downloads",
-        home + r"\Desktop",
-        home + r"\Documents",
-        home + r"\Projects",
-        home + r"\Dev",
-        home + r"\chess분석",
-        home + r"\chess-brain",
-        home + r"\chesscom_pgn_auto",
     ]
     return [d for d in dirs if d and os.path.isdir(d)]
 
 
 def _app_dirs() -> List[str]:
-    """앱(또는 소스) 옆에 stockfish 를 같이 둔 경우를 잡는다."""
+    """앱 폴더와 그 engines 하위만 본다. 부모 폴더/cwd는 보지 않는다."""
     dirs: List[str] = []
-    try:
-        from core.utils import project_root
-
-        root = project_root()
-        dirs += [str(root), str(root / "engines"), str(root.parent)]
-    except Exception:
-        pass
-    dirs += [os.getcwd(), os.path.join(os.getcwd(), "engines")]
+    root = _project_root()
+    if root:
+        dirs += [root, os.path.join(root, "engines")]
     seen, out = set(), []
     for d in dirs:
         ad = os.path.abspath(d)
@@ -159,10 +281,14 @@ def find_stockfish(fast: bool = False) -> Optional[str]:
     """stockfish.exe 를 찾는다. ``fast=True`` 면 널리 훑지 않고 흔한 자리만 본다.
 
     PATH → 앱 옆 → 흔한 설치 위치 순. 결과는 CPU 명령셋이 빠른 빌드 우선.
+    cwd/Downloads/Desktop/Documents 등 떨어진 파일은 찾지 않는다.
+    그런 엔진은 설정에서 직접 선택해야 한다.
     """
     which = shutil.which("stockfish")
-    if which and os.path.isfile(which):
-        return which
+    # Windows에서 which는 cwd를 먼저 볼 수 있다. 신뢰 위치가 아니면 무시.
+    if which and os.path.isfile(which) and not _untrusted_location(which):
+        if verify_bundled_engine(which) is None:
+            return which
 
     candidates: List[str] = []
     # 앱 폴더도 재귀적으로 본다. 번들 엔진은 engines\stockfish\ 안에 있어서
@@ -177,6 +303,9 @@ def find_stockfish(fast: bool = False) -> Optional[str]:
     for d in dirs:
         candidates += _walk_for_sf(d, max_depth=depth)
 
+    candidates = [c for c in candidates
+                  if not _untrusted_location(c)
+                  and verify_bundled_engine(c) is None]
     if not candidates:
         return None
     # 중복 제거 후 CPU 명령셋 빠른 빌드 우선.
@@ -209,8 +338,8 @@ def resolve_engine_path(path: str) -> str:
             alt = root / p
             if alt.is_file():
                 return str(alt.resolve())
-        if os.path.isfile(p):
-            return os.path.abspath(p)
+        # 상대 경로를 cwd 기준으로 풀지 않는다. 실행 위치에 떨어진
+        # exe가 설정값 하나로 자동 실행되면 안 된다.
     return find_stockfish(fast=True) or ""
 
 
@@ -293,6 +422,9 @@ class Stockfish:
         self.engine_version = ""
 
     def __enter__(self) -> "Stockfish":
+        problem = verify_bundled_engine(self.path)
+        if problem:
+            raise EngineStartError(problem)
         try:
             self._engine = chess.engine.SimpleEngine.popen_uci(
                 self.path, **engine_popen_kwargs())

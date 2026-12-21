@@ -34,7 +34,7 @@ class GrowthFreezeTests(unittest.TestCase):
         src = read("ui/tabs/settings.py")
         basic = src.split("basic_form = QFormLayout()")[1]
         self.assertIn("self.btn_dedupe", basic)
-        fetch = src.split("fetch_actions = QHBoxLayout()")[1].split("cch.addLayout(fetch_actions)")[0]
+        fetch = src.split("fetch_actions = FlowLayout")[1].split("cch.addLayout(fetch_actions)")[0]
         self.assertNotIn("btn_dedupe", fetch)
 
 

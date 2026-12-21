@@ -18,6 +18,15 @@ class EngineResolveTests(unittest.TestCase):
         bundled.mkdir(parents=True)
         self.exe = bundled / "stockfish-windows-x86-64-universal.exe"
         self.exe.write_bytes(b"stub")
+        # 번들 엔진은 실행/자동 감지 전에 해시 재검증을 통과해야 한다.
+        import hashlib
+
+        marker = bundled / (
+            f".verified-{engine.PINNED_BUNDLED_TAG}-"
+            f"{engine.PINNED_BUNDLED_ZIP_SHA256}")
+        marker.write_text(
+            "exe_sha256=" + hashlib.sha256(b"stub").hexdigest(),
+            encoding="ascii")
 
     def tearDown(self):
         self.temp.cleanup()

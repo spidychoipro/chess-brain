@@ -153,7 +153,10 @@ function Test-StockfishVerified {
     $engineSrc = "engines\stockfish"
     if (-not (Test-Path $engineSrc)) { return $false }
     $marker = Get-ChildItem $engineSrc -Filter ".verified-sf_19-*" -ErrorAction SilentlyContinue | Select-Object -First 1
-    return [bool]($marker -and (Test-Path (Join-Path $engineSrc "Copying.txt")))
+    if (-not $marker -or -not (Test-Path (Join-Path $engineSrc "Copying.txt"))) { return $false }
+    # 앱이 실행 시 재검증할 exe 해시 기록까지 있어야 검증된 것으로 본다.
+    $recorded = Get-Content $marker.FullName -Raw -ErrorAction SilentlyContinue
+    return [bool]($recorded -match "exe_sha256=[0-9a-f]{64}")
 }
 
 function Ensure-Stockfish {

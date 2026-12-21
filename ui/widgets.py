@@ -5,8 +5,8 @@ import json
 import time
 from typing import Optional
 import chess
-from PySide6.QtCore import Qt, Signal
-from PySide6.QtWidgets import QApplication, QComboBox, QDialog, QHBoxLayout, QLabel, QLineEdit, QMessageBox, QProgressBar, QPushButton, QScrollArea, QVBoxLayout, QWidget
+from PySide6.QtCore import QRect, QSize, Qt, Signal
+from PySide6.QtWidgets import QApplication, QComboBox, QDialog, QHBoxLayout, QLabel, QLayout, QLineEdit, QMessageBox, QProgressBar, QPushButton, QScrollArea, QVBoxLayout, QWidget, QWidgetItem
 from core import coach, db, sr as sr_mod
 from core import config as cfg_mod, engine as engine_mod
 from core.explore_compare import compare_moves
@@ -21,6 +21,82 @@ def _uci_of(fen: str, san: str) -> Optional[str]:
         return chess.Board(fen).parse_san(san).uci() if san else None
     except ValueError:
         return None
+
+
+class FlowLayout(QLayout):
+    """너비가 모자라면 다음 줄로 넘기는 버튼 행 레이아웃.
+
+    QHBoxLayout 한 줄에 버튼을 다 넣으면 좁은 창에서 버튼이 잘리거나
+    창 최소 너비를 밀어 올린다. 이 레이아웃은 들어가는 만큼만 한 줄에
+    놓고 나머지를 아래 줄로 내린다(Qt 공식 Flow Layout 예제 방식).
+    """
+
+    def __init__(self, parent=None, spacing=8):
+        super().__init__(parent)
+        self._items = []
+        self.setSpacing(spacing)
+        self.setContentsMargins(0, 0, 0, 0)
+
+    def addItem(self, item):  # noqa: N802 - Qt name
+        self._items.append(item)
+
+    def addWidget(self, widget):  # noqa: N802 - Qt name
+        self.addItem(QWidgetItem(widget))
+
+    def count(self):
+        return len(self._items)
+
+    def itemAt(self, index):  # noqa: N802 - Qt name
+        return self._items[index] if 0 <= index < len(self._items) else None
+
+    def takeAt(self, index):  # noqa: N802 - Qt name
+        return self._items.pop(index) if 0 <= index < len(self._items) else None
+
+    def expandingDirections(self):  # noqa: N802 - Qt name
+        return Qt.Orientation(0)
+
+    def hasHeightForWidth(self):  # noqa: N802 - Qt name
+        return True
+
+    def heightForWidth(self, width):  # noqa: N802 - Qt name
+        return self._layout(QRect(0, 0, width, 0), test_only=True)
+
+    def setGeometry(self, rect):  # noqa: N802 - Qt name
+        super().setGeometry(rect)
+        self._layout(rect, test_only=False)
+
+    def sizeHint(self):  # noqa: N802 - Qt name
+        return self.minimumSize()
+
+    def minimumSize(self):  # noqa: N802 - Qt name
+        size = QSize()
+        for item in self._items:
+            size = size.expandedTo(item.minimumSize())
+        margins = self.contentsMargins()
+        size += QSize(margins.left() + margins.right(),
+                      margins.top() + margins.bottom())
+        return size
+
+    def _layout(self, rect, test_only):
+        margins = self.contentsMargins()
+        effective = rect.adjusted(margins.left(), margins.top(),
+                                  -margins.right(), -margins.bottom())
+        x, y = effective.x(), effective.y()
+        line_height = 0
+        spacing = self.spacing()
+        for item in self._items:
+            hint = item.sizeHint()
+            next_x = x + hint.width() + spacing
+            if next_x - spacing > effective.right() + 1 and line_height > 0:
+                x = effective.x()
+                y += line_height + spacing
+                next_x = x + hint.width() + spacing
+                line_height = 0
+            if not test_only:
+                item.setGeometry(QRect(x, y, hint.width(), hint.height()))
+            x = next_x
+            line_height = max(line_height, hint.height())
+        return y + line_height - rect.y() + margins.bottom()
 
 
 def collapsible_help(text: str) -> QWidget:

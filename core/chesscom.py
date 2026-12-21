@@ -25,7 +25,7 @@ from queue import Empty, Queue
 from typing import Any, Dict, Optional
 
 from core import config as cfg_mod
-from core import jobs, utils
+from core import jobs, limits, utils
 
 _SAVED = re.compile(r"새로\s*저장\s*(\d+)\s*개")
 _EXE = re.compile(r'"([^"]+\.exe)"', re.IGNORECASE)
@@ -449,7 +449,8 @@ def _http_get(url: str, _sleep=time.sleep, _now=time.monotonic) -> bytes:
         try:
             _last_http_at = _now()
             with urllib.request.urlopen(req, timeout=30) as resp:  # noqa: S310 - 고정 API
-                return resp.read()
+                return limits.read_stream_capped(
+                    resp, limits.MAX_HTTP_BYTES, "Chess.com API 응답")
         except urllib.error.HTTPError as exc:
             if exc.code not in (429, 500, 502, 503, 504) or attempt == 4:
                 raise
