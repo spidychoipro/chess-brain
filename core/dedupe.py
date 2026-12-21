@@ -244,6 +244,11 @@ def merge_duplicate_games(on_progress=None, is_cancelled=None) -> Dict[str, Any]
         shutil.copy2(path, dest)
         backup = str(dest)
     conn = db.connect()
+    # 신원 없는 빈 껍데기 행도 함께 정리한다 (백업 뒤라 되돌릴 수 있다).
+    empty_removed = db.purge_empty_game_shells(conn)
+    conn.commit()
+    if empty_removed:
+        note(f"빈 대국 행 {empty_removed}개 정리")
     note("중복 대국 찾는 중…")
     groups = duplicate_groups(conn)
     removed = 0
@@ -269,4 +274,5 @@ def merge_duplicate_games(on_progress=None, is_cancelled=None) -> Dict[str, Any]
     counts = db.game_classification_counts()
     note(f"중복 정리 완료: 그룹 {len(groups)}개, 중복 {removed}판 제거")
     return {"groups": len(groups), "removed": removed,
+            "empty_removed": empty_removed,
             "backup": backup, "counts": counts}

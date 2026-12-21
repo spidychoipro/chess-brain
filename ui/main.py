@@ -130,7 +130,9 @@ class MainWindow(QMainWindow):
         self.btn_history_download.clicked.connect(self._open_history_download)
         self.btn_refresh = QPushButton("새로고침")
         self.btn_refresh.setProperty("variant", "ghost")
-        self.btn_refresh.clicked.connect(self._refresh_all)
+        # clicked(bool)의 checked가 header_prefix로 들어가 헤더 앞에
+        # "False"가 붙었다 (실기기 2026-12-21). 인자를 버리고 연결한다.
+        self.btn_refresh.clicked.connect(lambda _checked=False: self._refresh_all())
         header_layout.addWidget(glyph)
         header_layout.addWidget(brand)
         header_layout.addSpacing(12)
@@ -405,8 +407,9 @@ class MainWindow(QMainWindow):
         """
         if getattr(self, "_closing", False):
             return
-        self._header_prefix = prefix
-        self._header_suffix = suffix
+        # 시그널 인자(bool 등)가 접두사로 새지 않게 문자열만 받는다.
+        self._header_prefix = prefix if isinstance(prefix, str) else ""
+        self._header_suffix = suffix if isinstance(suffix, str) else ""
         auto = getattr(self, "_auto_worker", None)
         if not force and auto is not None and auto.isRunning():
             # 동기화 진행 문구를 덮지 않는다. 끝나면 다시 조회한다.
