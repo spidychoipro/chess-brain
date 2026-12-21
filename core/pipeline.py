@@ -1019,6 +1019,46 @@ def _recent_history_skip(state: Dict[str, Any],
     return True
 
 
+def _history_counts_exact(state: Dict[str, Any],
+                          counts: Dict[str, Any]) -> bool:
+    """완료 기록의 탭별 수와 DB 확보/분류가 정확히 같은지.
+
+    같으면 가져올 대국이 없다는 뜻이라, 완료 기록이 아무리 오래됐어도
+    자동 동기화가 브라우저를 열 이유가 없다. 새 사람 대국은 공개
+    아카이브 대조가 먼저 DB에 넣어 개수가 어긋나므로 그때만 브라우저로
+    봇/코치까지 확인한다. 봇 대국만 새로 둔 경우는 수동 공식
+    다운로드로 확인한다(브라우저를 띄우지 않고는 알 수 없다).
+    """
+    if state.get("status") != "complete":
+        return False
+    if not _tabbed_history_complete(state):
+        return False
+    if state.get("bot_tab_status") != "complete":
+        return False
+    tab_counts = state.get("tab_counts")
+    if not isinstance(tab_counts, dict):
+        return False
+    try:
+        live = int(tab_counts["live"])
+        daily = int(tab_counts["daily"])
+        bot = int(tab_counts["bot"])
+        coach = int(tab_counts["coach"])
+        expected = int(state["expected_total"])
+        total = int(counts["total"])
+        human = int(counts["human"])
+        db_bot = int(counts["bot"])
+        db_coach = int(counts["coach"])
+        unknown = int(counts["unknown"])
+    except (KeyError, TypeError, ValueError):
+        return False
+    return (live + daily + bot + coach == expected
+            and total == expected
+            and human == live + daily
+            and db_bot == bot
+            and db_coach == coach
+            and unknown == 0)
+
+
 def _auto_catch_up_impl(
     cfg: Dict[str, Any], on_progress: Progress = None, fetch_all: bool = False,
     is_cancelled=None,
@@ -1115,6 +1155,29 @@ def _auto_catch_up_impl(
             age = None
         if age is not None and age < 0:
             age = None
+        if state.get("status") == "complete":
+            try:
+                exact_counts = db.game_classification_counts()
+            except Exception:
+                exact_counts = {}
+            if _history_counts_exact(state, exact_counts):
+                # 전부 가져와 분류까지 끝난 상태다. 완료 기록이
+                # 오래됐다는 이유만으로 브라우저를 다시 띄우지 않는다
+                # (2026-12-22 실기기: 확보 450/450·미분석 0인데도
+                # 6시간 게이트가 지나 브라우저가 다시 열렸다).
+                if state.get("expected_total") is not None:
+                    result["expected_total"] = int(state["expected_total"])
+                result["history_download"] = True
+                result["complete"] = True
+                result["bot_tab_status"] = state.get("bot_tab_status")
+                result["bot_tab_games"] = int(
+                    state.get("bot_tab_games") or 0)
+                result["tab_counts"] = state.get("tab_counts") or {}
+                result["tab_statuses"] = state.get("tab_statuses") or {}
+                return {"ok": True, "complete": True,
+                        "bot_cooldown": False,
+                        "history_download": True,
+                        "recently_verified": True, "error": ""}
         if age is not None and state.get("status") == "complete" \
                 and age < 6 * 3600:
             try:
@@ -1154,7 +1217,8 @@ def _auto_catch_up_impl(
                   "이전 완료 기록에 탭별 분류 확인이 없어 "
                   "공식 다운로드를 다시 확인합니다.")
         if age is not None and age < 3600 and state.get("status") in (
-                "needs_login", "partial", "failed"):
+                "needs_login", "partial", "failed", "running",
+                "cancelled"):
             # 로그인 대기 브라우저는 이미 열려 있거나(15분 자동 종료)
             # 실패 원인이 그대로인 상태다. 10분 주기마다 다시 열어
             # 방해하지 않는다. 수동 실행은 언제든 다시 시도할 수 있다.

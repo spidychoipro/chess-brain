@@ -119,6 +119,28 @@ def build_snapshot(
         and not result.get("bot_cooldown"))
     if result.get("full_complete"):
         incomplete_reason = ""
+    # 공식 다운로드 완료 기록과 확보/분류가 정확히 맞으면 완료다.
+    # 옛 full 부분 기록만으로 "확보 450/450인데 미완료"로 남기지 않는다.
+    tab_counts = history.get("tab_counts")
+    if (history.get("status") == "complete"
+            and bot_tab_status == "complete"
+            and isinstance(tab_counts, dict)
+            and expected_total is not None
+            and total == expected_total and unknown == 0):
+        try:
+            live = _int(tab_counts["live"])
+            daily = _int(tab_counts["daily"])
+            tab_bot = _int(tab_counts["bot"])
+            tab_coach = _int(tab_counts["coach"])
+        except KeyError:
+            pass
+        else:
+            if (live + daily + tab_bot + tab_coach == expected_total
+                    and human == live + daily
+                    and bot_count == tab_bot
+                    and coach_count == tab_coach):
+                complete = True
+                incomplete_reason = ""
     # 확보가 전체를 넘으면 중복 대국이 있다는 뜻이다. 완료로 표시하지
     # 않고 중복 정리를 안내한다 (실기기 756/450).
     duplicate_excess = 0
