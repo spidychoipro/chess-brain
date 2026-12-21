@@ -870,6 +870,22 @@ class SettingsTab(QWidget):
             return result.get("error") or "공식 전체 다운로드 미완료 — 다시 누르면 이어서 받습니다."
         if result.get("mounted"):
             return f"드라이브 마운트됨: {result.get('mount_point', '')}"
+        if "duplicate_files_removed" in result:
+            files = int(result.get("duplicate_files_removed", 0) or 0)
+            nbytes = int(result.get("duplicate_files_bytes", 0) or 0)
+            if nbytes >= 1024 * 1024:
+                size_text = f"{nbytes / (1024 * 1024):.1f}MB"
+            elif nbytes >= 1024:
+                size_text = f"{nbytes / 1024:.1f}KB"
+            else:
+                size_text = f"{nbytes}B"
+            file_info = result.get("duplicate_files") or {}
+            failed = int(file_info.get("failed", 0) or 0)
+            failed_tail = f" · 파일 {failed}개는 건너뜀" if failed else ""
+            return (f"중복 대국 {result.get('removed', 0)}판 제거 · "
+                    f"빈 행 {result.get('empty_removed', 0)}개 정리 · "
+                    f"중복 다운로드 파일 {files}개 제거 ({size_text})"
+                    f"{failed_tail}")
         excluded = int(result.get("skipped_variant", 0) or 0) + int(
             result.get("purged_variant", 0) or 0
         )
@@ -1158,7 +1174,9 @@ class SettingsTab(QWidget):
         """중복 대국을 합친다. 실행 전 DB 백업을 남긴다."""
         if QMessageBox.question(
                 self, "중복 대국 정리",
-                "같은 대국이 여러 개 저장된 경우 하나로 합칩니다. "
+                "같은 대국이 여러 개 저장된 경우 하나로 합치고, "
+                "다운로드 폴더에서 내용이 완전히 같은 PGN/ZIP "
+                "중복 파일도 대표 파일 하나만 남기고 지웁니다. "
                 "분석·카드·학습 기록은 보존되고, 실행 전 DB 백업을 "
                 "남깁니다. 계속할까요?") != QMessageBox.Yes:
             return
