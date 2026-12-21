@@ -123,3 +123,36 @@ class DedupeBotTests(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+class CoachEmptyDedupeTests(DedupeBotTests):
+    def test_unknown_duplicate_with_different_result_merges(self):
+        # 분류된 본과 결과/상대 표기가 다른 모름 중복본: 수순+한쪽 선수 일치로 합쳐진다.
+        pipeline.ingest_pgn_text(pgn('Live Chess', 'Botty'), 'bot', CFG,
+                                 opponent_type='bot',
+                                 classification_source='x:bot-tab')
+        conn = db.connect()
+        row = conn.execute("SELECT * FROM games LIMIT 1").fetchone()
+        cols = [d[0] for d in conn.execute(
+            "SELECT * FROM games LIMIT 0").description]
+        values = [row[c] for c in cols]
+        values[cols.index('game_id')] = row['game_id'] + '-unknown'
+        values[cols.index('black_name')] = '다른표기'
+        values[cols.index('result')] = '1-0'
+        values[cols.index('headers_json')] = (
+            '{"White":"Me","Black":"다른표기","Result":"1-0"}')
+        values[cols.index('chesscom_id')] = ''
+        conn.execute(
+            f"INSERT INTO games ({','.join(cols)}) "
+            f"VALUES ({','.join('?' * len(cols))})", values)
+        conn.execute(
+            "INSERT INTO game_classification_provenance VALUES "
+            "(?,?,?,?,?,?,?)",
+            (values[cols.index('game_id')], 'unknown', 'link', '', '', 0.0, 0))
+        conn.commit()
+        self.assertEqual(db.game_classification_counts()['total'], 2)
+        result = dedupe.merge_duplicate_games()
+        self.assertEqual(result['removed'], 1)
+        counts = db.game_classification_counts()
+        self.assertEqual(counts, {'total': 1, 'human': 0, 'bot': 1,
+                                  'unknown': 0})
