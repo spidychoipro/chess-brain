@@ -130,6 +130,11 @@ UI 테스트(PySide6)는 로컬 환경에 Qt가 없으면 일부 테스트가 �
 - `docs/maia-experiment.md`: Maia findability 실험 상태 (현재 결론 보류, 보정 비활성)
 - `docs/ci-tests-workflow.yml`: CI 워크플로 준비본 (아직 활성화 안 됨, #141)
 
+## 의견·버그 제보
+
+- 질문, 사용 후기, 가르치는 방식에 대한 제안: [GitHub Discussions](https://github.com/spidychoipro/chess-brain/discussions)
+- 재현 가능한 버그: [GitHub Issues](https://github.com/spidychoipro/chess-brain/issues) (앱 버전, Windows/Linux 여부, 재현 순서를 적어주세요)
+
 ## 라이선스/엔진
 
 Stockfish는 GPLv3 계열로 배포되며, 관련 고지와 소스 안내는 `THIRD_PARTY_NOTICES.md`와 배포물 내 `engines/stockfish/Copying.txt`를 따릅니다.
