@@ -24,7 +24,7 @@ from pathlib import Path
 from typing import Any, Callable, Dict, Optional
 from urllib.parse import quote
 
-from core import config as cfg_mod
+from core import config as cfg_mod, limits
 
 USERSCRIPT_REL = "userscript/chess-brain-history-download.user.js"
 USERSCRIPT_RAW_URL = (
@@ -85,14 +85,16 @@ def looks_like_chesscom_download(path: Path) -> bool:
     try:
         if path.suffix.lower() == ".zip":
             with zipfile.ZipFile(path) as zf:
-                for name in zf.namelist():
-                    if name.lower().endswith(".pgn"):
-                        text = zf.read(name)[:65536].decode(
+                # 항목 전체를 해제하지 않고 앞부분만 스트리밍으로 본다.
+                for info in limits.pgn_zip_entries(zf):
+                    with zf.open(info) as stream:
+                        text = stream.read(65536).decode(
                             "utf-8", errors="replace")
-                        if "chess.com" in text.lower():
-                            return True
+                    if "chess.com" in text.lower():
+                        return True
                 return False
-        text = path.read_bytes()[:65536].decode("utf-8", errors="replace")
+        with path.open("rb") as fh:
+            text = fh.read(65536).decode("utf-8", errors="replace")
         return "chess.com" in text.lower()
     except Exception:
         return False

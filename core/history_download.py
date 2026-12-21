@@ -17,6 +17,11 @@ Chromium 계열 브라우저를 CDP(DevTools Protocol)로 조종해 Game History
   새 의존성 없음 = 평생 무료 유지.
 - 받은 PGN은 Link(game/computer=봇, game/live·daily=사람)로 분류해
   기존 가져오기 파이프라인에 넣는다. 중복/변종 필터는 기존 경로 그대로다.
+- CDP는 루프백 포트 방식이다. --remote-debugging-pipe는 부모 프로세스가
+  파이프를 소유해야 해서, 로그인 대기로 열어 둔 브라우저를 앱 재시작
+  뒤에도 재사용하는 흐름(DevToolsActivePort)과 양립하지 않는다.
+  대신 루프백 바인딩 명시, ws URL 호스트/포트 검증, 로그인 대기
+  자동 종료로 노출 시간을 줄인다.
 """
 from __future__ import annotations
 
@@ -30,6 +35,7 @@ import shutil
 import socket
 import struct
 import subprocess
+import threading
 import time
 import urllib.parse
 import urllib.request
@@ -37,7 +43,7 @@ import zipfile
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional
 
-from core import config as cfg_mod
+from core import config as cfg_mod, limits
 from core import utils
 
 HISTORY_URL = "https://www.chess.com/member/{username}/games"
@@ -48,6 +54,10 @@ MAX_PAGES = 10000
 HISTORY_PAGE_CAP = 100
 DOWNLOAD_TIMEOUT_SECONDS = 90
 PAGE_TIMEOUT_SECONDS = 30
+# 로그인 대기 브라우저는 CDP 포트가 열린 채 남으므로 무기한 두지 않는다.
+# 시간이 지나면 자동으로 닫는다. 로그인 쿠키는 프로필에 남아 다음
+# 실행에서 다시 열면 로그인 상태가 유지된다.
+LOGIN_WAIT_TIMEOUT_SECONDS = 15 * 60
 
 
 class HistoryDownloadError(RuntimeError):
@@ -64,6 +74,21 @@ def downloads_dir() -> Path:
     d = utils.data_dir() / "chesscom-downloads"
     d.mkdir(parents=True, exist_ok=True)
     return d
+
+
+def _file_sha256_capped(path: Path) -> str:
+    """다운로드 파일을 스트리밍으로 해시한다. 비정상 크기면 중단한다."""
+    digest = hashlib.sha256()
+    total = 0
+    with Path(path).open("rb") as fh:
+        for chunk in iter(lambda: fh.read(1024 * 1024), b""):
+            total += len(chunk)
+            if total > limits.MAX_ZIP_TOTAL_BYTES:
+                raise HistoryDownloadError(
+                    "다운로드 파일이 비정상적으로 커서 중단했습니다: "
+                    f"{Path(path).name}")
+            digest.update(chunk)
+    return digest.hexdigest()
 
 
 def state_path() -> Path:
@@ -596,13 +621,18 @@ def _record_header_sample(text: str) -> None:
 
 def import_download_file(path: Path, cfg: Dict[str, Any], on_progress=None,
                          is_cancelled=None,
-                         opponent_type: str = "auto_link") -> Dict[str, int]:
+                         opponent_type: str = "auto_link",
+                         trusted_official: bool = False) -> Dict[str, int]:
     """다운로드 파일(.pgn/.zip) 하나를 가져온다.
 
     opponent_type이 탭 이름(live/daily/bot/coach)이면 탭 출처 자체가
     분류 근거다: 실시간·일일=사람, 봇=봇, 코치=코치. 코치 대국은 봇과 별도
     분류로 저장한다 (2026-12-21 사용자 결정). 분석 버킷은 기존처럼
     bot이라 분석 대상은 바뀌지 않는다.
+
+    ``trusted_official``은 앱이 CDP로 직접 받은 파일일 때만 True다.
+    수동 가져오기/다운로드 폴더 감시 파일은 위조 Link로 기존 대국을
+    지울 수 없게 False로 둔다.
     """
     from core import pipeline
 
@@ -625,24 +655,28 @@ def import_download_file(path: Path, cfg: Dict[str, Any], on_progress=None,
                 f"chesscom-official-history-download:{opponent_type}-tab"
                 if tab else
                 "chesscom-official-history-download:link"),
-            classification_confidence=0.99)
+            classification_confidence=0.99,
+            trusted_official=trusted_official)
         for key in totals:
             if key != "files":
                 totals[key] += int(stats.get(key) or 0)
 
     suffix = path.suffix.lower()
-    if suffix == ".zip":
-        with zipfile.ZipFile(path) as zf:
-            for name in zf.namelist():
-                if name.lower().endswith(".pgn"):
-                    _ingest(zf.read(name).decode("utf-8", errors="replace"),
-                            f"{path.name}!{name}")
+    try:
+        if suffix == ".zip":
+            with zipfile.ZipFile(path) as zf:
+                for info in limits.pgn_zip_entries(zf):
+                    _ingest(limits.read_zip_entry_text(zf, info),
+                            f"{path.name}!{info.filename}")
                     totals["files"] += 1
-    elif suffix == ".pgn":
-        _ingest(path.read_text(encoding="utf-8", errors="replace"), path.name)
-        totals["files"] = 1
-    else:
-        raise HistoryDownloadError(f"지원하지 않는 다운로드 파일: {path.name}")
+        elif suffix == ".pgn":
+            _ingest(limits.read_file_text_capped(path, label="PGN 파일"),
+                    path.name)
+            totals["files"] = 1
+        else:
+            raise HistoryDownloadError(f"지원하지 않는 다운로드 파일: {path.name}")
+    except limits.InputTooLargeError as exc:
+        raise HistoryDownloadError(str(exc)) from exc
     return totals
 
 
@@ -683,7 +717,7 @@ def run_download_loop(driver, cfg: Dict[str, Any], *, ingest_file=None,
         def ingest_file(path):  # noqa: ANN001
             return import_download_file(
                 Path(path), cfg, on_progress=on_progress,
-                is_cancelled=is_cancelled)
+                is_cancelled=is_cancelled, trusted_official=True)
 
     state = load_state()
     if state.get("username") != username or state.get("status") == "complete":
@@ -860,7 +894,7 @@ def run_download_loop(driver, cfg: Dict[str, Any], *, ingest_file=None,
             if not downloaded:
                 return None, "", f"봇 탭 {page}페이지 다운로드 파일이 도착하지 않았습니다."
             path = Path(downloaded)
-            return path, hashlib.sha256(path.read_bytes()).hexdigest(), ""
+            return path, _file_sha256_capped(path), ""
 
         for page in range(1, max_pages + 1):
             if is_cancelled and is_cancelled():
@@ -901,7 +935,8 @@ def run_download_loop(driver, cfg: Dict[str, Any], *, ingest_file=None,
             bot_hashes.add(digest)
             stats = import_download_file(
                 path, cfg, on_progress=on_progress,
-                is_cancelled=is_cancelled, opponent_type="bot")
+                is_cancelled=is_cancelled, opponent_type="bot",
+                trusted_official=True)
             if int(stats.get("errors") or 0):
                 return (f"봇 탭 {page}페이지 PGN "
                         f"{int(stats.get('errors') or 0)}개를 읽지 못했습니다.")
@@ -1002,7 +1037,7 @@ def run_download_loop(driver, cfg: Dict[str, Any], *, ingest_file=None,
             if not downloaded:
                 return None, "", f"{label} 탭 {page}페이지 다운로드 파일이 도착하지 않았습니다."
             path = Path(downloaded)
-            return path, hashlib.sha256(path.read_bytes()).hexdigest(), ""
+            return path, _file_sha256_capped(path), ""
 
         try:
             snap = _ensure(start)
@@ -1125,7 +1160,8 @@ def run_download_loop(driver, cfg: Dict[str, Any], *, ingest_file=None,
             tab_hashes.add(digest)
             stats = import_download_file(
                 path, cfg, on_progress=on_progress,
-                is_cancelled=is_cancelled, opponent_type=key)
+                is_cancelled=is_cancelled, opponent_type=key,
+                trusted_official=True)
             page_games = int(stats.get("games") or 0)
             if int(stats.get("errors") or 0):
                 entry["status"] = "failed"
@@ -1265,7 +1301,9 @@ def run_download_loop(driver, cfg: Dict[str, Any], *, ingest_file=None,
             result["needs_login"] = True
             result["error"] = (
                 "열린 브라우저에서 Chess.com에 직접 로그인한 뒤, "
-                "이 버튼을 다시 눌러주세요. 비밀번호는 앱이 저장하지 않습니다.")
+                "이 버튼을 다시 눌러주세요. 비밀번호는 앱이 저장하지 않습니다. "
+                "보안을 위해 이 브라우저는 15분 뒤 자동으로 닫히며, "
+                "로그인 상태는 유지됩니다.")
             _checkpoint("needs_login", start_page, result["error"])
             keep_open = True
             return result
@@ -1285,7 +1323,8 @@ def run_download_loop(driver, cfg: Dict[str, Any], *, ingest_file=None,
                 result["needs_login"] = True
                 result["error"] = (
                     "로그인이 풀렸습니다. 열린 브라우저에서 다시 로그인한 뒤 "
-                    "버튼을 다시 눌러주세요.")
+                    "버튼을 다시 눌러주세요. 보안을 위해 이 브라우저는 "
+                    "15분 뒤 자동으로 닫히며, 로그인 상태는 유지됩니다.")
                 _checkpoint("needs_login", 1, result["error"])
                 keep_open = True
                 return result
@@ -1371,7 +1410,8 @@ def run_download_loop(driver, cfg: Dict[str, Any], *, ingest_file=None,
                 result["needs_login"] = True
                 result["error"] = (
                     "로그인이 풀렸습니다. 열린 브라우저에서 다시 로그인한 뒤 "
-                    "버튼을 다시 눌러주세요.")
+                    "버튼을 다시 눌러주세요. 보안을 위해 이 브라우저는 "
+                    "15분 뒤 자동으로 닫히며, 로그인 상태는 유지됩니다.")
                 _checkpoint("needs_login", page, result["error"])
                 keep_open = True
                 return result
@@ -1443,7 +1483,7 @@ def run_download_loop(driver, cfg: Dict[str, Any], *, ingest_file=None,
                 _checkpoint("partial", page, result["error"])
                 return result
             path = Path(downloaded)
-            digest = hashlib.sha256(path.read_bytes()).hexdigest()
+            digest = _file_sha256_capped(path)
             if digest in hashes and callable(getattr(driver, "goto_page", None)):
                 # 선택 상태가 남아 같은 파일이 왔을 수 있다. 페이지 URL로
                 # 새로 로드해 선택을 초기화한 뒤 한 번만 다시 받는다.
@@ -1456,8 +1496,7 @@ def run_download_loop(driver, cfg: Dict[str, Any], *, ingest_file=None,
                             retry = driver.wait_download(before)
                             if retry:
                                 path = Path(retry)
-                                digest = hashlib.sha256(
-                                    path.read_bytes()).hexdigest()
+                                digest = _file_sha256_capped(path)
             if digest in hashes:
                 # 다른 페이지에서 같은 파일이 오면 페이지 이동 실패나
                 # 경계 밀림일 수 있다. 건너뛰고 완료로 만들지 않는다.
@@ -1608,8 +1647,36 @@ def _archive_download(path: Path) -> None:
 # CDP 클라이언트 (표준 라이브러리만으로 WebSocket 구현)
 # ---------------------------------------------------------------------------
 
+_LOOPBACK_HOSTS = {"127.0.0.1", "localhost", "::1"}
+
+
+def _validate_cdp_ws_url(url: str, expected_port: Optional[int] = None) -> str:
+    """CDP 웹소켓 URL이 루프백의 우리 브라우저인지 검증한다.
+
+    DevToolsActivePort/대상 목록은 로컬 파일·응답이라, 다른 프로세스가
+    끼워 넣은 원격 URL로 앱이 접속해 조종당하는 일을 막는다.
+    """
+    parsed = urllib.parse.urlparse(str(url or ""))
+    if parsed.scheme != "ws":
+        raise HistoryDownloadError("브라우저 DevTools 주소가 올바르지 않습니다.")
+    if (parsed.hostname or "").lower() not in _LOOPBACK_HOSTS:
+        raise HistoryDownloadError(
+            "브라우저 DevTools 주소가 이 컴퓨터가 아닙니다.")
+    if not parsed.port or not (0 < parsed.port < 65536):
+        raise HistoryDownloadError("브라우저 DevTools 포트가 올바르지 않습니다.")
+    if expected_port is not None and parsed.port != expected_port:
+        raise HistoryDownloadError(
+            "브라우저 DevTools 포트가 실행 중인 브라우저와 다릅니다.")
+    if parsed.username or parsed.password:
+        raise HistoryDownloadError("브라우저 DevTools 주소가 올바르지 않습니다.")
+    if not parsed.path.startswith("/devtools/"):
+        raise HistoryDownloadError("브라우저 DevTools 경로가 올바르지 않습니다.")
+    return url
+
+
 class _WebSocket:
     def __init__(self, url: str, timeout: float = 30.0):
+        _validate_cdp_ws_url(url)
         parsed = urllib.parse.urlparse(url)
         self.sock = socket.create_connection(
             (parsed.hostname, parsed.port), timeout=timeout)
@@ -1629,6 +1696,8 @@ class _WebSocket:
             if not chunk:
                 raise HistoryDownloadError("브라우저 연결이 끊겼습니다.")
             response += chunk
+            if len(response) > 65536:
+                raise HistoryDownloadError("브라우저 응답이 비정상적으로 큽니다.")
         if b" 101 " not in response.split(b"\r\n", 1)[0]:
             raise HistoryDownloadError("브라우저 DevTools 연결에 실패했습니다.")
         self._buffer = response.split(b"\r\n\r\n", 1)[1]
@@ -1673,6 +1742,8 @@ class _WebSocket:
                 length = struct.unpack(">H", self._read_exact(2))[0]
             elif length == 127:
                 length = struct.unpack(">Q", self._read_exact(8))[0]
+            if length > limits.MAX_CDP_BYTES:
+                raise HistoryDownloadError("브라우저 메시지가 비정상적으로 큽니다.")
             if second & 0x80:
                 mask = self._read_exact(4)
                 payload = bytes(b ^ mask[i % 4]
@@ -1685,6 +1756,8 @@ class _WebSocket:
             if opcode == 0x8:
                 raise HistoryDownloadError("브라우저가 연결을 닫았습니다.")
             chunks.append(payload)
+            if sum(len(c) for c in chunks) > limits.MAX_CDP_BYTES:
+                raise HistoryDownloadError("브라우저 메시지가 비정상적으로 큽니다.")
             if fin:
                 return b"".join(chunks).decode("utf-8", errors="replace")
 
@@ -2036,8 +2109,15 @@ def _choose_page_target(targets: List[Dict[str, Any]]) -> Optional[Dict[str, Any
     함께 있을 수 있다. chess.com 탭을 먼저, 그다음 빈 탭이 아닌
     탭을 고른다.
     """
-    pages = [t for t in targets
-             if t.get("type") == "page" and t.get("webSocketDebuggerUrl")]
+    pages = []
+    for t in targets:
+        if t.get("type") != "page" or not t.get("webSocketDebuggerUrl"):
+            continue
+        try:
+            _validate_cdp_ws_url(t["webSocketDebuggerUrl"])
+        except HistoryDownloadError:
+            continue
+        pages.append(t)
     for target in pages:
         if "chess.com" in str(target.get("url") or ""):
             return target
@@ -2045,6 +2125,56 @@ def _choose_page_target(targets: List[Dict[str, Any]]) -> Optional[Dict[str, Any
         if str(target.get("url") or "") not in ("", "about:blank"):
             return target
     return pages[0] if pages else None
+
+
+# 로그인 대기로 열어 둔 브라우저의 자동 종료 타이머. 새 실행이
+# 브라우저를 재사용하면 취소한다(작업 중 닫히면 안 된다).
+_login_wait_timer: Optional[threading.Timer] = None
+_login_wait_lock = threading.Lock()
+
+
+def _cancel_login_wait_timer() -> None:
+    global _login_wait_timer
+    with _login_wait_lock:
+        timer, _login_wait_timer = _login_wait_timer, None
+    if timer is not None:
+        timer.cancel()
+
+
+def _schedule_login_wait_close(ws_url: str, proc) -> None:
+    """로그인 대기 브라우저를 일정 시간 뒤 닫는다.
+
+    CDP 포트는 인증이 없어, 로그인 쿠키가 있는 브라우저를 무기한
+    열어 두면 같은 컴퓨터의 다른 프로세스가 조종할 수 있다. 닫아도
+    쿠키는 프로필에 남으므로 다음 실행에서 로그인 상태로 다시 열린다.
+    """
+    global _login_wait_timer
+    _cancel_login_wait_timer()
+
+    def _close() -> None:
+        global _login_wait_timer
+        with _login_wait_lock:
+            if _login_wait_timer is not timer:
+                return  # 새 실행이 재사용해 취소/교체한 경우
+            _login_wait_timer = None
+        try:
+            cdp = _Cdp(_validate_cdp_ws_url(ws_url))
+            try:
+                cdp.call("Browser.close", timeout=5)
+            finally:
+                cdp.ws.close()
+        except Exception:
+            if proc is not None:
+                try:
+                    proc.terminate()
+                except Exception:
+                    pass
+
+    timer = threading.Timer(LOGIN_WAIT_TIMEOUT_SECONDS, _close)
+    timer.daemon = True
+    with _login_wait_lock:
+        _login_wait_timer = timer
+    timer.start()
 
 
 class CdpHistoryDriver:
@@ -2055,9 +2185,12 @@ class CdpHistoryDriver:
         self.proc: Optional[subprocess.Popen] = None
         self.cdp: Optional[_Cdp] = None
         self.url = ""
+        self.ws_url = ""
         self.reused = False
 
     def open(self, url: str) -> None:
+        # 이전 로그인 대기의 자동 종료가 이번 작업을 닫지 않게 한다.
+        _cancel_login_wait_timer()
         self.url = url
         browser = find_browser(self.cfg)
         if not browser:
@@ -2081,6 +2214,7 @@ class CdpHistoryDriver:
         args = [
             browser,
             f"--user-data-dir={profile}",
+            "--remote-debugging-address=127.0.0.1",
             "--remote-debugging-port=0",
             "--no-first-run",
             "--no-default-browser-check",
@@ -2101,7 +2235,8 @@ class CdpHistoryDriver:
         self._connect(ws_url, url)
 
     def _connect(self, ws_url: str, url: str) -> None:
-        self.cdp = _Cdp(ws_url)
+        self.ws_url = _validate_cdp_ws_url(ws_url)
+        self.cdp = _Cdp(self.ws_url)
         for method, params in (
             ("Page.enable", {}),
             ("Runtime.enable", {}),
@@ -2129,7 +2264,11 @@ class CdpHistoryDriver:
             target = _choose_page_target(targets) if targets else None
             if target:
                 self._close_blank_tabs(port, targets, keep=target)
-                return target["webSocketDebuggerUrl"]
+                try:
+                    return _validate_cdp_ws_url(
+                        target["webSocketDebuggerUrl"], expected_port=port)
+                except HistoryDownloadError:
+                    return None
             time.sleep(0.5)
         return None
 
@@ -2137,7 +2276,9 @@ class CdpHistoryDriver:
         try:
             with urllib.request.urlopen(
                     f"http://127.0.0.1:{port}/json/list", timeout=2) as resp:
-                targets = json.loads(resp.read().decode("utf-8"))
+                targets = json.loads(limits.read_stream_capped(
+                    resp, limits.MAX_CDP_BYTES, "브라우저 대상 목록"
+                ).decode("utf-8"))
         except Exception:
             return []
         return targets if isinstance(targets, list) else []
@@ -2161,7 +2302,8 @@ class CdpHistoryDriver:
                 continue
             try:
                 with urllib.request.urlopen(
-                        f"http://127.0.0.1:{port}/json/close/{target_id}",
+                        f"http://127.0.0.1:{port}/json/close/"
+                        f"{urllib.parse.quote(str(target_id), safe='')}",
                         timeout=2):
                     pass
             except Exception:
@@ -2204,7 +2346,8 @@ class CdpHistoryDriver:
         while time.monotonic() < deadline:
             target = self._probe_page_target(port)
             if target:
-                return target["webSocketDebuggerUrl"]
+                return _validate_cdp_ws_url(
+                    target["webSocketDebuggerUrl"], expected_port=port)
             time.sleep(0.25)
         raise HistoryDownloadError("브라우저 페이지를 찾지 못했습니다.")
 
@@ -2393,6 +2536,8 @@ class CdpHistoryDriver:
                     pass
             self.cdp.ws.close()
             self.cdp = None
+        if keep_open:
+            _schedule_login_wait_close(self.ws_url, self.proc)
         if self.proc is not None and not keep_open:
             try:
                 self.proc.wait(timeout=5)

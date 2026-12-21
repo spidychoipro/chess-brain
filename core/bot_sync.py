@@ -21,7 +21,7 @@ from typing import Any, Callable, Dict, Iterable, List, Optional
 
 import chess
 
-from core import config as cfg_mod
+from core import config as cfg_mod, limits
 
 ARCHIVE_RPC_URL = (
     "https://www.chess.com/service/player-game-archive-v2/"
@@ -181,7 +181,8 @@ class HttpClient:
             try:
                 self._last_at = self._now()
                 with self._opener(req, timeout=20) as resp:
-                    return resp.read()
+                    return limits.read_stream_capped(
+                        resp, limits.MAX_HTTP_BYTES, "Chess.com 응답")
             except urllib.error.HTTPError as exc:
                 if exc.code in BLOCKED_STATUSES:
                     raise BotSyncBlocked(

@@ -18,6 +18,7 @@ from PySide6.QtWidgets import (
     QMessageBox,
     QProgressBar,
     QPushButton,
+    QScrollArea,
     QSplitter,
     QTableWidget,
     QTableWidgetItem,
@@ -30,7 +31,7 @@ from core import db
 from core.utils import classify_loss, loss_label
 from ui import theme
 from ui.board import ChessBoard
-from ui.widgets import ExploreDialog, ReviewDialog, _uci_of
+from ui.widgets import ExploreDialog, FlowLayout, ReviewDialog, _uci_of
 from ui.worker import PipelineWorker
 
 
@@ -113,9 +114,11 @@ class MistakesTab(QWidget):
         filter_row.addWidget(self.cb_only_wrong)
         filter_row.addStretch(1)
 
-        action_row = QHBoxLayout()
+        # 버튼 7개를 한 줄에 강제하면 좁은 창에서 잘린다. 넘치면 줄바꿈.
+        action_row = FlowLayout(spacing=8)
+        self.action_row = action_row
         action_row.setSpacing(8)
-        action_row.addStretch(1)
+        # (예전의 오른쪽 정렬 stretch는 줄바꿈과 양립하지 않아 뺐다)
         action_row.addWidget(self.btn_analyze_h)
         action_row.addWidget(self.btn_analyze_b)
         action_row.addWidget(self.btn_analyze_all)
@@ -183,7 +186,9 @@ class MistakesTab(QWidget):
             self.table.horizontalHeaderItem(column).setToolTip(tip)
         self.table.verticalHeader().setVisible(False)
 
-        layout = QVBoxLayout(self)
+        # 작은 창에서 보드·버튼이 잘리지 않게 페이지 전체를 스크롤한다.
+        content = QWidget()
+        layout = QVBoxLayout(content)
         layout.setContentsMargins(32, 24, 32, 24)
         layout.setSpacing(20)
         layout.addWidget(theme.label("내 대국", role="h1"))
@@ -241,6 +246,15 @@ class MistakesTab(QWidget):
         split.setSizes([520, 320])
         layout.addWidget(split, 1)
         layout.addWidget(self.btn_more)
+
+        self.scroll = QScrollArea()
+        self.scroll.setWidgetResizable(True)
+        self.scroll.setFrameShape(QScrollArea.NoFrame)
+        self.scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        self.scroll.setWidget(content)
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(0, 0, 0, 0)
+        outer.addWidget(self.scroll)
 
         self.btn_refresh.clicked.connect(self.refresh_async)
         self.btn_analyze_h.clicked.connect(lambda: self._analyze("human"))

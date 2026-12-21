@@ -17,7 +17,7 @@ from typing import Any, Callable, Dict, List, Optional
 import chess
 
 from core import config as cfg_mod
-from core import curriculum, db, drive, engine as engine_mod, jobs, parser
+from core import curriculum, db, drive, engine as engine_mod, jobs, limits, parser
 
 Progress = Optional[Callable[[str], None]]
 
@@ -284,12 +284,20 @@ def ingest_pgn_text(
     opponent_type: Optional[str] = None,
     classification_source: str = "",
     classification_confidence: Optional[float] = None,
+    trusted_official: bool = False,
 ) -> Dict[str, int]:
     """Parse one PGN blob and store its user lines as line problems.
 
     ``purge_variants=False``는 동기화 단위 호출자가 이미 한 번 정리한
     경우다. 파일마다 전체 DB를 다시 훑지 않는다 (#203).
+
+    ``trusted_official=True``는 공식 다운로드/API처럼 출처가 확인된
+    경로만 쓴다. 가져온 파일(로컬/드라이브/수동 가져오기)은 Link를
+    위조해 기존 대국을 변종으로 몰아 삭제하거나 제외 기록으로
+    오염시킬 수 있으므로, 변종 판정 시 건너뛰기만 하고 기존 대국
+    삭제·제외 기록은 하지 않는다.
     """
+    limits.check_pgn_text_size(pgn_text)
     db.init_db()
     username, fallback = _user_settings(cfg)
     # 게임마다 SQLite 연결을 새로 열지 않도록 ID 집합을 한 번만 읽는다 (#209).
@@ -411,8 +419,15 @@ def ingest_pgn_text(
     # 한 게임이 깨졌다고 파일 전체(그리고 뒤의 모든 파일)가 멈추면 안 된다.
     # 게임마다 에러를 격리해서 건너뛰고 나머지는 계속 읽는다.
     stream = io.StringIO(pgn_text)
+    seen_games = 0
     while True:
         _check_cancelled(is_cancelled)
+        if seen_games >= limits.MAX_GAMES_PER_INGEST:
+            stats["errors"] += 1
+            _note(on_progress,
+                  f"대국 수가 상한({limits.MAX_GAMES_PER_INGEST}판)을 "
+                  "넘어 나머지를 건너뜁니다.")
+            break
         # 빠른 건너뛰기 (#209): 헤더만 먼저 읽어, Chess.com Link로 ID가
         # 확정되고 이미 처리 완료된 표준 대국이면 본문(SAN) 파싱 없이 넘긴다.
         # 전체 확인에서 집계 PGN이 다시 쓰이면 대부분이 이 경우다.
@@ -434,6 +449,7 @@ def ingest_pgn_text(
                 and parser.is_standard_headers(headers_only)
                 and _headers_match_user(headers_only, username)
             ):
+                seen_games += 1
                 stats["games"] += 1
                 stats[_effective(headers_only)[0] + "_games"] += 1
                 _record_classification(fast_gid, headers_only)
@@ -447,6 +463,11 @@ def ingest_pgn_text(
             break
         if game is None:
             break
+        seen_games += 1
+        if not limits.header_shape_ok(game.headers):
+            stats["errors"] += 1
+            _note(on_progress, "헤더가 너무 커서 대국을 건너뜁니다.")
+            continue
         # 게임 ID는 게임당 한 번만 계산해 재사용한다 (#203).
         gid = parser.game_id(game)
         legacy = parser.legacy_game_id(game)
@@ -465,22 +486,25 @@ def ingest_pgn_text(
         if excluded or not parser.is_standard_game(game):
             stats["games"] += 1
             stats["skipped_variant"] += 1
-            _remember_excluded(game, parser.variant_name(game), gid, legacy)
-            # DB에 실제로 기록되는 Chess.com 게임만 제외 집합에 넣는다.
-            # Link 없는 게임은 legacy ID가 서로 겹칠 수 있다 (#209).
-            if _is_chesscom_game(game.headers):
-                known_excluded.add(gid)
-                known_excluded.add(legacy)
-            known_canonical.discard(gid)
-            known_canonical.discard(legacy)
-            # 예전에 들어간 변종이면 파생 데이터까지 정리한다.
-            try:
-                if db.delete_game_cascade(gid):
-                    stats["purged_variant"] += 1
-                if legacy != gid and db.delete_game_cascade(legacy):
-                    stats["purged_variant"] += 1
-            except Exception:
-                pass
+            if trusted_official:
+                _remember_excluded(game, parser.variant_name(game), gid, legacy)
+                # DB에 실제로 기록되는 Chess.com 게임만 제외 집합에 넣는다.
+                # Link 없는 게임은 legacy ID가 서로 겹칠 수 있다 (#209).
+                if _is_chesscom_game(game.headers):
+                    known_excluded.add(gid)
+                    known_excluded.add(legacy)
+                known_canonical.discard(gid)
+                known_canonical.discard(legacy)
+                # 예전에 들어간 변종이면 파생 데이터까지 정리한다.
+                # 공식 출처일 때만: 가져온 파일의 위조 Link로는
+                # 기존 대국을 지울 수 없다.
+                try:
+                    if db.delete_game_cascade(gid):
+                        stats["purged_variant"] += 1
+                    if legacy != gid and db.delete_game_cascade(legacy):
+                        stats["purged_variant"] += 1
+                except Exception:
+                    pass
             _note(on_progress, f"변종 대국 건너뜀: {parser.variant_name(game) or '비표준 배치'}")
             continue
         if game.errors:
@@ -503,6 +527,10 @@ def ingest_pgn_text(
             if gid in known_canonical:
                 _record_classification(gid, game.headers)
                 continue  # 이미 처리된 게임: 추출/DB 쓰기 전에 건너뜀 (#171)
+            if sum(1 for _ in game.mainline_moves()) > limits.MAX_PLIES_PER_GAME:
+                stats["errors"] += 1
+                _note(on_progress, "수순이 너무 길어 대국을 건너뜁니다.")
+                continue
             # 추출은 한 번만 하고 마이그레이션/결정/문제에 재사용한다 (#203).
             decision_lines = parser.extract_user_lines(
                 game,
@@ -599,8 +627,7 @@ def import_local_file(
 ) -> Dict[str, int]:
     _check_cancelled(is_cancelled)
     _note(on_progress, f"읽는 중: {os.path.basename(path)}")
-    with open(path, "r", encoding="utf-8", errors="replace") as f:
-        text = f.read()
+    text = limits.read_file_text_capped(path, label="PGN 파일")
     # 로컬 파일은 파일 경로 자체를 식별자로 쓴다.
     explicit = drive.classify_source(path.replace("\\", "/").split("/"))
     return ingest_pgn_text(
@@ -693,8 +720,7 @@ def _sync_local_folder_impl(
             if signatures.get(file_id) == signature:
                 total["skipped_files"] += 1
                 continue
-            with open(path, "r", encoding="utf-8", errors="replace") as f:
-                text = f.read()
+            text = limits.read_file_text_capped(path, label="PGN 파일")
             if not purged_once:
                 total["purged_variant"] += purge_existing_variant_games(on_progress)
                 purged_once = True
@@ -1037,7 +1063,8 @@ def _auto_catch_up_impl(
                 purge_variants=False,
                 opponent_type="human",
                 classification_source="chesscom-archive-api",
-                classification_confidence=0.95)
+                classification_confidence=0.95,
+                trusted_official=True)
         rec = chesscom_mod.reconcile_archives(
             cfg, db.chesscom_link_ids(), _ingest_month,
             on_progress=on_progress, is_cancelled=is_cancelled,
@@ -1193,7 +1220,8 @@ def _auto_catch_up_impl(
                 # 가져오는 시점 근거 박제 (#225): 특별 봇이 사라져도 유지.
                 opponent_type="bot",
                 classification_source="chesscom-bot-archive-rpc+callback",
-                classification_confidence=0.99)
+                classification_confidence=0.99,
+                trusted_official=True)
         _t0 = time.monotonic()
         bot = bot_sync.sync_bot_games(
             cfg, db.chesscom_link_ids(), _ingest_bot, full=full,
@@ -1685,6 +1713,12 @@ def _analyze_mistakes_impl(
     끝나지 않고 버튼 한 번에 결과까지 가게 하려는 것.
     """
     db.init_db()
+    # 분석 잠금(named_job) 안이라 지금 도는 분석은 없다. running에
+    # 갇힌 대국은 이전 실행의 잔해이므로 큐로 되돌리고 시작한다.
+    recovered = db.reset_stale_running_analysis()
+    if recovered:
+        _note(on_progress,
+              f"중단됐던 분석 {recovered}판을 재분석 대기로 되돌렸어요.")
     purge_existing_variant_games(on_progress)
     sf_path = engine_mod.resolve_engine_path(cfg_mod.get(cfg, "stockfish.path", ""))
     raw_depth = int(cfg_mod.get(cfg, "stockfish.depth", 12) or 12)
@@ -1819,8 +1853,8 @@ def _analyze_mistakes_impl(
                     # 옛 게임: PGN 을 옮기거나 드라이브 접근이 끊겨도 나머지는 계속된다.
                     try:
                         if file_id.startswith("local:"):
-                            with open(file_id[len("local:") :], "r", encoding="utf-8", errors="replace") as f:
-                                text = f.read()
+                            text = limits.read_file_text_capped(
+                                file_id[len("local:"):], label="PGN 파일")
                         else:
                             text = drive.read_text(service, file_id)
                     except Exception as exc:
@@ -1848,8 +1882,8 @@ def _analyze_mistakes_impl(
                         else:
                             continue
                     if db.is_excluded_game(gid) or not parser.is_standard_game(game):
-                        _remember_excluded(game, parser.variant_name(game))
-                        db.delete_game_cascade(gid)
+                        # 다시 읽은 파일 내용만으로 기존 대국을 지우거나
+                        # 제외 기록을 남기지 않는다. 분석에서 빼기만 한다.
                         _note(on_progress, "변종 대국 분석 제외")
                         continue
                     gsource = next(g["source"] for g in games if g["game_id"] == gid)

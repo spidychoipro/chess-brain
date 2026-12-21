@@ -10,6 +10,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Iterable, List, Optional, Sequence, Tuple
 
+from core import limits
 from core.utils import config_dir
 
 SCOPES = ["https://www.googleapis.com/auth/drive.readonly"]
@@ -223,6 +224,10 @@ def read_text(service, file_id: str) -> str:
     done = False
     while not done:
         _, done = downloader.next_chunk()
+        if buf.tell() > limits.MAX_PGN_BYTES:
+            raise limits.InputTooLargeError(
+                f"드라이브 PGN 크기가 상한"
+                f"({limits.MAX_PGN_BYTES // limits.MiB}MiB)을 넘습니다.")
     return buf.getvalue().decode("utf-8", errors="replace")
 
 
@@ -234,11 +239,19 @@ def download_to(service, file_id: str, dest_path: str) -> None:
     dest = Path(dest_path)
     dest.parent.mkdir(parents=True, exist_ok=True)
     request = service.files().get_media(fileId=file_id, supportsAllDrives=True)
-    with dest.open("wb") as fh:
-        downloader = MediaIoBaseDownload(fh, request)
-        done = False
-        while not done:
-            _, done = downloader.next_chunk()
+    try:
+        with dest.open("wb") as fh:
+            downloader = MediaIoBaseDownload(fh, request)
+            done = False
+            while not done:
+                _, done = downloader.next_chunk()
+                if fh.tell() > limits.MAX_PGN_BYTES:
+                    raise limits.InputTooLargeError(
+                        f"드라이브 PGN 크기가 상한"
+                        f"({limits.MAX_PGN_BYTES // limits.MiB}MiB)을 넘습니다.")
+    except BaseException:
+        dest.unlink(missing_ok=True)
+        raise
 
 
 def list_child_folders(service, parent_id: str) -> List[dict]:

@@ -374,6 +374,9 @@ def init_db(force=False) -> None:
         _migrate(conn)
         # 신원 없는 빈 껍데기 행은 시작할 때 정리한다 (백업은 위에서 완료).
         purge_empty_game_shells(conn)
+        # 이전 실행이 분석 중에 죽으면 running에 갇혀 큐에도 안 들어가고
+        # '미분석'으로만 남는다. 시작 시점에 running은 전부 stale이다.
+        reset_stale_running_analysis(conn)
         conn.commit()
     finally:
         conn.close()
@@ -1725,6 +1728,48 @@ def get_game_analysis_status(game_id: str) -> Dict[str, Any]:
         conn.close()
 
 
+# 분석 큐 기준. game_counts의 pending도 이 기준을 그대로 써야
+# '미분석 N판' 표시와 실제 분석 대상이 어긋나지 않는다.
+_ANALYSIS_QUEUE_WHERE = (
+    "COALESCE(analysis_status,'none') NOT IN ('done','running') "
+    "AND (analyzed=0 OR COALESCE(analysis_status,'none') IN ('failed','cancelled')) "
+    "AND NOT EXISTS (SELECT 1 FROM excluded_games e WHERE e.game_id=games.game_id)"
+)
+
+
+def reset_stale_running_analysis(conn=None) -> int:
+    """running에 갇힌 대국을 재분석 큐로 되돌린다.
+
+    분석 중 앱이 죽거나 취소 마킹이 닿지 않으면 analysis_status가
+    running으로 남아 큐(games_needing_analysis)에서 영원히 빠진다.
+    앱 시작(init_db)과 분석 시작 시점에는 이 프로세스에서 도는 분석이
+    없으므로(분석은 named_job으로 직렬화) running은 전부 stale이다.
+    이미 analyzed=1이면 done으로, 아니면 cancelled로 되돌려 큐에
+    다시 들어가게 한다. 되돌린 개수를 반환한다.
+    """
+    own = conn is None
+    if own:
+        conn = connect()
+    try:
+        done = conn.execute(
+            "UPDATE games SET analysis_status='done', analysis_error='', "
+            "analysis_finished_at=? "
+            "WHERE COALESCE(analysis_status,'none')='running' AND analyzed=1",
+            (now_ts(),)).rowcount
+        cancelled = conn.execute(
+            "UPDATE games SET analysis_status='cancelled', "
+            "analysis_error='이전 분석이 중단되어 재분석 대기', "
+            "analysis_finished_at=? "
+            "WHERE COALESCE(analysis_status,'none')='running' AND analyzed=0",
+            (now_ts(),)).rowcount
+        if own:
+            conn.commit()
+        return int(done or 0) + int(cancelled or 0)
+    finally:
+        if own:
+            conn.close()
+
+
 def games_needing_analysis(source: Optional[str] = None, limit: Optional[int] = None,
                            include_pgn: bool = False) -> List[Dict[str, Any]]:
     """분석이 필요한 게임, 최근 대국 먼저 (#189, #213).
@@ -1734,11 +1779,7 @@ def games_needing_analysis(source: Optional[str] = None, limit: Optional[int] = 
     하나씩 읽는다. 최근 대국부터 분석해야 첫날부터 코칭이 쓸 만하다.
     failed/cancelled는 재시도 대상으로 남는다.
     """
-    where = (
-        "WHERE COALESCE(analysis_status,'none') NOT IN ('done','running') "
-        "AND (analyzed=0 OR COALESCE(analysis_status,'none') IN ('failed','cancelled')) "
-        "AND NOT EXISTS (SELECT 1 FROM excluded_games e WHERE e.game_id=games.game_id)"
-    )
+    where = "WHERE " + _ANALYSIS_QUEUE_WHERE
     params: List[Any] = []
     if source in ("bot", "human"):
         where += " AND source=?"
@@ -1807,9 +1848,12 @@ def game_counts(source: Optional[str] = None) -> Dict[str, int]:
         analyzed = conn.execute(
             f"SELECT COUNT(*) c FROM games {where} {and_} analyzed=1", params
         ).fetchone()["c"]
+        # pending은 분석 큐 기준과 같아야 한다. 예전 기준(analyzed=0 +
+        # file_id 있음)은 running에 갇힌 대국을 세면서 큐는 빼서,
+        # '미분석 1판'인데 분석을 눌러도 아무것도 안 되는 상태였다.
         pending = conn.execute(
-            f"SELECT COUNT(*) c FROM games {where} {and_} analyzed=0 "
-            f"AND file_id IS NOT NULL AND file_id != ''",
+            f"SELECT COUNT(*) c FROM games {where} {and_} "
+            f"({_ANALYSIS_QUEUE_WHERE})",
             params,
         ).fetchone()["c"]
         return {"total": total, "analyzed": analyzed, "pending": pending}
