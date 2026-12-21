@@ -712,7 +712,7 @@ class SettingsTab(QWidget):
         self.sp_old_sample.setValue(max(0, int(cfg_mod.get(c, "analysis.old_sample_games", 500) or 0)))
         _am = cfg_mod.get(c, "analysis.max_minutes_per_run", 60)
         self.sp_analysis_minutes.setValue(60 if _am is None else max(0, int(_am)))
-        idx = self.cb_source.findData(cfg_mod.get(c, "training.default_source", "bot"))
+        idx = self.cb_source.findData(cfg_mod.get(c, "training.default_source", "both"))
         self.cb_source.setCurrentIndex(idx if idx >= 0 else 0)
         idx = self.cb_mode.findData(cfg_mod.get(c, "training.default_mode", "recall"))
         self.cb_mode.setCurrentIndex(idx if idx >= 0 else 0)

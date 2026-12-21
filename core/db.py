@@ -1831,12 +1831,53 @@ def mark_analysis_cancelled(game_ids) -> int:
         conn.close()
 
 
+def _grade_clause(grade: Optional[str], column: str = "loss") -> Optional[str]:
+    """등급 필터 SQL 조건 (#287 UX-04). 목록·복습·카운트가 같은 기준을 쓴다."""
+    if grade == "blunder":
+        return f"{column}>=2.0"
+    if grade == "mistake":
+        return f"{column}>=1.0"
+    if grade == "inaccuracy":
+        return f"{column}<1.0"
+    return None
+
+
+def _mistake_source_clause(source: Optional[str]):
+    """실수 조회용 상대 조건 (#287 UX-11).
+
+    코치 대국은 분석 버킷(games.source)이 bot이라 실수 행 source도 bot이다.
+    분류 provenance가 coach면 코치로 분리하고, 봇/사람 필터에서는 뺀다.
+    provenance가 없는 옛 행은 기존처럼 source 값으로만 판단한다.
+    호출 쪽 쿼리는 mistakes를 m, provenance를 p로 LEFT JOIN 해야 한다.
+    """
+    if source == "coach":
+        return ("(p.opponent_type='coach' OR m.source='coach')", [])
+    if source in ("bot", "human"):
+        return ("m.source=? AND COALESCE(p.opponent_type,'')!='coach'",
+                [source])
+    return (None, [])
+
+
+_MISTAKE_JOIN = (
+    "FROM mistakes m "
+    "LEFT JOIN game_classification_provenance p "
+    "ON p.game_id=m.source_game_id"
+)
+
+
 def game_counts(source: Optional[str] = None) -> Dict[str, int]:
     """게임 수 요약. 분석 버튼이 '게임이 없어서 0'인지 '다 분석해서 0'인지
-    구분해서 말할 수 있게 하려고 둔다."""
+    구분해서 말할 수 있게 하려고 둔다.
+
+    bot/human은 분석 버킷 기준이라 코치 대국은 bot에 포함된다.
+    coach를 넘기면 분류 provenance 기준 코치 대국만 센다 (#287 UX-11).
+    """
     where = ""
     params: List[Any] = []
-    if source in ("bot", "human"):
+    if source == "coach":
+        where = ("WHERE game_id IN (SELECT game_id FROM "
+                 "game_classification_provenance WHERE opponent_type='coach')")
+    elif source in ("bot", "human"):
         where = "WHERE source=?"
         params.append(source)
     and_ = "AND" if where else "WHERE"
@@ -2011,35 +2052,33 @@ def mistakes_due(
     include_excluded: bool = False,
 ) -> List[Dict[str, Any]]:
     now = now_ts()
-    where = ["(due_at=0 OR due_at<=?)"]
+    where = ["(m.due_at=0 OR m.due_at<=?)"]
     params: List[Any] = [now]
     if not include_excluded:
-        where.append("excluded=0")
-    if grade == "blunder":
-        where.append("loss>=2.0")
-    elif grade == "mistake":
-        where.append("loss>=1.0")
-    elif grade == "inaccuracy":
-        where.append("loss<1.0")
-    if source in ("bot", "human"):
-        where.append("source=?")
-        params.append(source)
+        where.append("m.excluded=0")
+    grade_sql = _grade_clause(grade, "m.loss")
+    if grade_sql:
+        where.append(grade_sql)
+    source_sql, source_params = _mistake_source_clause(source)
+    if source_sql:
+        where.append(source_sql)
+        params.extend(source_params)
     if theme:
-        where.append("theme=?")
+        where.append("m.theme=?")
         params.append(theme)
     if only_wrong:
-        where.append("wrong >= 1")
+        where.append("m.wrong >= 1")
     clause = ("WHERE " + " AND ".join(where)) if where else ""
     sql = f"""
-        SELECT * FROM mistakes
+        SELECT m.*, p.opponent_type AS opponent_type {_MISTAKE_JOIN}
         {clause}
         ORDER BY
-            CASE WHEN due_at>0 AND due_at<=? THEN 0
-                 WHEN reps=0 AND wrong>=1 THEN 1
+            CASE WHEN m.due_at>0 AND m.due_at<=? THEN 0
+                 WHEN m.reps=0 AND m.wrong>=1 THEN 1
                  ELSE 2 END,
-            last_wrong DESC,
-            loss DESC,
-            weight DESC
+            m.last_wrong DESC,
+            m.loss DESC,
+            m.weight DESC
         LIMIT ?
     """
     conn = connect()
@@ -2055,23 +2094,31 @@ def list_mistakes(
     source: Optional[str] = None,
     only_wrong: bool = False,
     include_excluded: bool = False,
+    grade: Optional[str] = None,
 ) -> List[Dict[str, Any]]:
+    """실수 목록. 등급 조건은 LIMIT 전에 DB 조회 단계에서 적용한다
+    (#287 UX-04 — 예전에는 100개 제한 뒤 화면에서 걸러 '없어요'로 오인됐다)."""
     where = []
     params: List[Any] = []
     if not include_excluded:
-        where.append("excluded=0")
-    if source in ("bot", "human"):
-        where.append("source=?")
-        params.append(source)
+        where.append("m.excluded=0")
+    grade_sql = _grade_clause(grade, "m.loss")
+    if grade_sql:
+        where.append(grade_sql)
+    source_sql, source_params = _mistake_source_clause(source)
+    if source_sql:
+        where.append(source_sql)
+        params.extend(source_params)
     if only_wrong:
-        where.append("wrong >= 1")
+        where.append("m.wrong >= 1")
     clause = ("WHERE " + " AND ".join(where)) if where else ""
     conn = connect()
     try:
         rows = conn.execute(
             f"""
-            SELECT * FROM mistakes {clause}
-            ORDER BY loss DESC, last_wrong DESC, id DESC
+            SELECT m.*, p.opponent_type AS opponent_type
+            {_MISTAKE_JOIN} {clause}
+            ORDER BY m.loss DESC, m.last_wrong DESC, m.id DESC
             LIMIT ?
             """,
             (*params, limit),
@@ -2121,25 +2168,35 @@ def set_mistake_reply(mistake_id: int, reply_san: str) -> None:
         conn.close()
 
 
-def mistake_counts(source: Optional[str] = None) -> Dict[str, int]:
+def mistake_counts(
+    source: Optional[str] = None,
+    grade: Optional[str] = None,
+) -> Dict[str, int]:
+    """실수 카운트. 등급을 넘기면 목록과 같은 조건으로 센다 (#287 UX-04)."""
     now = now_ts()
-    where_parts: List[str] = ["excluded=0"]
+    where_parts: List[str] = ["m.excluded=0"]
     params: List[Any] = []
-    if source in ("bot", "human"):
-        where_parts.append("source=?")
-        params.append(source)
+    grade_sql = _grade_clause(grade, "m.loss")
+    if grade_sql:
+        where_parts.append(grade_sql)
+    source_sql, source_params = _mistake_source_clause(source)
+    if source_sql:
+        where_parts.append(source_sql)
+        params.extend(source_params)
     where = "WHERE " + " AND ".join(where_parts)
     conn = connect()
     try:
         total = conn.execute(
-            f"SELECT COUNT(*) c FROM mistakes {where}", params
+            f"SELECT COUNT(*) c {_MISTAKE_JOIN} {where}", params
         ).fetchone()["c"]
         due = conn.execute(
-            f"SELECT COUNT(*) c FROM mistakes {where} AND due_at>0 AND due_at<=?",
+            f"SELECT COUNT(*) c {_MISTAKE_JOIN} {where} "
+            "AND m.due_at>0 AND m.due_at<=?",
             (*params, now),
         ).fetchone()["c"]
         unreviewed = conn.execute(
-            f"SELECT COUNT(*) c FROM mistakes {where} AND (reviewed_at=0 AND reviewed=0)",
+            f"SELECT COUNT(*) c {_MISTAKE_JOIN} {where} "
+            "AND (m.reviewed_at=0 AND m.reviewed=0)",
             params,
         ).fetchone()["c"]
         return {"total": total, "due": due, "unreviewed": unreviewed}
@@ -2361,6 +2418,74 @@ def problem_counts(source: Optional[str] = None) -> Dict[str, int]:
         total = conn.execute(f"SELECT COUNT(*) c {join} {clause}", params).fetchone()["c"]
         due = conn.execute(
             f"SELECT COUNT(*) c {join} {clause} AND p.due_at>0 AND p.due_at<=?",
+            (*params, now),
+        ).fetchone()["c"]
+        return {"total": total, "due": due}
+    finally:
+        conn.close()
+
+
+def training_counts(
+    mode: str,
+    source: Optional[str] = None,
+    only_wrong: bool = False,
+) -> Dict[str, int]:
+    """훈련 모드별 문제 수 (#287 UX-05).
+
+    예전에는 모드와 무관하게 전체 문제 수를 보여줘서, 모드를 바꿔도
+    숫자가 그대로였다. 시작 버튼이 실제로 가져오는 집합과 같은 조건으로
+    센다: recall=기보 문제(origin line, 탐색 제외),
+    exploration=탐색에서 만든 문제, drill=실수 카드.
+    due는 시작 시 가져올 수 있는 수(새 문제 due_at=0 포함)다.
+    notation(기보 읽기)은 문제 집합이 없어 0을 돌려준다.
+    """
+    now = now_ts()
+    if mode == "drill":
+        where = ["m.excluded=0"]
+        params: List[Any] = []
+        source_sql, source_params = _mistake_source_clause(source)
+        if source_sql:
+            where.append(source_sql)
+            params.extend(source_params)
+        if only_wrong:
+            where.append("m.wrong >= 1")
+        clause = "WHERE " + " AND ".join(where)
+        conn = connect()
+        try:
+            total = conn.execute(
+                f"SELECT COUNT(*) c {_MISTAKE_JOIN} {clause}", params
+            ).fetchone()["c"]
+            due = conn.execute(
+                f"SELECT COUNT(*) c {_MISTAKE_JOIN} {clause} "
+                "AND (m.due_at=0 OR m.due_at<=?)",
+                (*params, now),
+            ).fetchone()["c"]
+            return {"total": total, "due": due}
+        finally:
+            conn.close()
+    if mode not in ("recall", "exploration"):
+        return {"total": 0, "due": 0}
+    where = ["p.enabled=1", "(m.id IS NULL OR COALESCE(m.excluded,0)=0)"]
+    params = []
+    if mode == "exploration":
+        where.append("p.exploration_id IS NOT NULL")
+    else:
+        where.append("p.exploration_id IS NULL")
+        where.append("p.origin='line'")
+    if source in ("bot", "human"):
+        where.append("p.source=?")
+        params.append(source)
+    if only_wrong:
+        where.append("p.wrong >= 1")
+    clause = "WHERE " + " AND ".join(where)
+    join = "FROM problems p LEFT JOIN mistakes m ON m.id=p.mistake_id"
+    conn = connect()
+    try:
+        total = conn.execute(
+            f"SELECT COUNT(*) c {join} {clause}", params).fetchone()["c"]
+        due = conn.execute(
+            f"SELECT COUNT(*) c {join} {clause} "
+            "AND (p.due_at=0 OR p.due_at<=?)",
             (*params, now),
         ).fetchone()["c"]
         return {"total": total, "due": due}

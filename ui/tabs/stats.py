@@ -24,6 +24,8 @@ class StatsTab(QWidget):
         self.cb_source.addItem("사람", "human")
         self.cb_source.addItem("봇", "bot")
         self.cb_source.addItem("전체", "both")
+        # 상대 필터 기본값은 모든 화면에서 '전체'로 통일한다 (#287 UX-11).
+        self.cb_source.setCurrentIndex(self.cb_source.findData("both"))
 
         self.lbl_acc = theme.label("", role="big")
         self.lbl_acc.setWordWrap(True)
