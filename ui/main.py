@@ -163,6 +163,10 @@ class MainWindow(QMainWindow):
         self.nav.setCurrentRow(0)
         self.nav.blockSignals(False)
         self.setWindowTitle("chess-brain · 오늘")
+        self._nav_index = 0
+        self._prewarm_queue = []
+        self._sub_worker = None
+        self._sub_pending = False
         self._auto_worker = None
         self._sync_timer = None
         self._header_worker = None
@@ -254,6 +258,19 @@ class MainWindow(QMainWindow):
         home.refresh_async()
         QTimer.singleShot(0, self._update_sub)
         QTimer.singleShot(0, self._refresh_header)
+        # 첫 클릭 병목 제거: 유휴 시간에 나머지 탭을 하나씩 미리 만든다.
+        # 한 번에 하나씩, 간격을 둬서 홈 조작을 막지 않는다.
+        self._prewarm_queue = ["explore", "mistakes", "stats", "settings"]
+        QTimer.singleShot(600, self._prewarm_next)
+
+    def _prewarm_next(self) -> None:
+        if self._closing or not self._prewarm_queue:
+            return
+        key = self._prewarm_queue.pop(0)
+        if key not in self._pages:
+            self._page(key)
+        if self._prewarm_queue:
+            QTimer.singleShot(400, self._prewarm_next)
 
     # -- behavior -----------------------------------------------------------
 
@@ -362,9 +379,14 @@ class MainWindow(QMainWindow):
     def _on_nav(self, index: int) -> None:
         if not 0 <= index < len(PAGES):
             return
-        for i, (_, key) in enumerate(PAGES):
-            color = "#ffffff" if i == index else theme.MUTED
-            self.nav.item(i).setIcon(theme.icon(ICON_KEYS[key], color))
+        # 아이콘은 이전 탭과 새 탭 두 개만 다시 그린다.
+        prev = getattr(self, "_nav_index", None)
+        if prev is not None and prev != index and 0 <= prev < len(PAGES):
+            self.nav.item(prev).setIcon(
+                theme.icon(ICON_KEYS[PAGES[prev][1]], theme.MUTED))
+        self.nav.item(index).setIcon(
+            theme.icon(ICON_KEYS[PAGES[index][1]], "#ffffff"))
+        self._nav_index = index
         title, key = PAGES[index]
         self.setWindowTitle(f"chess-brain · {title}")
         page = self._page(key)
@@ -377,12 +399,33 @@ class MainWindow(QMainWindow):
         QTimer.singleShot(0, self._update_sub)
 
     def _update_sub(self) -> None:
+        """헤더 카운트는 백그라운드에서 조회한다. 탭 전환을 막지 않는다."""
+        if self._closing:
+            return
+        worker = getattr(self, "_sub_worker", None)
+        if worker is not None and worker.isRunning():
+            self._sub_pending = True
+            return
         self._ensure_db()
-        mc = db.mistake_counts()
-        pc = db.problem_counts()
+        from ui.worker import PipelineWorker
+        worker = PipelineWorker(lambda on_progress=None: {
+            "mc": db.mistake_counts(), "pc": db.problem_counts()})
+        self._sub_worker = worker
+        worker.done.connect(self._apply_sub)
+        worker.ended.connect(self._on_sub_ended)
+        worker.start()
+
+    def _apply_sub(self, data: dict) -> None:
+        mc, pc = data["mc"], data["pc"]
         self.lbl_sub.setText(
             f"복습할 실수 {mc['due']} · 복습할 문제 {pc['due']} · 실수 총 {mc['total']}"
         )
+
+    def _on_sub_ended(self, _state: str) -> None:
+        self._sub_worker = None
+        if getattr(self, "_sub_pending", False):
+            self._sub_pending = False
+            self._update_sub()
 
     @staticmethod
     def _compute_header() -> dict:
@@ -582,6 +625,7 @@ class MainWindow(QMainWindow):
         ]
         resumable.append(getattr(self, "_auto_worker", None))
         resumable.append(getattr(self, "_header_worker", None))
+        resumable.append(getattr(self, "_sub_worker", None))
         running = lambda ws: [w for w in ws if w is not None and w.isRunning()]
         return running(page_workers), running(resumable)
 
