@@ -50,6 +50,7 @@ class MistakesTab(QWidget):
         self._refresh_pending = False
         self._rows: list = []
         self._previewed = set()
+        self._revealed = set()
         self._limit = 100
 
         self.cb_source = QComboBox()
@@ -177,7 +178,7 @@ class MistakesTab(QWidget):
         for column, tip in enumerate((
             "평가 손실 (폰 단위). 메이트 관련 국면은 M으로 표시합니다.",
             "엔진 평가 손실에 따른 분류", "대국 상대 유형",
-            "실제 대국에서 둔 수", "엔진이 추천하는 수", "내 수에 대한 상대의 응수",
+            "실제 대국에서 둔 수", "엔진이 추천하는 수 (기본 숨김, 정답 보기에서 공개)", "내 수에 대한 상대의 응수 (기본 숨김)",
         )):
             self.table.horizontalHeaderItem(column).setToolTip(tip)
         self.table.verticalHeader().setVisible(False)
@@ -207,6 +208,13 @@ class MistakesTab(QWidget):
         self.lbl_preview_move.setWordWrap(True)
         self.lbl_preview = theme.label("행을 고르면 여기에 포지션이 뜬다.", role="muted")
         self.lbl_preview.setWordWrap(True)
+        self.btn_reveal = QPushButton("정답 보기")
+        self.btn_reveal.setToolTip(
+            "선택한 실수의 추천 수와 상대 응수를 공개합니다. "
+            "훈련 전에 보면 복습 기록에 미리 본 것으로 남습니다."
+        )
+        self.btn_reveal.setProperty("variant", "ghost")
+        self.btn_reveal.setEnabled(False)
         self.btn_explore = QPushButton("다른 수 둬보기")
         self.btn_explore.setProperty("variant", "ghost")
         self.btn_explore.setEnabled(False)
@@ -219,6 +227,7 @@ class MistakesTab(QWidget):
         side_l.addWidget(self.board, 1)
         side_l.addWidget(self.lbl_preview_move)
         side_l.addWidget(self.lbl_preview)
+        side_l.addWidget(self.btn_reveal)
         side_l.addWidget(self.btn_explore)
 
         split = QSplitter(Qt.Horizontal)
@@ -243,6 +252,7 @@ class MistakesTab(QWidget):
         self.btn_cancel.clicked.connect(self._cancel)
         self.btn_more.clicked.connect(self._show_more)
         self.btn_explore.clicked.connect(self._explore_current)
+        self.btn_reveal.clicked.connect(self._toggle_reveal)
         self.cb_source.currentIndexChanged.connect(self.refresh_async)
         self.cb_grade.currentIndexChanged.connect(self.refresh_async)
         self.cb_only_wrong.stateChanged.connect(self.refresh_async)
@@ -250,10 +260,63 @@ class MistakesTab(QWidget):
         self.table.itemDoubleClicked.connect(lambda *_: self._review_current())
         self.lbl_stats.setText("실수 목록을 불러오는 중…")
 
+    def _is_revealed(self, row) -> bool:
+        return row["id"] in self._revealed
+
+    def _toggle_reveal(self) -> None:
+        idx = self.table.currentRow()
+        if idx < 0 or idx >= len(self._rows):
+            return
+        row = self._rows[idx]
+        if row["id"] in self._revealed:
+            self._revealed.discard(row["id"])
+        else:
+            self._revealed.add(row["id"])
+            # 정답을 공개한 카드는 훈련 전에 미리 본 것으로 기록한다.
+            self._previewed.add(row["id"])
+        self._fill_row(idx, row)
+        self._on_row()
+
+    def _fill_row(self, i: int, r) -> None:
+        revealed = self._is_revealed(r)
+        grade = classify_loss(r.get("loss"))[1]
+        vals = [
+            "M" if "메이트" in loss_label(r) else f"{float(r.get('loss') or 0):.2f}",
+            grade,
+            "봇" if r["source"] == "bot" else "사람",
+            r["my_san"],
+            r["best_san"] if revealed else "•••",
+            (r.get("reply_san") or "-") if revealed else "•••",
+            str(r["correct"]),
+            str(r["wrong"]),
+            _fmt_ts(r["due_at"]),
+        ]
+        if revealed:
+            tip = (
+                f"{loss_label(r)}\n내 수 {r['my_san']} · 추천 수 {r['best_san']} · 응수 {r.get('reply_san') or '-'}\n"
+                f"해결 {r['correct']} · 다시 연습 {r['wrong']} · 다음 복습 {_fmt_ts(r['due_at'])}"
+            )
+        else:
+            tip = (
+                f"{loss_label(r)}\n내 수 {r['my_san']} · 추천 수와 응수는 숨김 (정답 보기에서 공개)\n"
+                f"해결 {r['correct']} · 다시 연습 {r['wrong']} · 다음 복습 {_fmt_ts(r['due_at'])}"
+            )
+        for c, v in enumerate(vals):
+            item = self.table.item(i, c)
+            if item is None:
+                item = QTableWidgetItem(v)
+                item.setTextAlignment(Qt.AlignCenter)
+                self.table.setItem(i, c, item)
+            else:
+                item.setText(v)
+            item.setToolTip(tip)
+
     def _on_row(self) -> None:
         idx = self.table.currentRow()
         if idx < 0 or idx >= len(self._rows):
             self.btn_explore.setEnabled(False)
+            self.btn_reveal.setEnabled(False)
+            self.btn_reveal.setText("정답 보기")
             self.board.set_position(chess.STARTING_FEN)
             self.board.clear_marks()
             self.lbl_preview_move.setText("")
@@ -261,9 +324,11 @@ class MistakesTab(QWidget):
             self.lbl_preview.setText("목록에서 실수를 선택하세요. 두 번 누르면 해당 문제를 연습합니다.")
             return
         r = self._rows[idx]
+        revealed = self._is_revealed(r)
         self.btn_explore.setEnabled(True)
+        self.btn_reveal.setEnabled(True)
+        self.btn_reveal.setText("정답 가리기" if revealed else "정답 보기")
         self.lbl_preview_title.setText("선택한 실수")
-        self._previewed.add(r["id"])
         fen = r.get("fen") or chess.STARTING_FEN
         self.board.set_position(fen)
         self.board.clear_marks()
@@ -273,16 +338,22 @@ class MistakesTab(QWidget):
         if reply_san == "-":   # 국면이 끝나 응수가 없는 경우
             reply_san = ""
         my_uci = _uci_of(fen, my_san)
-        best_uci = _uci_of(fen, best_san)
         if my_uci:
             self.board.show_wrong(my_uci)
-        if best_uci:
-            self.board.show_hint(best_uci)
-        self.lbl_preview_move.setText(
-            f"빨강: 내 수 {my_san or '?'}  ·  초록: 추천 수 {best_san or '?'}"
-        )
         grade = classify_loss(r.get("loss"))[1]
-        why = f"상대 응수 {reply_san}" if reply_san else "저장된 상대 응수 없음"
+        if revealed:
+            best_uci = _uci_of(fen, best_san)
+            if best_uci:
+                self.board.show_hint(best_uci)
+            self.lbl_preview_move.setText(
+                f"빨강: 내 수 {my_san or '?'}  ·  초록: 추천 수 {best_san or '?'}"
+            )
+            why = f"상대 응수 {reply_san}" if reply_san else "저장된 상대 응수 없음"
+        else:
+            self.lbl_preview_move.setText(
+                f"빨강: 내 수 {my_san or '?'}  ·  추천 수는 숨김"
+            )
+            why = "추천 수와 상대 응수는 '정답 보기'를 눌러야 보입니다"
         self.lbl_preview.setText(
             f"{grade} · {loss_label(r)} · {why}\n"
             f"해결 {r['correct']} · 다시 연습 {r['wrong']} · 다음 복습 {_fmt_ts(r['due_at'])}"
@@ -367,26 +438,7 @@ class MistakesTab(QWidget):
         for r in rows:
             i = self.table.rowCount()
             self.table.insertRow(i)
-            grade = classify_loss(r.get("loss"))[1]
-            vals = [
-                "M" if "메이트" in loss_label(r) else f"{float(r.get('loss') or 0):.2f}",
-                grade,
-                "봇" if r["source"] == "bot" else "사람",
-                r["my_san"],
-                r["best_san"],
-                r.get("reply_san") or "-",
-                str(r["correct"]),
-                str(r["wrong"]),
-                _fmt_ts(r["due_at"]),
-            ]
-            for c, v in enumerate(vals):
-                item = QTableWidgetItem(v)
-                item.setTextAlignment(Qt.AlignCenter)
-                item.setToolTip(
-                    f"{loss_label(r)}\n내 수 {r['my_san']} · 추천 수 {r['best_san']} · 응수 {r.get('reply_san') or '-'}\n"
-                    f"해결 {r['correct']} · 다시 연습 {r['wrong']} · 다음 복습 {_fmt_ts(r['due_at'])}"
-                )
-                self.table.setItem(i, c, item)
+            self._fill_row(i, r)
         self._on_row()
 
     def _explore_current(self) -> None:
