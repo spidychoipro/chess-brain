@@ -113,33 +113,30 @@ class SettingsTab(QWidget):
         self.btn_userscript_install = QPushButton("유저스크립트 설치")
         self.btn_userscript_install.setProperty("variant", "ghost")
         self.btn_userscript_install.clicked.connect(self._userscript_install)
-        self.lbl_everyday_help = theme.label(
-            "평소 브라우저로 가져오기: 이미 로그인된 평소 브라우저"
-            "(Zen·Brave 등 기본 브라우저)로 Game History 페이지를 열어줍니다. "
-            "처음 한 번만 Tampermonkey/Violentmonkey에 유저스크립트를 "
-            "설치하면('유저스크립트 설치' 버튼), 페이지에 뜨는 "
+        self.lbl_everyday_help = collapsible_help(
+            "평소 브라우저로 가져오기 도움말\n"
+            "이미 로그인된 평소 브라우저(Zen·Brave 등 기본 브라우저)로 "
+            "Game History 페이지를 열어줍니다. 처음 한 번만 "
+            "Tampermonkey/Violentmonkey에 유저스크립트를 설치하면"
+            "('유저스크립트 설치' 버튼), 페이지에 뜨는 "
             "'chess-brain 전체 다운로드' 버튼 한 번으로 페이지마다 "
             "전체 선택해 다운로드하고, 앱이 다운로드 폴더에서 파일을 "
-            "가져갑니다. 비밀번호와 로그인 세션은 앱이 건드리지 않습니다.",
-            role="muted",
+            "가져갑니다. 비밀번호와 로그인 세션은 앱이 건드리지 않습니다."
         )
-        self.lbl_everyday_help.setWordWrap(True)
         self.lbl_completeness = theme.label(
             "확보 현황을 확인하는 중…", role="muted")
         self.lbl_completeness.setWordWrap(True)
-        self.lbl_history_help = theme.label(
-            "봇 대국은 로그인해야 보이는 본인 전용 자료라 이 공식 경로가 기본이에요. "
-            "처음 한 번 앱 전용 브라우저에서 "
-            "Chess.com에 직접 로그인하면, 이후에는 실시간·일일·봇·코치 탭을 "
-            "각각 페이지 단위로 다운로드해 탭 출처로 분류합니다. "
-            "탭 합계가 전체 총판수와 맞을 때만 완료로 처리합니다. "
-            "비밀번호는 앱이 저장하지 않습니다. 자동 조종은 Chromium 계열"
-            "(Chrome·Brave·Vivaldi·Opera·Arc·Whale·Edge)만 됩니다. Zen/Firefox를 "
-            "쓰면 Game History를 직접 다운로드해 기본 탭의 'PGN 파일 가져오기'로 "
-            "넣으세요. 봇/사람은 PGN Link로 분류됩니다.",
-            role="muted",
+        self.lbl_history_help = collapsible_help(
+            "공식 전체 다운로드 도움말 — 봇 대국은 로그인해야 보이는 본인 전용 자료라 이 경로가 기본이에요.\n"
+            "처음 한 번 앱 전용 브라우저에서 Chess.com에 직접 로그인하면, "
+            "이후에는 실시간·일일·봇·코치 탭을 각각 페이지 단위로 "
+            "다운로드해 탭 출처로 분류합니다. 탭 합계가 전체 총판수와 "
+            "맞을 때만 완료로 처리합니다. 비밀번호는 앱이 저장하지 "
+            "않습니다. 자동 조종은 Chromium 계열"
+            "(Chrome·Brave·Vivaldi·Opera·Arc·Whale·Edge)만 됩니다. "
+            "Zen/Firefox를 쓰면 Game History를 직접 다운로드해 기본 탭의 "
+            "'PGN 파일 가져오기'로 넣으세요. 봇/사람은 PGN Link로 분류됩니다."
         )
-        self.lbl_history_help.setWordWrap(True)
 
         self.cb_browser = QComboBox()
         self.cb_browser.currentIndexChanged.connect(self._browser_picked)
@@ -242,9 +239,9 @@ class SettingsTab(QWidget):
         cl.setContentsMargins(18, 16, 18, 16)
         cl.setSpacing(10)
         cl.addWidget(theme.label("로컬 PGN 폴더 (무료·API 없음)", role="h2"))
-        cl.addWidget(self.lbl_local)
         cl.addLayout(local_row)
         cl.addLayout(local_actions)
+        cl.addWidget(self.lbl_local)
 
         card_chesscom = theme.card()
         cch = QVBoxLayout(card_chesscom)
@@ -261,6 +258,16 @@ class SettingsTab(QWidget):
         lbl_chesscom_intro.setWordWrap(True)
         cch.addWidget(lbl_chesscom_intro)
         cch.addWidget(self.lbl_completeness)
+        # 실행 버튼이 도움말·브라우저 선택 뒤에 있어 첫 화면 아래로
+        # 밀리던 문제(UX-13): 핵심 행동을 카드 상단에 둔다.
+        # 버튼 5개 한 줄은 좁은 창에서 잘린다. 넘치면 줄바꿈한다.
+        fetch_actions = FlowLayout(spacing=8)
+        fetch_actions.addWidget(self.btn_history_download)
+        fetch_actions.addWidget(self.btn_fetch_now)
+        fetch_actions.addWidget(self.btn_everyday_browser)
+        fetch_actions.addWidget(self.btn_userscript_install)
+        fetch_actions.addWidget(self.btn_fetch_log)
+        cch.addLayout(fetch_actions)
         cch.addWidget(self.chk_auto_fetch)
         cch.addWidget(self.chk_history_fallback)
         cch.addWidget(theme.label("공식 다운로드 브라우저", role="muted"))
@@ -269,17 +276,12 @@ class SettingsTab(QWidget):
         browser_row.addWidget(self.in_browser_path, 1)
         browser_row.addWidget(self.btn_browse_browser)
         cch.addLayout(browser_row)
-        cch.addWidget(self.lbl_history_help)
+        cch.addWidget(theme.label("레거시 수집 도구 경로 (선택)", role="muted"))
         cch.addWidget(self.in_fetch_script)
-        # 버튼 5개 한 줄은 좁은 창에서 잘린다. 넘치면 줄바꿈한다.
-        fetch_actions = FlowLayout(spacing=8)
-        fetch_actions.addWidget(self.btn_fetch_now)
-        fetch_actions.addWidget(self.btn_fetch_log)
-        fetch_actions.addWidget(self.btn_history_download)
-        fetch_actions.addWidget(self.btn_everyday_browser)
-        fetch_actions.addWidget(self.btn_userscript_install)
-        cch.addLayout(fetch_actions)
+        cch.addWidget(self.lbl_history_help)
         cch.addWidget(self.lbl_everyday_help)
+        self.card_chesscom = card_chesscom
+        self._chesscom_layout = cch
 
         # -- rclone (구글 인증은 rclone 이 담당 = 앱은 설정 필요 없음) ---------
         self.in_rclone_remote = QLineEdit()
@@ -345,8 +347,8 @@ class SettingsTab(QWidget):
         cr.setContentsMargins(18, 16, 18, 16)
         cr.setSpacing(10)
         cr.addWidget(theme.label("rclone (선택·구글 설정 불필요)", role="h2"))
-        cr.addWidget(self.lbl_rclone)
         cr.addLayout(rclone_form)
+        cr.addWidget(self.lbl_rclone)
 
         # -- stockfish -------------------------------------------------------
         self.in_stockfish = QLineEdit()
@@ -413,8 +415,8 @@ class SettingsTab(QWidget):
         cs.setContentsMargins(18, 16, 18, 16)
         cs.setSpacing(10)
         cs.addWidget(theme.label("Stockfish (옵션)", role="h2"))
-        cs.addWidget(self.lbl_sf)
         cs.addLayout(sf_form)
+        cs.addWidget(self.lbl_sf)
 
         # -- defaults --------------------------------------------------------
         self.cb_source = QComboBox()
@@ -568,6 +570,16 @@ class SettingsTab(QWidget):
         self.lbl_status = theme.label("준비됨.", role="muted")
         self.lbl_status.setWordWrap(True)
         outer.addWidget(self.lbl_status)
+        # 자동 저장 정책 고지(UX-13): 작업마다 몰래 전체 저장하던
+        # 동작을 한 가지 규칙으로 통일하고 화면에 적어 둔다.
+        self.lbl_save_policy = theme.label(
+            "저장 규칙: 입력 변경은 '설정 저장'으로 저장돼요. 실행 버튼"
+            "(가져오기·동기화·다운로드 등)을 누르면 현재 입력이 먼저 "
+            "자동 저장되고, 파일 선택·자동 감지는 그 항목만 즉시 저장돼요.",
+            role="small",
+        )
+        self.lbl_save_policy.setWordWrap(True)
+        outer.addWidget(self.lbl_save_policy)
         outer.addWidget(self.settings_tabs, 1)
         save_row = QHBoxLayout()
         self.btn_cancel_work = QPushButton("작업 취소")
@@ -581,6 +593,7 @@ class SettingsTab(QWidget):
         outer.addLayout(save_row)
 
         self._dirty = False
+        self._loading = False
         self._load_into_widgets()
         self._watch_dirty()
 
@@ -632,9 +645,7 @@ class SettingsTab(QWidget):
                 cfg, browser_path, need_stockfish))
         self._refresh_worker = worker
         worker.done.connect(self._apply_refresh)
-        worker.failed.connect(
-            lambda msg: self.lbl_completeness.setText(
-                f"확보 현황 확인 실패: {msg}"))
+        worker.failed.connect(self._on_refresh_failed)
         worker.ended.connect(self._on_refresh_ended)
         worker.start()
 
@@ -661,6 +672,10 @@ class SettingsTab(QWidget):
                 data["stockfish_path"] = None
         return data
 
+    def _on_refresh_failed(self, msg: str) -> None:
+        self.lbl_completeness.setText(f"확보 현황 확인 실패: {msg}")
+        self._set_status(f"확보 현황 확인 실패: {msg}", "danger")
+
     def _on_refresh_ended(self, _state: str) -> None:
         self._refresh_worker = None
         if self._refresh_pending:
@@ -671,6 +686,8 @@ class SettingsTab(QWidget):
         if data.get("completeness_text"):
             self.lbl_completeness.setText(data["completeness_text"])
             self._completeness_loaded = True
+            if "확인 실패" in data["completeness_text"]:
+                self._set_status(data["completeness_text"], "danger")
         # 계산 중에 사용자가 경로를 바꿨으면 낡은 목록으로 덮지 않는다.
         if (data.get("browsers") is not None
                 and self.in_browser_path.text().strip() == data["browser_path"]):
@@ -685,8 +702,18 @@ class SettingsTab(QWidget):
             self.lbl_completeness.setText(sync_status.format_snapshot(snap))
         except Exception as exc:
             self.lbl_completeness.setText(f"확보 현황 확인 실패: {exc}")
+            self._set_status(f"확보 현황 확인 실패: {exc}", "danger")
 
     def _load_into_widgets(self) -> None:
+        # 복구/초기 로딩으로 위젯을 채우는 건 사용자 변경이 아니다.
+        # dirty로 표시되면 복구 직후에도 '저장 안 됨'으로 오해한다.
+        self._loading = True
+        try:
+            self._fill_widgets_from_config()
+        finally:
+            self._loading = False
+
+    def _fill_widgets_from_config(self) -> None:
         c = self.cfg
         self.in_username.setText(cfg_mod.get(c, "chesscom.username", "") or "")
         self.chk_auto_fetch.setChecked(bool(cfg_mod.get(c, "chesscom.auto_fetch", False)))
@@ -754,8 +781,8 @@ class SettingsTab(QWidget):
             edit.textChanged.connect(self._mark_dirty)
         for check in (self.chk_auto_fetch, self.chk_history_fallback):
             check.toggled.connect(self._mark_dirty)
-        for combo in (self.cb_browser, self.cb_quality, self.cb_source,
-                      self.cb_mode):
+        # cb_browser 선택은 그 항목만 즉시 저장되므로 dirty 대상이 아니다.
+        for combo in (self.cb_quality, self.cb_source, self.cb_mode):
             combo.currentIndexChanged.connect(self._mark_dirty)
         for spin in (self.sp_depth, self.sp_minutes, self.sp_threshold,
                      self.sp_recent_full, self.sp_old_sample,
@@ -763,6 +790,8 @@ class SettingsTab(QWidget):
             spin.valueChanged.connect(self._mark_dirty)
 
     def _mark_dirty(self, *_args) -> None:
+        if getattr(self, "_loading", False):
+            return
         if self._dirty:
             return
         self._dirty = True
@@ -773,20 +802,72 @@ class SettingsTab(QWidget):
                 "저장되지 않은 변경이 있어요. '설정 저장'을 눌러주세요.",
                 "accent")
 
-    def _save(self) -> None:
+    def _sync_dirty_ui(self) -> None:
+        self.btn_save.setText("설정 저장 ●" if self._dirty else "설정 저장")
+
+    def _save(self) -> bool:
         self._collect()
         try:
             cfg_mod.save_config(self.cfg)
         except Exception as exc:  # noqa: BLE001 - 저장 실패를 화면에 남긴다
             self._log(f"저장 실패: {exc}")
             self._set_status(f"설정 저장 실패: {exc}", "danger")
-            return
+            return False
         self._dirty = False
-        self.btn_save.setText("설정 저장")
+        self._sync_dirty_ui()
         self._log("저장 완료.")
         # 기본 탭에서도 보이게 상태 라벨에 남긴다(로그는 고급 탭에 있다).
         self._set_status("설정 저장됨.", "success")
         self.config_saved.emit()
+        return True
+
+    def _save_for_action(self) -> bool:
+        """실행 버튼 공통 규칙: 현재 입력을 먼저 자동 저장한다(고지됨).
+
+        저장에 실패하면 작업을 시작하지 않는다. 예전에는 실패해도
+        낡은/미저장 설정으로 작업이 돌아 상태 문구까지 덮였다.
+        """
+        if self._dirty:
+            if not self._save():
+                return False
+            self._log("실행 전에 현재 설정을 자동 저장했어요.")
+        else:
+            self._collect()
+        return True
+
+    def _persist_fields(self, mapping: dict, success_status: str = "",
+                        was_dirty: bool | None = None) -> bool:
+        """항목 하나만 즉시 저장한다(파일 선택·자동 감지용).
+
+        다른 미저장 입력까지 몰래 저장하지 않도록 파일에서 다시
+        읽어 해당 키만 바꾼다. 실패하면 dirty로 남겨 수동 저장을
+        유도하고 상태 라벨에 이유를 표시한다.
+        """
+        try:
+            cfg = cfg_mod.load_config()
+            for key, value in mapping.items():
+                cfg_mod.set_(cfg, key, value)
+            cfg_mod.save_config(cfg)
+        except Exception as exc:  # noqa: BLE001
+            self._dirty = True
+            self._sync_dirty_ui()
+            self._log(f"자동 저장 실패: {exc}")
+            self._set_status(
+                f"자동 저장 실패: {exc} — '설정 저장'으로 다시 시도해주세요.",
+                "danger")
+            return False
+        for key, value in mapping.items():
+            cfg_mod.set_(self.cfg, key, value)
+        if was_dirty is False:
+            self._dirty = False
+            self._sync_dirty_ui()
+        if success_status:
+            note = (" 다른 미저장 변경은 그대로 남아 있어요."
+                    if self._dirty else "")
+            self._set_status(success_status + note, "success")
+            self._log(success_status)
+        self.config_saved.emit()
+        return True
 
     # -- actions ------------------------------------------------------------
 
@@ -837,28 +918,49 @@ class SettingsTab(QWidget):
         self.cb_browser.blockSignals(False)
 
     def _browser_picked(self, _index):
+        if getattr(self, "_loading", False):
+            return
         path = self.cb_browser.currentData() or ""
+        was_dirty = self._dirty
+        self.in_browser_path.blockSignals(True)
         self.in_browser_path.setText(path)
+        self.in_browser_path.blockSignals(False)
+        # 목록에서 고른 선택은 그 항목만 즉시 저장한다(정책 고지).
+        # 콤보 변경 자체가 dirty를 켰을 수 있어 was_dirty 기준으로 되돌린다.
+        if not self._persist_fields(
+                {"chesscom.browser_path": path},
+                "브라우저 선택을 저장했어요.", was_dirty=was_dirty):
+            return
         if path:
             from core import history_download
             if history_download.browser_family(path) == "firefox":
-                self._log("Firefox 계열을 골랐어요. 자동 다운로드는 안 되고, "
-                          "Game History를 직접 받아 'PGN 파일 가져오기'로 "
-                          "넣는 수동 경로로 안내합니다. 선택은 저장됩니다.")
+                msg = ("Firefox 계열을 골랐어요. 자동 다운로드는 안 되고, "
+                       "Game History를 직접 받아 'PGN 파일 가져오기'로 "
+                       "넣는 수동 경로로 안내합니다. 선택은 저장됐어요.")
+                self._log(msg)
+                self._set_status(msg, "accent")
 
     def _browse_browser(self):
         path, _ = QFileDialog.getOpenFileName(
             self, "Chromium 계열 브라우저 실행 파일 선택", "",
             "실행 파일 (*.exe);;모든 파일 (*)")
         if path:
+            was_dirty = self._dirty
+            self.in_browser_path.blockSignals(True)
             self.in_browser_path.setText(path)
-            self.refresh_async()
+            self.in_browser_path.blockSignals(False)
+            if self._persist_fields(
+                    {"chesscom.browser_path": path},
+                    f"브라우저 경로를 저장했어요: {path}",
+                    was_dirty=was_dirty):
+                self.refresh_async()
 
     def _import_pgn_files(self):
         paths, _ = QFileDialog.getOpenFileNames(self, "대국 파일 선택", "", "PGN/ZIP (*.pgn *.zip);;모든 파일 (*)")
         if not paths:
             return
-        self._save()
+        if not self._save_for_action():
+            return
         self._run(self.btn_import_files, import_pgn_files, "가져오는 중…", paths=paths, cfg=self.cfg)
 
     def _log(self, msg: str) -> None:
@@ -888,10 +990,14 @@ class SettingsTab(QWidget):
             update_mod.check_latest,
             "업데이트 확인 중…",
             on_done=self._on_update_checked,
-            on_failed=lambda msg: self.update_checked.emit(
-                {"ok": False, "error": msg, "current": version.__version__}
-            ),
+            on_failed=self._on_update_failed,
         )
+
+    def _on_update_failed(self, msg: str) -> None:
+        self._set_status(f"업데이트 확인 실패: {msg}", "danger")
+        self._log(f"업데이트 확인 실패: {msg}")
+        self.update_checked.emit(
+            {"ok": False, "error": msg, "current": version.__version__})
 
     def _on_update_checked(self, result: dict) -> None:
         if not isinstance(result, dict):
@@ -1044,49 +1150,71 @@ class SettingsTab(QWidget):
             dest = drive.install_credentials(path)
         except Exception as exc:  # noqa: BLE001
             self._log(f"credentials.json 저장 실패: {exc}")
+            self._set_status(f"credentials.json 저장 실패: {exc}", "danger")
             return
         self._log(f"credentials.json 저장됨: {dest}")
-        self._log("이제 '구글 인증' 을 누르면 브라우저가 열림.")
+        self._set_status(
+            "credentials.json 저장됨. 이제 '구글 인증'을 누르면 브라우저가 열려요.",
+            "success")
 
     def _authorize(self) -> None:
         try:
             drive.build_service(interactive=True)
             self._log("구글 인증 완료. config/token.json 생성됨.")
+            self._set_status("구글 인증 완료.", "success")
         except ModuleNotFoundError as exc:
             self._log(
                 f"구글 드라이브 라이브러리가 없음: {exc}\n"
                 "pip install -r requirements.txt 후 exe 재빌드(build.ps1) 필요."
             )
+            self._set_status(
+                "구글 인증 실패: 드라이브 라이브러리가 없어요. 로그를 확인해주세요.",
+                "danger")
         except FileNotFoundError:
             self._log(self._CRED_STEPS)
+            self._set_status(
+                "구글 인증 실패: credentials.json이 없어요. 로그의 준비 순서를 확인해주세요.",
+                "danger")
         except Exception as exc:
             self._log(f"인증 실패: {exc}")
+            self._set_status(f"구글 인증 실패: {exc}", "danger")
 
     def _check_folder(self) -> None:
-        self._collect()
+        if not self._save_for_action():
+            return
         try:
             service = drive.build_service(interactive=False)
             if service is None:
-                self._log("먼저 'API 키' 를 넣거나 '구글 인증' 을 하세요.")
+                msg = "먼저 'API 키'를 넣거나 '구글 인증'을 하세요."
+                self._log(msg)
+                self._set_status(f"폴더 확인 실패: {msg}", "danger")
                 return
             fid = drive.resolve_folder_id(service, self.in_parent.text())
             info = drive.get_folder(service, fid)
             if not info:
                 self._log("폴더를 찾을 수 없습니다.")
+                self._set_status("폴더 확인 실패: 폴더를 찾을 수 없어요.", "danger")
                 return
             self.lbl_folder.setText(info["name"])
-            cfg_mod.set_(self.cfg, "google_drive.parent_folder_name", info["name"])
-            cfg_mod.save_config(self.cfg)
-            self._log(f"폴더 확인: {info['name']}")
-        except Exception as exc:
+            self._persist_fields(
+                {"google_drive.parent_folder_name": info["name"]},
+                f"폴더 확인: {info['name']}", was_dirty=self._dirty)
+        except Exception as exc:  # noqa: BLE001
             self._log(f"폴더 확인 실패: {exc}")
+            self._set_status(f"폴더 확인 실패: {exc}", "danger")
 
     def _browse_stockfish(self) -> None:
         path, _ = QFileDialog.getOpenFileName(
             self, "stockfish.exe 선택", "", "실행 파일 (*.exe);;모든 파일 (*)"
         )
         if path:
+            was_dirty = self._dirty
+            self.in_stockfish.blockSignals(True)
             self.in_stockfish.setText(path)
+            self.in_stockfish.blockSignals(False)
+            self._persist_fields(
+                {"stockfish.path": path},
+                f"Stockfish 경로를 저장했어요: {path}", was_dirty=was_dirty)
 
     def _detect_stockfish(self, quick: bool = False) -> None:
         """PATH·앱 옆·설치 위치에서 stockfish*.exe 를 찾는다.
@@ -1104,6 +1232,7 @@ class SettingsTab(QWidget):
                 path = engine_mod.find_stockfish(fast=True)
             except Exception as exc:  # noqa: BLE001
                 self._log(f"Stockfish 자동 감지 실패: {exc}")
+                self._set_status(f"Stockfish 자동 감지 실패: {exc}", "danger")
                 return
             self._apply_stockfish(path, quiet=True)
             return
@@ -1117,7 +1246,9 @@ class SettingsTab(QWidget):
             self._run_detect,
             "찾는 중…",
             on_done=self._on_detect_done,
-            on_failed=lambda e: self._log(f"자동 감지 실패: {e}"),
+            on_failed=lambda e: (
+                self._log(f"자동 감지 실패: {e}"),
+                self._set_status(f"Stockfish 자동 감지 실패: {e}", "danger")),
         )
 
     def _run_detect(self, on_progress=None) -> dict:
@@ -1131,23 +1262,30 @@ class SettingsTab(QWidget):
     def _apply_stockfish(self, path, quiet: bool = False) -> None:
         if not path:
             if not quiet:
-                self._log(
-                    "Stockfish를 찾지 못했어요. 설치한 엔진을 '찾아보기'로 선택해주세요. 기보 연습은 엔진 없이 사용할 수 있어요."
-                )
+                msg = ("Stockfish를 찾지 못했어요. 설치한 엔진을 '찾아보기'로 "
+                       "선택해주세요. 기보 연습은 엔진 없이 사용할 수 있어요.")
+                self._log(msg)
+                self._set_status(msg, "accent")
             return
-        # quiet 자동 감지는 사용자가 바꾼 게 아니므로 dirty로 표시하지 않는다.
-        self.in_stockfish.blockSignals(quiet)
+        # 자동 감지 결과는 표시만 하지 않고 그 항목만 즉시 저장한다
+        # (UX-06). 예전 quiet 경로는 저장도 dirty 표시도 없어 닫으면
+        # 사라졌고, 버튼 경로는 다른 미저장 입력까지 몰래 저장했다.
+        was_dirty = self._dirty
+        self.in_stockfish.blockSignals(True)
         self.in_stockfish.setText(path)
         self.in_stockfish.blockSignals(False)
-        if not quiet:
-            self._save()
-            self._log(f"Stockfish 자동 감지: {path}")
+        self._persist_fields(
+            {"stockfish.path": path},
+            f"Stockfish 자동 감지해 저장했어요: {path}",
+            was_dirty=was_dirty)
 
     def _refresh_mount_status(self) -> None:
         try:
             running = rclone_mod.mount_running()
         except Exception:  # noqa: BLE001
-            running = False
+            self.lbl_mount.setText("마운트 상태 확인 실패")
+            self.btn_unmount.setEnabled(False)
+            return
         point = self.in_mount_point.text().strip()
         self.lbl_mount.setText(f"붙어 있음: {point}" if running else ("-" if not point else "안 붙음"))
         self.btn_unmount.setEnabled(running)
@@ -1155,12 +1293,17 @@ class SettingsTab(QWidget):
     def _mount_drive(self) -> None:
         from core import pipeline
 
-        self._save()
         if not self.in_rclone_remote.text().strip():
-            self._log("rclone 원격 경로를 입력하세요. (예: gdrive:chess분석)")
+            msg = "rclone 원격 경로를 입력하세요. (예: gdrive:chess분석)"
+            self._log(msg)
+            self._set_status(msg, "danger")
             return
         if not self.in_mount_point.text().strip():
-            self._log("붙일 드라이브 문자를 입력하세요. (예: X:)")
+            msg = "붙일 드라이브 문자를 입력하세요. (예: X:)"
+            self._log(msg)
+            self._set_status(msg, "danger")
+            return
+        if not self._save_for_action():
             return
         if self._worker is not None and self._worker.isRunning():
             self._note_busy()
@@ -1202,39 +1345,90 @@ class SettingsTab(QWidget):
     def _use_mount_as_local(self) -> None:
         point = self.in_mount_point.text().strip()
         if not point:
-            self._log("드라이브 문자를 먼저 입력하세요. (예: X:)")
+            msg = "드라이브 문자를 먼저 입력하세요. (예: X:)"
+            self._log(msg)
+            self._set_status(msg, "danger")
             return
+        was_dirty = self._dirty
+        self.in_local.blockSignals(True)
         self.in_local.setText(rclone_mod.normalize_mount_point(point))
-        self._save()
-        self._log(f"로컬 PGN 폴더를 마운트 위치로 지정: {self.in_local.text()}")
+        self.in_local.blockSignals(False)
+        self._persist_fields(
+            {"local.pgn_folder": self.in_local.text()},
+            f"로컬 PGN 폴더를 마운트 위치로 지정해 저장했어요: {self.in_local.text()}",
+            was_dirty=was_dirty)
 
     def _browse_local(self) -> None:
         path = QFileDialog.getExistingDirectory(self, "PGN 게임 폴더 선택")
         if path:
+            was_dirty = self._dirty
+            self.in_local.blockSignals(True)
             self.in_local.setText(path)
-            self._save()
+            self.in_local.blockSignals(False)
+            self._persist_fields(
+                {"local.pgn_folder": path},
+                f"로컬 PGN 폴더를 저장했어요: {path}", was_dirty=was_dirty)
 
     def _open_backup(self) -> None:
         from core import backup as backup_mod
 
-        folder = backup_mod.backup_dir()
-        folder.mkdir(parents=True, exist_ok=True)
-        QDesktopServices.openUrl(QUrl.fromLocalFile(str(folder)))
+        try:
+            folder = backup_mod.backup_dir()
+            folder.mkdir(parents=True, exist_ok=True)
+            if not QDesktopServices.openUrl(QUrl.fromLocalFile(str(folder))):
+                raise OSError("폴더를 열지 못했어요")
+        except Exception as exc:  # noqa: BLE001
+            self._log(f"백업 폴더 열기 실패: {exc}")
+            self._set_status(f"백업 폴더 열기 실패: {exc}", "danger")
 
     def _restore_backup(self):
         from core import backup as backup_mod
-        folder=backup_mod.backup_dir(); folder.mkdir(parents=True,exist_ok=True)
-        path,_=QFileDialog.getOpenFileName(self,"백업 파일 선택",str(folder),"백업 (*.db *.json)")
-        if not path: return
-        if QMessageBox.question(self,"백업 복구","현재 파일을 복구 전 스냅샷으로 남긴 뒤 선택한 백업으로 교체합니다. 계속할까요?")!=QMessageBox.Yes: return
         try:
-            dest=backup_mod.restore_backup(Path(path)); self.cfg=cfg_mod.load_config(); self._log(f"백업 복구 완료: {dest}")
-        except Exception as exc: QMessageBox.warning(self,"복구 실패",str(exc))
+            folder = backup_mod.backup_dir()
+            folder.mkdir(parents=True, exist_ok=True)
+        except Exception as exc:  # noqa: BLE001
+            self._log(f"백업 폴더 확인 실패: {exc}")
+            self._set_status(f"백업 복구 실패: {exc}", "danger")
+            return
+        path, _ = QFileDialog.getOpenFileName(
+            self, "백업 파일 선택", str(folder), "백업 (*.db *.json)")
+        if not path:
+            return
+        warn = ("현재 파일을 복구 전 스냅샷으로 남긴 뒤 선택한 백업으로 "
+                "교체합니다.")
+        if self._dirty:
+            warn += " 저장하지 않은 설정 변경은 복구된 값으로 교체돼 사라져요."
+        if QMessageBox.question(
+                self, "백업 복구", warn + " 계속할까요?") != QMessageBox.Yes:
+            self._set_status("백업 복구를 취소했어요.", "muted")
+            return
+        try:
+            dest = backup_mod.restore_backup(Path(path))
+        except Exception as exc:  # noqa: BLE001
+            self._log(f"백업 복구 실패: {exc}")
+            self._set_status(f"백업 복구 실패: {exc}", "danger")
+            QMessageBox.warning(self, "복구 실패", str(exc))
+            return
+        # UX-06: 복구된 설정을 위젯에 다시 채우지 않으면 다음 저장 때
+        # 화면에 남아 있던 옛 값이 복구 설정을 덮어쓴다.
+        self.cfg = cfg_mod.load_config()
+        self._load_into_widgets()
+        self._dirty = False
+        self._sync_dirty_ui()
+        self._log(f"백업 복구 완료: {dest}")
+        self._set_status(
+            "백업 복구 완료 — 화면 설정을 복구된 값으로 새로고침했어요.",
+            "success")
+        self.config_saved.emit()
+        self.data_changed.emit()
+        self.refresh_async()
+
     def _fetch_now(self) -> None:
         """chess.com 에서 새 대국을 받고 바로 로컬 PGN 까지 읽는다."""
         from core import pipeline as pipeline_mod
 
-        self._collect()
+        if not self._save_for_action():
+            return
         from core import chesscom as chesscom_mod
         self._run(
             self.btn_fetch_now,
@@ -1248,10 +1442,11 @@ class SettingsTab(QWidget):
     def _history_download(self) -> None:
         """공식 Game History 전체 다운로드 (#227/#243 주 경로)."""
         from core import pipeline as pipeline_mod
-        self._save()
         if not self.in_username.text().strip():
             self._log("먼저 기본 탭에서 chess.com 아이디를 입력하세요.")
             self._set_status("chess.com 아이디가 필요해요.", "danger")
+            return
+        if not self._save_for_action():
             return
         self._run(
             self.btn_history_download,
@@ -1277,10 +1472,11 @@ class SettingsTab(QWidget):
     def _everyday_browser(self) -> None:
         """평소 브라우저로 가져오기: 기본 브라우저로 열고 폴더 감시."""
         from core import everyday_browser
-        self._save()
         if not self.in_username.text().strip():
             self._log("먼저 기본 탭에서 chess.com 아이디를 입력하세요.")
             self._set_status("chess.com 아이디가 필요해요.", "danger")
+            return
+        if not self._save_for_action():
             return
         self._run(
             self.btn_everyday_browser,
@@ -1292,7 +1488,15 @@ class SettingsTab(QWidget):
     def _userscript_install(self) -> None:
         """유저스크립트 설치 페이지를 평소 브라우저로 연다."""
         from core import everyday_browser
-        QDesktopServices.openUrl(QUrl(everyday_browser.USERSCRIPT_RAW_URL))
+        if not QDesktopServices.openUrl(
+                QUrl(everyday_browser.USERSCRIPT_RAW_URL)):
+            msg = "유저스크립트 설치 페이지를 열지 못했어요. 기본 브라우저를 확인해주세요."
+            self._log(msg)
+            self._set_status(msg, "danger")
+            return
+        self._set_status(
+            "유저스크립트 설치 페이지를 열었어요. 설치 확인 창이 뜨는지 확인해주세요.",
+            "accent")
         self._log(
             "유저스크립트 설치 페이지를 열었습니다. Tampermonkey/"
             "Violentmonkey가 설치돼 있으면 설치 확인 창이 뜹니다. "
@@ -1302,27 +1506,37 @@ class SettingsTab(QWidget):
     def _open_fetch_log(self) -> None:
         from core import chesscom as chesscom_mod
 
-        path = chesscom_mod.log_path()
-        path.parent.mkdir(parents=True, exist_ok=True)
-        if not path.exists():
-            path.touch()
-        QDesktopServices.openUrl(QUrl.fromLocalFile(str(path)))
+        try:
+            path = chesscom_mod.log_path()
+            path.parent.mkdir(parents=True, exist_ok=True)
+            if not path.exists():
+                path.touch()
+            if not QDesktopServices.openUrl(QUrl.fromLocalFile(str(path))):
+                raise OSError("로그 파일을 열지 못했어요")
+        except Exception as exc:  # noqa: BLE001
+            self._log(f"수집 로그 열기 실패: {exc}")
+            self._set_status(f"수집 로그 열기 실패: {exc}", "danger")
 
     def _open_local(self) -> None:
-        self._collect()
         path = self.in_local.text().strip()
         if not path or not os.path.isdir(path):
-            self._log("먼저 로컬 PGN 폴더를 선택하세요.")
+            msg = "먼저 로컬 PGN 폴더를 선택하세요."
+            self._log(msg)
+            self._set_status(msg, "danger")
             return
-        QDesktopServices.openUrl(QUrl.fromLocalFile(path))
+        if not QDesktopServices.openUrl(QUrl.fromLocalFile(path)):
+            msg = f"폴더를 열지 못했어요: {path}"
+            self._log(msg)
+            self._set_status(msg, "danger")
 
     def _sync_local(self) -> None:
         from core import pipeline
 
-        self._save()
         if not self.in_local.text().strip():
             self._log("먼저 로컬 PGN 폴더를 선택하세요.")
             self._set_status("먼저 로컬 PGN 폴더를 선택하세요.", "danger")
+            return
+        if not self._save_for_action():
             return
         if self._worker is not None and self._worker.isRunning():
             self._note_busy()
@@ -1337,7 +1551,8 @@ class SettingsTab(QWidget):
     def _sync(self) -> None:
         from core import pipeline
 
-        self._save()
+        if not self._save_for_action():
+            return
         if self._worker is not None and self._worker.isRunning():
             self._note_busy()
             return
@@ -1346,9 +1561,12 @@ class SettingsTab(QWidget):
     def _pull_drive(self) -> None:
         from core import pipeline
 
-        self._save()
         if not self.in_local.text().strip():
-            self._log("먼저 '로컬 PGN 폴더'를 지정하세요. 내려받은 PGN 을 여기에 저장합니다.")
+            msg = "먼저 '로컬 PGN 폴더'를 지정하세요. 내려받은 PGN 을 여기에 저장합니다."
+            self._log(msg)
+            self._set_status(msg, "danger")
+            return
+        if not self._save_for_action():
             return
         if self._worker is not None and self._worker.isRunning():
             self._note_busy()
@@ -1365,24 +1583,41 @@ class SettingsTab(QWidget):
             self, "rclone.exe 선택", "", "실행 파일 (*.exe);;모든 파일 (*)"
         )
         if path:
+            was_dirty = self._dirty
+            self.in_rclone_bin.blockSignals(True)
             self.in_rclone_bin.setText(path)
+            self.in_rclone_bin.blockSignals(False)
+            self._persist_fields(
+                {"rclone.binary": path},
+                f"rclone 경로를 저장했어요: {path}", was_dirty=was_dirty)
 
     def _browse_rclone_conf(self) -> None:
         path, _ = QFileDialog.getOpenFileName(
             self, "rclone.conf 선택", "", "rclone 설정 (*.conf);;모든 파일 (*)"
         )
         if path:
+            was_dirty = self._dirty
+            self.in_rclone_conf.blockSignals(True)
             self.in_rclone_conf.setText(path)
+            self.in_rclone_conf.blockSignals(False)
+            self._persist_fields(
+                {"rclone.config": path},
+                f"rclone.conf 경로를 저장했어요: {path}", was_dirty=was_dirty)
 
     def _pull_rclone(self) -> None:
         from core import pipeline
 
-        self._save()
         if not self.in_local.text().strip():
-            self._log("먼저 '로컬 PGN 폴더'를 지정하세요. rclone 이 여기로 받아옵니다.")
+            msg = "먼저 '로컬 PGN 폴더'를 지정하세요. rclone 이 여기로 받아옵니다."
+            self._log(msg)
+            self._set_status(msg, "danger")
             return
         if not self.in_rclone_remote.text().strip():
-            self._log("rclone 원격 경로를 입력하세요. (예: gdrive:chess-brian)")
+            msg = "rclone 원격 경로를 입력하세요. (예: gdrive:chess-brian)"
+            self._log(msg)
+            self._set_status(msg, "danger")
+            return
+        if not self._save_for_action():
             return
         if self._worker is not None and self._worker.isRunning():
             self._note_busy()
