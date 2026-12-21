@@ -109,7 +109,10 @@ class MainWindow(QMainWindow):
         brand.setObjectName("Brand")
         self.lbl_sub = theme.label("", role="small")
         self.lbl_sync = theme.label("대국 확인 중…", role="small")
-        self.lbl_sync.setWordWrap(True)
+        # 긴 경고/진단 문구가 헤더에서 겹치지 않게 한 줄로 줄이고
+        # 전체 문구는 툴팁으로 보여준다.
+        self.lbl_sync.setWordWrap(False)
+        self.lbl_sync.setMaximumWidth(520)
         self.progress = QProgressBar()
         self.progress.setObjectName("HeaderProgress")
         self.progress.setFixedWidth(150)
@@ -440,6 +443,12 @@ class MainWindow(QMainWindow):
             "snapshot": snapshot,
         }
 
+    def _set_sync_text(self, text: str) -> None:
+        full = str(text or "")
+        self.lbl_sync.setToolTip(full)
+        shown = full if len(full) <= 96 else full[:95] + "…"
+        self.lbl_sync.setText(shown)
+
     def _refresh_header(self, prefix: str = "", suffix: str = "",
                         force: bool = False) -> None:
         """헤더 확보 현황을 실제 DB 기준으로 다시 읽는다.
@@ -470,7 +479,7 @@ class MainWindow(QMainWindow):
         self._header_worker = worker
         worker.done.connect(self._apply_header)
         worker.failed.connect(
-            lambda msg: self.lbl_sync.setText(f"확보 현황 확인 실패: {msg}"))
+            lambda msg: self._set_sync_text(f"확보 현황 확인 실패: {msg}"))
         worker.ended.connect(self._on_header_ended)
         worker.start()
 
@@ -478,7 +487,7 @@ class MainWindow(QMainWindow):
         prefix = getattr(self, "_header_prefix", "")
         suffix = getattr(self, "_header_suffix", "")
         text = f"{prefix}{data.get('text', '')}{suffix}"
-        self.lbl_sync.setText(text)
+        self._set_sync_text(text)
         self.lbl_sync.setToolTip(text)
         self.btn_history_download.setVisible(bool(data.get("recommended")))
 
@@ -513,12 +522,12 @@ class MainWindow(QMainWindow):
         if getattr(self, "_selftest", False):
             # 빌드 검증은 1.5초 만에 끝나는데, 그 사이 시작한 스레드가 남으면
             # 종료 순간 크래시한다. 검증 모드에서는 자동 확인을 하지 않는다.
-            self.lbl_sync.setText("자동 확인 건너뜀 (검증 모드)")
+            self._set_sync_text("자동 확인 건너뜀 (검증 모드)")
             return
         if self._auto_worker is not None and self._auto_worker.isRunning():
             return
         timing.log("sync-start")
-        self.lbl_sync.setText("백그라운드 동기화 중… 앱은 그대로 쓸 수 있어요")
+        self._set_sync_text("백그라운드 동기화 중… 앱은 그대로 쓸 수 있어요")
         self._auto_start = time.monotonic()
         self.progress.setRange(0, 0)
         self.progress.setVisible(True)
@@ -544,7 +553,7 @@ class MainWindow(QMainWindow):
         line = text[-1]
         if len(line) > 70:
             line = line[:67] + "…"
-        self.lbl_sync.setText(line)
+        self._set_sync_text(line)
 
     def _on_auto_progress(self, done: int, total: int, message: str) -> None:
         elapsed = int(time.monotonic() - getattr(self, "_auto_start", time.monotonic()))
@@ -555,23 +564,23 @@ class MainWindow(QMainWindow):
         if total > 0:
             self.progress.setRange(0, total)
             self.progress.setValue(min(int(done), total))
-            self.lbl_sync.setText(f"대국 확인 {done}/{total} · {elapsed}초 · {text}")
+            self._set_sync_text(f"대국 확인 {done}/{total} · {elapsed}초 · {text}")
         else:
             self.progress.setRange(0, 0)
-            self.lbl_sync.setText(f"대국 확인 중 · {elapsed}초 · {text}")
+            self._set_sync_text(f"대국 확인 중 · {elapsed}초 · {text}")
 
     def _cancel_auto(self) -> None:
         worker = getattr(self, "_auto_worker", None)
         if worker is not None and worker.isRunning():
             worker.requestInterruption()
             self.btn_cancel.setEnabled(False)
-            self.lbl_sync.setText("취소 중…")
+            self._set_sync_text("취소 중…")
 
     def _on_auto_ended(self, _state: str) -> None:
         self.progress.setVisible(False)
         self.btn_cancel.setVisible(False)
         if _state == "cancelled":
-            self.lbl_sync.setText("동기화 취소됨 · 진행분은 저장돼 다음에 이어서 합니다")
+            self._set_sync_text("동기화 취소됨 · 진행분은 저장돼 다음에 이어서 합니다")
         if getattr(self, "_header_pending", False) and _state != "completed":
             self._header_pending = False
             prefix = ("동기화 취소됨 · " if _state == "cancelled"
@@ -583,7 +592,7 @@ class MainWindow(QMainWindow):
         self.progress.setVisible(False)
         self.btn_cancel.setVisible(False)
         self._auto_failure = str(message)
-        self.lbl_sync.setText(f"대국 확인 실패: {message}")
+        self._set_sync_text(f"대국 확인 실패: {message}")
         self._header_pending = True
 
     def _on_auto_caught_up(self, result: dict) -> None:
