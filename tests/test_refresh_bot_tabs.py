@@ -319,3 +319,43 @@ class EmptyCoachTabTests(RefreshBotTabsTests):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+class EmptyTabsHeaderTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory(
+            dir=Path(__file__).resolve().parent)
+        self.root = Path(self.temp.name)
+        self.patch = patch('core.utils.project_root', return_value=self.root)
+        self.patch.start()
+        db.init_db(force=True)
+
+    def tearDown(self):
+        self.patch.stop()
+        self.temp.cleanup()
+
+    def test_all_tabs_zero_with_expected_total_is_not_complete(self):
+        class EmptyDriver(TabDriver):
+            PAGES = {'live': [], 'daily': [], 'bot': [], 'coach': []}
+
+            @property
+            def total(self):
+                return 450
+
+        result = history_download.download_all_history(
+            CFG, driver=EmptyDriver(self.root))
+        self.assertFalse(result['complete'], result)
+        self.assertIn('하나도 읽지 못했습니다', result['error'])
+        self.assertIn('진단 파일이 data 폴더에', result['error'])
+        self.assertNotIn('진단 화면:', result['error'])
+        state = history_download.load_state()
+        self.assertEqual(state['status'], 'partial')
+        # 0판 완료로 캐시하면 재실행해도 다시 읽지 않는다.
+        self.assertEqual(state['tab_statuses'], {})
+
+    def test_header_sync_text_is_elided_with_tooltip(self):
+        source = (ROOT / 'ui' / 'main.py').read_text(encoding='utf-8')
+        self.assertIn('def _set_sync_text', source)
+        self.assertIn('self.lbl_sync.setToolTip(full)', source)
+        self.assertIn('self.lbl_sync.setMaximumWidth(520)', source)
+        self.assertIn('self.lbl_sync.setWordWrap(False)', source)

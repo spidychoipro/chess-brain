@@ -766,8 +766,9 @@ def run_download_loop(driver, cfg: Dict[str, Any], *, ingest_file=None,
                 ensure_ascii=False, indent=1), encoding="utf-8")
         except Exception:
             pass
-        return (f"{reason} 진단 화면: {paths['screenshot']} · "
-                f"진단 로그: {paths['log']} — 이 두 파일을 보여주세요.")
+        # 전체 경로를 헤더에 노출하면 길어 겹치고 개인 경로도 드러난다.
+        return (f"{reason} 진단 파일이 data 폴더에 저장됐습니다 "
+                f"({paths['screenshot'].name}, {paths['log'].name}).")
 
     def _on_games_page(snap: Dict[str, Any]) -> bool:
         url = str(snap.get("url") or "")
@@ -1234,6 +1235,18 @@ def run_download_loop(driver, cfg: Dict[str, Any], *, ingest_file=None,
                 "모두 탭에서 전체 총판수를 읽지 못해 탭 합계와 "
                 f"대조할 수 없습니다. 탭 합계: {breakdown}")
         result["reconciled"] = total == int(expected) and not result["errors"]
+        if total == 0 and int(expected) > 0:
+            # 전체가 있는데 모든 탭이 0이면 빈 탭으로 오인한 것이다.
+            # 완료로 캐시된 0판 탭을 남기면 재실행해도 다시 읽지
+            # 않으므로, 탭 상태를 비워 다음 실행에서 처음부터 확인한다.
+            tab_statuses.clear()
+            result["tab_statuses"] = tab_statuses
+            _sync_tab_result()
+            return False, (
+                f"탭별 대국을 하나도 읽지 못했습니다. {breakdown}, "
+                f"전체 {expected}판. 페이지가 비어 보였거나 목록을 "
+                "읽지 못한 상태라 완료로 처리하지 않습니다. 공식 전체 "
+                "다운로드를 다시 실행하세요.")
         if not result["reconciled"]:
             return False, (
                 f"탭 합계가 전체 총판수와 맞지 않습니다. {breakdown}, "
