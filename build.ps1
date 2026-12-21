@@ -152,7 +152,7 @@ try {
 function Test-StockfishVerified {
     $engineSrc = "engines\stockfish"
     if (-not (Test-Path $engineSrc)) { return $false }
-    $marker = Get-ChildItem $engineSrc -Filter ".verified-sf_19-*" -ErrorAction SilentlyContinue | Select-Object -First 1
+    $marker = Get-ChildItem $engineSrc -Filter ".verified-*" -ErrorAction SilentlyContinue | Select-Object -First 1
     if (-not $marker -or -not (Test-Path (Join-Path $engineSrc "Copying.txt"))) { return $false }
     # 앱이 실행 시 재검증할 exe 해시 기록까지 있어야 검증된 것으로 본다.
     $recorded = Get-Content $marker.FullName -Raw -ErrorAction SilentlyContinue
@@ -256,7 +256,7 @@ try {
     # zip 에 같이 들어가서 새 사용자도 설정 없이 실수 분석을 바로 쓸 수 있다.
     $engineSrc = "engines\stockfish"
     if (Test-Path $engineSrc) {
-        $marker = Get-ChildItem $engineSrc -Filter ".verified-sf_19-*" -ErrorAction SilentlyContinue | Select-Object -First 1
+        $marker = Get-ChildItem $engineSrc -Filter ".verified-*" -ErrorAction SilentlyContinue | Select-Object -First 1
         if (-not $marker -or -not (Test-Path (Join-Path $engineSrc "Copying.txt"))) { throw "Stockfish 검증 기록/라이선스 없음 — 자동 가져오기 후에도 확인되지 않았습니다." }
         $engineDst = Join-Path $out "engines\stockfish"
         Copy-TreeFast $engineSrc $engineDst

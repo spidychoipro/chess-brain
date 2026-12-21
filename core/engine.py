@@ -14,6 +14,7 @@ import subprocess
 import tempfile
 import threading
 import time
+import urllib.parse
 import urllib.request
 import zipfile
 from dataclasses import dataclass, field
@@ -82,7 +83,8 @@ def clamp_workers(value: Any) -> int:
 # stockfish.exe는 이름만으로 실행하지 않는다. 그런 파일은 사용자가
 # 설정에서 직접 선택했을 때만 쓴다.
 
-# fetch-stockfish.ps1이 고정 해시로 검증해 받는 번들 엔진.
+# fetch-stockfish.ps1/자동 준비가 공식 해시로 검증해 받는 번들 엔진.
+# 아래 고정 버전은 최신 확인이 실패했을 때의 물러날 자리다.
 PINNED_BUNDLED_TAG = "sf_19"
 PINNED_BUNDLED_ZIP_SHA256 = (
     "3c8bf1f9ea66a09350a40df4f632288285ac206d99f33ab5842c408fc30b48a7")
@@ -120,16 +122,29 @@ def _is_under(path: str, root: Optional[str]) -> bool:
         return False
 
 
-def _bundled_marker(path: str) -> Optional[str]:
+def _bundled_markers(path: str) -> List[str]:
     folder = os.path.dirname(os.path.abspath(path))
     try:
         names = os.listdir(folder)
     except OSError:
+        return []
+    return [os.path.join(folder, name) for name in sorted(names)
+            if _MARKER_RE.match(name)]
+
+
+def _bundled_marker(path: str) -> Optional[str]:
+    markers = _bundled_markers(path)
+    return markers[0] if markers else None
+
+
+def _marker_exe_hash(marker: str) -> Optional[str]:
+    try:
+        with open(marker, "r", encoding="utf-8", errors="replace") as fh:
+            content = fh.read(4096)
+    except OSError:
         return None
-    for name in names:
-        if _MARKER_RE.match(name):
-            return os.path.join(folder, name)
-    return None
+    match = _EXE_HASH_RE.search(content)
+    return match.group(1) if match else None
 
 
 def _looks_bundled(path: str) -> bool:
@@ -148,96 +163,130 @@ def verify_bundled_engine(path: str) -> Optional[str]:
     """번들 엔진이면 실행 전 해시를 재검증한다.
 
     문제가 없으면 None, 번들이 아니면 None, 번들인데 검증에
-    실패하면 사유 문자열을 돌려준다. 검증 사슬: fetch 스크립트가
-    고정 zip 해시를 확인한 뒤 exe 해시를 마커에 기록하고, 실행
-    때마다 마커의 고정 태그/zip 해시와 exe 해시를 다시 대조한다.
+    실패하면 사유 문자열을 돌려준다. 검증 사슬: 자동 준비가 공식
+    릴리스 페이지에 공개된 zip SHA-256과 대조한 뒤 태그/zip 해시를
+    마커 파일명에, exe 해시를 마커 내용에 기록하고, 실행 때마다
+    exe 해시를 다시 대조한다. 고정 버전(sf_19) 마커는 고정 해시와
+    다르면 믿지 않는다.
     """
     if not _looks_bundled(path):
         return None
-    marker = _bundled_marker(path)
-    if not marker:
+    markers = _bundled_markers(path)
+    if not markers:
         return ("번들 Stockfish 검증 기록이 없어 실행하지 않았어요. "
                 "자동으로 검증된 엔진을 준비합니다.")
-    match = _MARKER_RE.match(os.path.basename(marker))
-    if (not match or match.group(1) != PINNED_BUNDLED_TAG
-            or match.group(2) != PINNED_BUNDLED_ZIP_SHA256):
-        return ("번들 Stockfish 검증 기록이 고정 버전과 달라 "
-                "실행하지 않았어요.")
-    try:
-        with open(marker, "r", encoding="utf-8", errors="replace") as fh:
-            content = fh.read(4096)
-    except OSError:
-        content = ""
-    hash_match = _EXE_HASH_RE.search(content)
-    if not hash_match:
-        return ("번들 Stockfish exe 해시 기록이 없어 실행하지 않았어요. "
-                "자동으로 검증된 엔진을 준비합니다.")
-    try:
-        stat = os.stat(path)
-        cache_key = (os.path.abspath(path), stat.st_mtime_ns, stat.st_size,
-                     hash_match.group(1))
-    except OSError as exc:
-        return f"번들 Stockfish를 읽지 못했어요: {exc}"
-    if cache_key in _verified_bundled_cache:
-        return None
-    try:
-        actual = _sha256_file(path)
-    except OSError as exc:
-        return f"번들 Stockfish를 읽지 못했어요: {exc}"
-    if actual != hash_match.group(1):
+    saw_exe_record = False
+    for marker in markers:
+        match = _MARKER_RE.match(os.path.basename(marker))
+        if not match:
+            continue
+        if (match.group(1) == PINNED_BUNDLED_TAG
+                and match.group(2) != PINNED_BUNDLED_ZIP_SHA256):
+            continue
+        recorded = _marker_exe_hash(marker)
+        if not recorded:
+            continue
+        saw_exe_record = True
+        try:
+            stat = os.stat(path)
+            cache_key = (os.path.abspath(path), stat.st_mtime_ns,
+                         stat.st_size, recorded)
+        except OSError as exc:
+            return f"번들 Stockfish를 읽지 못했어요: {exc}"
+        if cache_key in _verified_bundled_cache:
+            return None
+        try:
+            actual = _sha256_file(path)
+        except OSError as exc:
+            return f"번들 Stockfish를 읽지 못했어요: {exc}"
+        if actual == recorded:
+            _verified_bundled_cache.add(cache_key)
+            return None
+    if saw_exe_record:
         return ("번들 Stockfish 해시가 검증 기록과 달라 실행하지 "
                 "않았어요. 파일이 바뀌었을 수 있어요.")
-    _verified_bundled_cache.add(cache_key)
-    return None
+    return ("번들 Stockfish exe 해시 기록이 없어 실행하지 않았어요. "
+            "자동으로 검증된 엔진을 준비합니다.")
 
 
 # 해시 기록이 없는 구버전 번들은 사용자가 스크립트를 직접 돌릴 필요 없이
-# 앱이 고정 버전 zip을 받아 고정 해시로 검증한 뒤 교체한다. 해시가
-# 기록과 다른 경우(변조 의심)는 자동 교체하지 않고 계속 차단한다.
+# 앱이 공식 최신 릴리스 zip을 받아 공식 해시로 검증한 뒤 교체한다.
+# 해시가 기록과 다른 경우(변조 의심)는 자동 교체하지 않고 계속 차단한다.
 _ensure_lock = threading.Lock()
 _ensure_failed_at = {}
 _ensure_failure_message = {}
 _ENSURE_RETRY_SECONDS = 60
-_PINNED_ZIP_NAME = "stockfish-windows-x86-64-universal.zip"
-# GitHub API(api.github.com)로 자산 주소를 조회하면 무인증 호출이라
-# IP당 시간당 60회 제한에 걸려 403이 날 수 있다(실측). 고정 태그의
-# 릴리스 자산은 주소가 정해져 있으므로 API 없이 직접 받는다.
-# 무결성은 주소가 아니라 고정 SHA-256 대조로 보장한다.
-_PINNED_ZIP_URL = (
-    "https://github.com/official-stockfish/Stockfish/releases/download/"
-    f"{PINNED_BUNDLED_TAG}/{_PINNED_ZIP_NAME}")
+_BUNDLED_ZIP_NAME = "stockfish-windows-x86-64-universal.zip"
+_PINNED_ZIP_NAME = _BUNDLED_ZIP_NAME
+# GitHub API(api.github.com)로 자산 주소/해시를 조회하면 무인증 호출이라
+# IP당 시간당 60회 제한에 걸려 403이 날 수 있다(실측). 그래서 API 없이
+# github.com 웹 주소만 쓴다: releases/latest 리다이렉트로 최신 태그를
+# 알아내고, releases/expanded_assets/<태그> 페이지에 GitHub가 공개한
+# 자산별 sha256 다이제스트를 읽어 받은 zip과 대조한다.
+_LATEST_RELEASE_URL = (
+    "https://github.com/official-stockfish/Stockfish/releases/latest")
+_EXPANDED_ASSETS_URL = (
+    "https://github.com/official-stockfish/Stockfish/releases/"
+    "expanded_assets/{tag}")
+_DOWNLOAD_URL = (
+    "https://github.com/official-stockfish/Stockfish/releases/"
+    "download/{tag}/{name}")
 _MAX_BUNDLED_ZIP_BYTES = 256 * 1024 * 1024
+_MAX_ASSETS_PAGE_BYTES = 4 * 1024 * 1024
+_TAG_RE = re.compile(r"^[A-Za-z0-9_.-]+$")
 
 
 def _bundled_record_missing(path: str) -> bool:
     """마커가 없거나 exe 해시 기록이 없는 구버전 번들인지."""
     if not _looks_bundled(path):
         return False
-    marker = _bundled_marker(path)
-    if not marker:
+    markers = _bundled_markers(path)
+    if not markers:
         return True
-    match = _MARKER_RE.match(os.path.basename(marker))
-    if (not match or match.group(1) != PINNED_BUNDLED_TAG
-            or match.group(2) != PINNED_BUNDLED_ZIP_SHA256):
-        return False
-    try:
-        with open(marker, "r", encoding="utf-8", errors="replace") as fh:
-            content = fh.read(4096)
-    except OSError:
-        return True
-    return _EXE_HASH_RE.search(content) is None
+    return all(_marker_exe_hash(marker) is None for marker in markers)
 
 
-def _download_pinned_zip_to(dest_path: str) -> None:
-    """공식 릴리스에서 고정 zip을 받아 파일로 저장한다(크기 상한).
+def _parse_expanded_assets_digest(html: str, asset_name: str) -> Optional[str]:
+    """expanded_assets 페이지에서 자산의 공식 sha256 다이제스트를 찾는다."""
+    for block in html.split("<li"):
+        if asset_name not in block:
+            continue
+        match = re.search(r"sha256:([0-9a-f]{64})", block)
+        if match:
+            return match.group(1)
+    return None
 
-    GitHub API를 거치지 않고 고정 주소에서 바로 받는다. API 무인증
-    호출은 rate limit(403)에 걸릴 수 있고, 고정 태그 자산 주소는
-    어차피 정해져 있다. 받은 파일은 설치 전에 고정 SHA-256과
-    대조하므로 주소가 바뀌어도 검증 없이 실행되지 않는다.
-    """
+
+def _resolve_latest_release() -> tuple:
+    """최신 태그와 zip의 공식 SHA-256을 API 없이 알아낸다."""
     req = urllib.request.Request(
-        _PINNED_ZIP_URL, headers={"User-Agent": "chess-brain"})
+        _LATEST_RELEASE_URL, headers={"User-Agent": "chess-brain"})
+    with urllib.request.urlopen(req, timeout=30) as resp:
+        final_url = resp.geturl()
+    match = re.search(r"/releases/tag/([^/?#]+)", final_url)
+    if not match:
+        raise EngineStartError("Stockfish 최신 버전을 확인하지 못했어요.")
+    tag = urllib.parse.unquote(match.group(1))
+    if not _TAG_RE.match(tag):
+        raise EngineStartError("Stockfish 최신 버전을 확인하지 못했어요.")
+    req = urllib.request.Request(
+        _EXPANDED_ASSETS_URL.format(tag=urllib.parse.quote(tag)),
+        headers={"User-Agent": "chess-brain"})
+    with urllib.request.urlopen(req, timeout=30) as resp:
+        html = resp.read(_MAX_ASSETS_PAGE_BYTES + 1)
+    if len(html) > _MAX_ASSETS_PAGE_BYTES:
+        raise EngineStartError("Stockfish 릴리스 정보가 너무 커요.")
+    digest = _parse_expanded_assets_digest(
+        html.decode("utf-8", errors="replace"), _BUNDLED_ZIP_NAME)
+    if not digest:
+        raise EngineStartError(
+            "공식 릴리스에서 Stockfish 해시를 찾지 못했어요.")
+    return tag, digest
+
+
+def _download_zip_to(dest_path: str, url: str) -> None:
+    """공식 릴리스 zip을 받아 파일로 저장한다(크기 상한)."""
+    req = urllib.request.Request(url, headers={"User-Agent": "chess-brain"})
     total = 0
     with urllib.request.urlopen(req, timeout=120) as resp, \
             open(dest_path, "wb") as out:
@@ -251,11 +300,33 @@ def _download_pinned_zip_to(dest_path: str) -> None:
             out.write(chunk)
 
 
-def _install_pinned_zip(zip_path: str, dest_dir: str) -> str:
-    """고정 해시 검증 후 zip 안 stockfish/ 를 dest_dir에 푼다."""
-    if _sha256_file(zip_path) != PINNED_BUNDLED_ZIP_SHA256:
+def _download_pinned_zip_to(dest_path: str) -> None:
+    _download_zip_to(dest_path, _DOWNLOAD_URL.format(
+        tag=PINNED_BUNDLED_TAG, name=_BUNDLED_ZIP_NAME))
+
+
+def _fetch_bundled_zip(zip_path: str) -> tuple:
+    """최신 릴리스 zip을 받고 (태그, 공식 zip 해시)를 돌려준다.
+
+    최신 확인/다운로드가 실패하면 고정 버전으로 물러난다. 어느 쪽이든
+    설치 전에 공식 해시와 대조하므로 검증 없이 실행되지 않는다.
+    """
+    try:
+        tag, digest = _resolve_latest_release()
+        _download_zip_to(zip_path, _DOWNLOAD_URL.format(
+            tag=urllib.parse.quote(tag), name=_BUNDLED_ZIP_NAME))
+        return tag, digest
+    except Exception:  # noqa: BLE001 - 고정 버전으로 물러난다
+        _download_pinned_zip_to(zip_path)
+        return PINNED_BUNDLED_TAG, PINNED_BUNDLED_ZIP_SHA256
+
+
+def _install_bundled_zip(zip_path: str, dest_dir: str, tag: str,
+                         zip_sha256: str) -> str:
+    """공식 해시 검증 후 zip 안 stockfish/ 를 dest_dir에 푼다."""
+    if _sha256_file(zip_path) != zip_sha256:
         raise EngineStartError(
-            "받은 Stockfish 체크섬이 고정 해시와 달라 설치하지 않았어요.")
+            "받은 Stockfish 체크섬이 공식 해시와 달라 설치하지 않았어요.")
     os.makedirs(dest_dir, exist_ok=True)
     dest_abs = os.path.abspath(dest_dir)
     total = 0
@@ -276,12 +347,28 @@ def _install_pinned_zip(zip_path: str, dest_dir: str) -> str:
                 shutil.copyfileobj(src, out, 1024 * 1024)
     exe = os.path.join(dest_abs, PINNED_BUNDLED_EXE)
     if not os.path.isfile(exe):
-        raise EngineStartError("받은 Stockfish에서 실행 파일을 찾지 못했어요.")
-    marker = os.path.join(
-        dest_abs, f".verified-{PINNED_BUNDLED_TAG}-{PINNED_BUNDLED_ZIP_SHA256}")
+        # 미래 버전에서 exe 이름이 바뀌어도 번들 경로로 맞춰 둔다.
+        candidates = [os.path.join(dest_abs, name)
+                      for name in os.listdir(dest_abs)
+                      if name.lower().startswith("stockfish")
+                      and name.lower().endswith(".exe")]
+        if len(candidates) != 1:
+            raise EngineStartError("받은 Stockfish에서 실행 파일을 찾지 못했어요.")
+        os.replace(candidates[0], exe)
+    for old in _bundled_markers(exe):
+        try:
+            os.remove(old)
+        except OSError:
+            pass
+    marker = os.path.join(dest_abs, f".verified-{tag}-{zip_sha256}")
     with open(marker, "w", encoding="ascii") as fh:
         fh.write(f"exe_sha256={_sha256_file(exe)}\n")
     return exe
+
+
+def _install_pinned_zip(zip_path: str, dest_dir: str) -> str:
+    return _install_bundled_zip(
+        zip_path, dest_dir, PINNED_BUNDLED_TAG, PINNED_BUNDLED_ZIP_SHA256)
 
 
 def ensure_bundled_engine(path: str) -> Optional[str]:
@@ -308,9 +395,17 @@ def ensure_bundled_engine(path: str) -> Optional[str]:
                 "인터넷 연결을 확인하고 잠시 뒤 다시 시도해주세요.")
         try:
             with tempfile.TemporaryDirectory() as tmp:
-                zip_path = os.path.join(tmp, _PINNED_ZIP_NAME)
-                _download_pinned_zip_to(zip_path)
-                _install_pinned_zip(zip_path, dest_dir)
+                zip_path = os.path.join(tmp, _BUNDLED_ZIP_NAME)
+                tag, digest = _fetch_bundled_zip(zip_path)
+                try:
+                    _install_bundled_zip(zip_path, dest_dir, tag, digest)
+                except EngineStartError:
+                    if tag == PINNED_BUNDLED_TAG:
+                        raise
+                    # 최신 zip 해시가 공식 기록과 다르면 고정 버전으로
+                    # 한 번 더 시도한다. 그래도 다르면 차단한다.
+                    _download_pinned_zip_to(zip_path)
+                    _install_pinned_zip(zip_path, dest_dir)
         except Exception as exc:  # noqa: BLE001 - 사유를 안내로 바꾼다
             _ensure_failed_at[dest_dir] = time.monotonic()
             if isinstance(exc, EngineStartError):
