@@ -1,7 +1,10 @@
 """중복 대국 정리 (#227/#243).
 
 같은 대국이 서로 다른 game_id로 저장된 행을 합친다. 동일성 근거는
-선수/결과/수순(UCI) 완전 일치 또는 같은 Chess.com 숫자 ID뿐이다.
+같은 Chess.com 숫자 ID, 선수/결과/수순(UCI) 완전 일치, 또는 수순
+완전 일치+한쪽 선수 일치다. 마지막 기준은 다운로드 경로마다 결과
+표기나 상대 이름이 달라져 모름 중복본이 남는 실기기 사례 때문이다.
+수순이 없는 행은 헤더 Link의 ID나 선수/날짜/결과 완전 일치로 본다.
 대표 레코드에 분석·카드·학습 기록을 보존하고 중복본만 제거한다.
 실행 전에 DB 파일을 백업하므로 되돌릴 수 있다. 자동 실행하지 않고
 사용자가 버튼으로 실행한다.
@@ -41,9 +44,41 @@ def _fingerprint(row) -> tuple:
     return (white, black, result, moves)
 
 
+def _row_keys(row) -> List[tuple]:
+    try:
+        headers = json.loads(row["headers_json"] or "{}")
+    except Exception:
+        headers = {}
+    keys = []
+    cc = (row["chesscom_id"] or "").strip()
+    if not cc:
+        link = str(headers.get("Link") or "")
+        tail = link.rstrip("/").rsplit("/", 1)[-1]
+        if tail.isdigit():
+            cc = tail
+    if cc:
+        keys.append(("cc", cc))
+    fp = _fingerprint(row)
+    if fp:
+        white, black, result, moves = fp
+        keys.append(("fp", fp))
+        # 결과/상대 이름 표기가 경로마다 달라도 수순이 완전히 같고
+        # 한쪽 선수가 같으면 같은 대국이다 (모름 중복본 해소).
+        if len(moves) >= 2:
+            keys.append(("moves-white", white, moves))
+            keys.append(("moves-black", black, moves))
+    else:
+        white = (headers.get("White") or row["white_name"] or "").strip().lower()
+        black = (headers.get("Black") or row["black_name"] or "").strip().lower()
+        date = (headers.get("Date") or row["played_at"] or "").strip()
+        result = (headers.get("Result") or row["result"] or "").strip()
+        if white and black and date and result:
+            keys.append(("meta", white, black, date, result))
+    return keys
+
+
 def duplicate_groups(conn) -> List[List[Any]]:
-    rows = conn.execute(
-        "SELECT * FROM games WHERE pgn_text != ''").fetchall()
+    rows = conn.execute("SELECT * FROM games").fetchall()
     parent = {r["game_id"]: r["game_id"] for r in rows}
 
     def find(x):
@@ -57,21 +92,13 @@ def duplicate_groups(conn) -> List[List[Any]]:
         if ra != rb:
             parent[rb] = ra
 
-    by_fp: Dict[tuple, str] = {}
-    by_cc: Dict[str, str] = {}
+    seen: Dict[tuple, str] = {}
     for row in rows:
-        fp = _fingerprint(row)
-        if fp:
-            if fp in by_fp:
-                union(by_fp[fp], row["game_id"])
+        for key in _row_keys(row):
+            if key in seen:
+                union(seen[key], row["game_id"])
             else:
-                by_fp[fp] = row["game_id"]
-        cc = (row["chesscom_id"] or "").strip()
-        if cc:
-            if cc in by_cc:
-                union(by_cc[cc], row["game_id"])
-            else:
-                by_cc[cc] = row["game_id"]
+                seen[key] = row["game_id"]
     groups: Dict[str, List[Any]] = {}
     for row in rows:
         groups.setdefault(find(row["game_id"]), []).append(row)

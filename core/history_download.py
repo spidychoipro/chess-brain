@@ -600,8 +600,9 @@ def import_download_file(path: Path, cfg: Dict[str, Any], on_progress=None,
     """다운로드 파일(.pgn/.zip) 하나를 가져온다.
 
     opponent_type이 탭 이름(live/daily/bot/coach)이면 탭 출처 자체가
-    분류 근거다: 실시간·일일=사람, 봇=봇, 코치=모름(사람/봇으로
-    추측하지 않고 코치 탭 출처만 기록한다).
+    분류 근거다: 실시간·일일=사람, 봇·코치=봇. 코치는 Chess.com의
+    가상 코치/AI 상대라 봇으로 분류하되, classification_source에
+    coach-tab 출처를 남겨 따로 볼 수 있게 한다.
     """
     from core import pipeline
 
@@ -612,7 +613,7 @@ def import_download_file(path: Path, cfg: Dict[str, Any], on_progress=None,
     def _ingest(text: str, label: str) -> None:
         _record_header_sample(text)
         tab_kind = {"live": "human", "daily": "human", "bot": "bot",
-                    "coach": "unknown", "human": "human"}.get(opponent_type)
+                    "coach": "bot", "human": "human"}.get(opponent_type)
         tab = tab_kind is not None
         stats = pipeline.ingest_pgn_text(
             text, tab_kind if tab_kind in ("bot", "human") else "human", cfg,
@@ -923,7 +924,7 @@ def run_download_loop(driver, cfg: Dict[str, Any], *, ingest_file=None,
             driver.wait_ready(previous_signature=snap.get("signature"))
         return "봇 탭 페이지 상한에 닿았습니다."
 
-    # 탭별 다운로드: 실시간=사람, 일일=사람, 봇=봇, 코치=모름.
+    # 탭별 다운로드: 실시간=사람, 일일=사람, 봇=봇, 코치=봇(출처 유지).
     # 모두 탭 파일은 헤더만으로 분류가 안 돼(봇 0 실기기) 탭 출처로
     # 확정한다. 실기기 확인: 실시간+봇=449, 전체 450, 차이 1=일일.
     _TAB_SPECS = (("live", "실시간"), ("daily", "일일"),
@@ -1032,6 +1033,15 @@ def run_download_loop(driver, cfg: Dict[str, Any], *, ingest_file=None,
                 entry["next_page"] = page
                 _sync_tab_result()
                 return "login"
+            if snap.get("empty_state") and page == start \
+                    and int(entry.get("games") or 0) == 0 \
+                    and not snap.get("next_available"):
+                entry["status"] = "complete"
+                entry["next_page"] = page
+                _sync_tab_result()
+                _checkpoint("running", 1)
+                _note(f"{label} 탭 확인 완료 · 0판")
+                return ""
             if not (snap.get("checkbox_count")
                     or snap.get("select_all_available")):
                 if page == start and int(entry.get("games") or 0) == 0 \
@@ -1053,6 +1063,20 @@ def run_download_loop(driver, cfg: Dict[str, Any], *, ingest_file=None,
                 _sync_tab_result()
                 return "login"
             if error:
+                snap = driver.snapshot()
+                if page == start and int(entry.get("games") or 0) == 0 \
+                        and not snap.get("next_available") \
+                        and not int(snap.get("row_checkbox_count") or 0) \
+                        and (snap.get("empty_state")
+                             or "전체 선택" in error):
+                    # 대국이 없는 빈 탭(예: 코치 0판)은 선택할 행이
+                    # 없어 전체 선택이 실패한다. 실패가 아니라 0판 완료다.
+                    entry["status"] = "complete"
+                    entry["next_page"] = page
+                    _sync_tab_result()
+                    _checkpoint("running", 1)
+                    _note(f"{label} 탭 확인 완료 · 0판")
+                    return ""
                 entry["status"] = "failed"
                 entry["error"] = error
                 _sync_tab_result()
@@ -1856,6 +1880,8 @@ _JS_SNAPSHOT = "(() => {" + _JS_HELPERS + r"""
     download_available: !!__cbDownload(),
     next_available: !!__cbNext(),
     select_all_available: !!__cbSelectAllButton(),
+    empty_state: /(no games|no results|대국이 없|게임이 없|표시할.*없|기록이 없)/i.test(
+      document.body && document.body.innerText || ''),
     selection_available: boxes.length > 0 || !!__cbSelectAllButton(),
     // All 탭 자체를 못 찾으면 false로 두어 완료를 확정하지 않는다.
     all_tab_selected: __cbSelected(allTab),
