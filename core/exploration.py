@@ -50,6 +50,36 @@ class ExploreState:
     def fen(self) -> str:
         return self.board().fen()
 
+    def san_moves(self) -> List[str]:
+        """둔 수들을 시작 국면부터 SAN으로 (수순 표시용, #286 UX-17)."""
+        b = chess.Board(self.start_fen)
+        sans = []
+        for u in self.moves:
+            move = chess.Move.from_uci(u)
+            sans.append(b.san(move))
+            b.push(move)
+        return sans
+
+    def move_sequence_text(self) -> str:
+        """'1. e4 e5 2. Nf3' 형태. 흑 차례에서 시작하면 '1... e5'."""
+        sans = self.san_moves()
+        if not sans:
+            return ""
+        start = chess.Board(self.start_fen)
+        number = start.fullmove_number
+        parts = []
+        idx = 0
+        if start.turn == chess.BLACK:
+            parts.append(f"{number}... {sans[0]}")
+            idx = 1
+            number += 1
+        while idx < len(sans):
+            pair = sans[idx:idx + 2]
+            parts.append(f"{number}. " + " ".join(pair))
+            idx += 2
+            number += 1
+        return " ".join(parts)
+
     def legal_moves(self) -> List[str]:
         return [m.uci() for m in self.board().legal_moves]
 

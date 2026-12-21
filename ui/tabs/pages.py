@@ -1,6 +1,6 @@
 """Group existing learning screens under the five product destinations."""
 from PySide6.QtCore import Signal
-from PySide6.QtWidgets import QFrame, QPushButton, QScrollArea, QTabWidget, QVBoxLayout, QWidget
+from PySide6.QtWidgets import QFrame, QHBoxLayout, QListWidget, QListWidgetItem, QPushButton, QScrollArea, QTabWidget, QVBoxLayout, QWidget
 
 from core import curriculum, db
 
@@ -167,6 +167,14 @@ class GrowthPage(QWidget):
 
 
 class ExplorePage(QWidget):
+    """탐색 진입 화면 (#286 UX-03).
+
+    예전에는 안내+버튼 2개의 런처뿐이라 국면을 고를 수 없었고, 주 경로가
+    ghost·보조 경로가 primary로 위계가 뒤집혀 있었다. 이제 최근 실수
+    국면을 여기서 바로 골라 탐색으로 들어가고, 상태마다 주 행동 하나만
+    primary로 둔다.
+    """
+
     openImport = Signal()
     openGames = Signal()
 
@@ -180,16 +188,41 @@ class ExplorePage(QWidget):
         self.lbl_empty = theme.label("", role="muted")
         self.lbl_empty.setWordWrap(True)
         layout.addWidget(self.lbl_empty)
+        self.lbl_recent = theme.label("최근 실수 국면", role="h2")
+        layout.addWidget(self.lbl_recent)
+        self.list_recent = QListWidget()
+        self.list_recent.setMaximumHeight(180)
+        self.list_recent.itemSelectionChanged.connect(self._sync_recent_button)
+        self.list_recent.itemDoubleClicked.connect(lambda _item: self._explore_recent())
+        layout.addWidget(self.list_recent)
+        self.lbl_recent_note = theme.label(
+            "추천 수는 목록에 숨겨져 있어요. 탐색에서 엔진 비교를 보면 "
+            "그 국면은 미리 본 것으로 기록돼요.", role="small")
+        self.lbl_recent_note.setWordWrap(True)
+        layout.addWidget(self.lbl_recent_note)
+        self.btn_explore_recent = QPushButton("선택한 국면 탐색하기")
+        self.btn_explore_recent.setProperty("variant", "ghost")
+        self.btn_explore_recent.setEnabled(False)
+        self.btn_explore_recent.clicked.connect(self._explore_recent)
+        layout.addWidget(self.btn_explore_recent)
+        row = QHBoxLayout()
         self.btn_prepare = QPushButton()
         self.btn_prepare.setProperty("variant", "ghost")
         self.btn_prepare.clicked.connect(self._prepare)
-        layout.addWidget(self.btn_prepare)
+        row.addWidget(self.btn_prepare)
         self.btn_start = QPushButton("시작 국면에서 바로 탐색하기")
-        self.btn_start.setProperty("variant", "primary")
+        # 시작 국면은 보조 경로다. 주 경로는 상태에 따라 정한다 (#286 UX-03).
+        self.btn_start.setProperty("variant", "ghost")
         self.btn_start.clicked.connect(lambda: ExploreDialog(chess.STARTING_FEN, parent=self).exec())
-        layout.addWidget(self.btn_start)
+        row.addWidget(self.btn_start)
+        row.addStretch(1)
+        layout.addLayout(row)
         layout.addStretch(1)
         self._games_total = None
+        self._recent = []
+        # 내 대국 탭과 같은 집합을 공유하면 여기서 본 국면도 미리보기로
+        # 남는다. MainWindow가 같은 객체를 넣어 준다 (#286 UX-02).
+        self._previewed = set()
         self._refresh_worker = None
         self._refresh_pending = False
         self.lbl_empty.setText("대국 기록을 확인하고 있어요…")
@@ -198,14 +231,18 @@ class ExplorePage(QWidget):
         self.btn_prepare.setEnabled(False)
         self.refresh_async()
 
+    @staticmethod
+    def _compute() -> dict:
+        return {"games": db.game_counts()["total"],
+                "recent": db.recent_mistake_positions(limit=5)}
+
     def refresh_async(self):
         """탭 전환·생성에서 동기 DB 조회를 하지 않는다."""
         if self._refresh_worker is not None and self._refresh_worker.isRunning():
             self._refresh_pending = True
             return
         from ui.worker import PipelineWorker
-        worker = PipelineWorker(
-            lambda on_progress=None: {"games": db.game_counts()["total"]})
+        worker = PipelineWorker(lambda on_progress=None: self._compute())
         self._refresh_worker = worker
         worker.done.connect(self._apply_counts)
         worker.failed.connect(self._apply_failed)
@@ -218,6 +255,7 @@ class ExplorePage(QWidget):
         self.lbl_empty.setText(f"대국 기록을 확인하지 못했어요: {msg}")
         self.btn_prepare.setText("다시 확인하기")
         self.btn_prepare.setEnabled(True)
+        self._set_variant(self.btn_prepare, "primary")
 
     def _on_refresh_ended(self, _state):
         self._refresh_worker = None
@@ -227,20 +265,91 @@ class ExplorePage(QWidget):
 
     def _apply_counts(self, data):
         self._games_total = data.get("games", 0)
-        self._render(self._games_total)
+        self._render(self._games_total, data.get("recent") or [])
 
     def refresh(self):
-        games = db.game_counts()["total"]
-        self._games_total = games
-        self._render(games)
+        data = self._compute()
+        self._games_total = data["games"]
+        self._render(data["games"], data["recent"])
 
-    def _render(self, games):
-        self.lbl_empty.setText(
-            "내 대국에서 국면을 선택하고 ‘다른 수 둬보기’를 눌러주세요. 다른 수를 두거나 되돌리고, 탐색 내용을 저장할 수 있어요."
-            if games else "먼저 PGN 대국 파일을 가져와주세요. 대국을 분석한 뒤 내 대국에서 국면을 골라 다른 수를 두어볼 수 있어요."
-        )
-        self.btn_prepare.setText("내 대국에서 국면 선택하기" if games else "대국 파일 가져오기")
+    @staticmethod
+    def _set_variant(button, variant):
+        if button.property("variant") != variant:
+            button.setProperty("variant", variant)
+            button.style().unpolish(button)
+            button.style().polish(button)
+
+    @staticmethod
+    def _recent_label(row) -> str:
+        # 추천 수·응수는 보여주지 않는다 (정답 숨김 원칙).
+        source = "봇전" if row.get("source") == "bot" else "사람전"
+        try:
+            loss = float(row.get("loss") or 0)
+        except (TypeError, ValueError):
+            loss = 0.0
+        ply = int(row.get("ply") or 0)
+        where = f"{ply // 2 + 1}수째" if ply else "국면"
+        return f"{where} · 내 수 {row.get('my_san') or '?'} · 손실 {loss:.2f}폰 · {source}"
+
+    def _render(self, games, recent=None):
+        self._recent = list(recent or [])
+        self.list_recent.clear()
+        for row in self._recent:
+            self.list_recent.addItem(QListWidgetItem(self._recent_label(row)))
+        has_recent = bool(self._recent)
+        self.lbl_recent.setVisible(has_recent)
+        self.list_recent.setVisible(has_recent)
+        self.lbl_recent_note.setVisible(has_recent)
+        self.btn_explore_recent.setVisible(has_recent)
+        if has_recent:
+            self.lbl_empty.setText(
+                "최근 실수 국면을 골라 바로 탐색해보세요. 다른 국면은 내 대국에서 고를 수 있어요.")
+            self.btn_prepare.setText("내 대국에서 다른 국면 선택하기")
+            # 주 행동은 선택한 국면 탐색, 나머지는 보조 (#286 UX-03).
+            self._set_variant(self.btn_explore_recent, "primary")
+            self._set_variant(self.btn_prepare, "ghost")
+            if self.list_recent.currentRow() < 0:
+                self.list_recent.setCurrentRow(0)
+        elif games:
+            self.lbl_empty.setText(
+                "아직 탐색할 실수 국면이 없어요. 내 대국에서 분석하면 최근 국면이 여기에 모여요. "
+                "그전에는 시작 국면에서 바로 탐색할 수 있어요.")
+            self.btn_prepare.setText("내 대국에서 국면 선택하기")
+            self._set_variant(self.btn_prepare, "primary")
+            self._set_variant(self.btn_explore_recent, "ghost")
+        else:
+            self.lbl_empty.setText(
+                "먼저 PGN 대국 파일을 가져와주세요. 대국을 분석한 뒤 실수 국면을 골라 "
+                "다른 수를 두어볼 수 있어요. 그전에는 시작 국면에서 바로 탐색할 수 있어요.")
+            self.btn_prepare.setText("대국 파일 가져오기")
+            self._set_variant(self.btn_prepare, "primary")
+            self._set_variant(self.btn_explore_recent, "ghost")
+        self._set_variant(self.btn_start, "ghost")
         self.btn_prepare.setEnabled(True)
+        self._sync_recent_button()
+
+    def _sync_recent_button(self):
+        self.btn_explore_recent.setEnabled(
+            0 <= self.list_recent.currentRow() < len(self._recent))
+
+    def _explore_recent(self):
+        idx = self.list_recent.currentRow()
+        if idx < 0 or idx >= len(self._recent):
+            return
+        item = self._recent[idx]
+        # 엔진 비교로 추천 수를 볼 수 있으니 미리보기로 기록한다 (#286 UX-02).
+        self._previewed.add(item["id"])
+        ExploreDialog(
+            item.get("fen") or chess.STARTING_FEN,
+            game_id=item.get("source_game_id") or "",
+            source=item.get("source") or "human",
+            ply=int(item.get("ply") or 0),
+            mistake_id=item["id"],
+            context_sans=item.get("context_sans") or "",
+            original_san=item.get("my_san") or "",
+            parent=self,
+        ).exec()
+        self.refresh_async()
 
     def _prepare(self):
         if self._games_total is None:

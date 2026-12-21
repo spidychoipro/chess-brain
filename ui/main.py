@@ -76,6 +76,8 @@ class MainWindow(QMainWindow):
         self.resize(1080, 680)
         self._compact = None
         self._pages = {}
+        # 탐색·내 대국이 공유하는 '미리 본 실수' 집합 (#286 UX-02).
+        self._previewed_mistakes = set()
 
         # DB 초기화는 창이 뜬 뒤(_deferred_startup)로 미룬다. 창 표시 전에
         # 하면 백업 회전·마이그레이션·백필만큼 첫 화면이 늦어진다.
@@ -275,7 +277,10 @@ class MainWindow(QMainWindow):
                 page.config_saved.connect(self._refresh_all)
                 page.data_changed.connect(self._refresh_all)
             if key == "mistakes":
+                page._previewed = self._previewed_mistakes
                 page.data_changed.connect(self._refresh_all)
+            if key == "explore":
+                page._previewed = self._previewed_mistakes
             if key in ("explore", "stats"):
                 page.openImport.connect(self._goto_import)
                 page.openGames.connect(lambda: self._navigate("mistakes"))

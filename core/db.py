@@ -2081,6 +2081,20 @@ def list_mistakes(
         conn.close()
 
 
+def recent_mistake_positions(limit: int = 5) -> List[Dict[str, Any]]:
+    """탐색 페이지용 최근 실수 국면 (#286 UX-03). 제외된 카드는 빼고,
+    가장 최근에 찾은 실수부터 돌려준다. 추천 수는 호출 쪽에서 숨긴다."""
+    conn = connect()
+    try:
+        rows = conn.execute(
+            "SELECT * FROM mistakes WHERE excluded=0 ORDER BY id DESC LIMIT ?",
+            (max(1, int(limit or 5)),),
+        ).fetchall()
+        return [_row_to_dict(r) for r in rows]
+    finally:
+        conn.close()
+
+
 def mistakes_missing_reply(limit: int = 500) -> List[Dict[str, Any]]:
     """상대 응수가 아직 없는 실수(옛 데이터)를 모은다."""
     conn = connect()
