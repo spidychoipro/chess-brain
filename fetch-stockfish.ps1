@@ -70,7 +70,30 @@ $unpack = Join-Path $env:TEMP "chess-brain-stockfish-unpack"
 if (Test-Path $unpack) { Remove-Item $unpack -Recurse -Force }
 Expand-Archive -Path $tmp -DestinationPath $unpack -Force
 New-Item -ItemType Directory -Force -Path $dest | Out-Null
-Copy-Item (Join-Path $unpack "stockfish\*") $dest -Recurse -Force
+# 실행 중인 exe는 덮어쓸 수 없지만 이름 바꾸기는 된다. 직접 복사가
+# 막히면 기존 파일을 .old- 이름으로 옆에 옮긴 뒤 새 파일을 넣는다.
+Get-ChildItem $dest -Filter "*.old-*" -ErrorAction SilentlyContinue |
+    Remove-Item -Force -ErrorAction SilentlyContinue
+$srcRoot = Join-Path $unpack "stockfish"
+foreach ($file in @(Get-ChildItem $srcRoot -Recurse -File)) {
+    $rel = $file.FullName.Substring($srcRoot.Length + 1)
+    $target = Join-Path $dest $rel
+    New-Item -ItemType Directory -Force -Path (Split-Path -Parent $target) | Out-Null
+    try {
+        Copy-Item $file.FullName $target -Force
+    } catch {
+        if (-not (Test-Path $target)) { throw }
+        $backup = "$target.old-$PID-$([DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds())"
+        Move-Item $target $backup -Force
+        try {
+            Copy-Item $file.FullName $target -Force
+        } catch {
+            Move-Item $backup $target -Force -ErrorAction SilentlyContinue
+            throw
+        }
+        Remove-Item $backup -Force -ErrorAction SilentlyContinue
+    }
+}
 Remove-Item $tmp -Force -ErrorAction SilentlyContinue
 Remove-Item $unpack -Recurse -Force -ErrorAction SilentlyContinue
 if (-not (Test-Path $exe)) {
