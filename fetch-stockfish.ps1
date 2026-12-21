@@ -24,14 +24,13 @@ if ((Test-Path $exe) -and (Test-Path $marker) -and (Test-Path (Join-Path $dest "
     Write-Host "기존 Stockfish exe 해시 기록 없음/불일치 — 고정 버전으로 다시 받습니다."
 }
 if (Test-Path $exe) { Write-Host "기존 Stockfish 검증 기록 없음 — 고정 버전으로 다시 받습니다." }
-$api = "https://api.github.com/repos/official-stockfish/Stockfish/releases/tags/$pinnedTag"
-$release = Invoke-RestMethod -Uri $api -Headers @{ "User-Agent" = "chess-brain" }
-$asset = $release.assets | Where-Object { $_.name -eq "stockfish-windows-x86-64-universal.zip" } | Select-Object -First 1
-if (-not $asset) { throw "공식 릴리스에서 Windows 범용 빌드를 찾지 못했다." }
+# GitHub API 무인증 호출은 rate limit(403)에 걸릴 수 있어 고정 주소에서 직접 받는다.
+$assetName = "stockfish-windows-x86-64-universal.zip"
+$assetUrl = "https://github.com/official-stockfish/Stockfish/releases/download/$pinnedTag/$assetName"
 
 $tmp = Join-Path $env:TEMP "chess-brain-stockfish.zip"
-Write-Host "받는 중: $($asset.name) ($([math]::Round($asset.size / 1MB))MB)"
-Invoke-WebRequest -Uri $asset.browser_download_url -OutFile $tmp -UseBasicParsing
+Write-Host "받는 중: $assetName"
+Invoke-WebRequest -Uri $assetUrl -OutFile $tmp -UseBasicParsing -Headers @{ "User-Agent" = "chess-brain" }
 $actualSha256 = (Get-FileHash -Algorithm SHA256 $tmp).Hash.ToLowerInvariant()
 if ($actualSha256 -ne $pinnedSha256) { Remove-Item $tmp -Force -ErrorAction SilentlyContinue; throw "Stockfish 체크섬 불일치: expected $pinnedSha256, got $actualSha256" }
 Write-Host "체크섬 검증 완료: $actualSha256"

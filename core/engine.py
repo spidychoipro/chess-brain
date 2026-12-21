@@ -196,8 +196,16 @@ def verify_bundled_engine(path: str) -> Optional[str]:
 # 기록과 다른 경우(변조 의심)는 자동 교체하지 않고 계속 차단한다.
 _ensure_lock = threading.Lock()
 _ensure_failed_at = {}
+_ensure_failure_message = {}
 _ENSURE_RETRY_SECONDS = 60
 _PINNED_ZIP_NAME = "stockfish-windows-x86-64-universal.zip"
+# GitHub API(api.github.com)로 자산 주소를 조회하면 무인증 호출이라
+# IP당 시간당 60회 제한에 걸려 403이 날 수 있다(실측). 고정 태그의
+# 릴리스 자산은 주소가 정해져 있으므로 API 없이 직접 받는다.
+# 무결성은 주소가 아니라 고정 SHA-256 대조로 보장한다.
+_PINNED_ZIP_URL = (
+    "https://github.com/official-stockfish/Stockfish/releases/download/"
+    f"{PINNED_BUNDLED_TAG}/{_PINNED_ZIP_NAME}")
 _MAX_BUNDLED_ZIP_BYTES = 256 * 1024 * 1024
 
 
@@ -221,20 +229,15 @@ def _bundled_record_missing(path: str) -> bool:
 
 
 def _download_pinned_zip_to(dest_path: str) -> None:
-    """공식 릴리스에서 고정 zip을 받아 파일로 저장한다(크기 상한)."""
-    import json
+    """공식 릴리스에서 고정 zip을 받아 파일로 저장한다(크기 상한).
 
-    api = ("https://api.github.com/repos/official-stockfish/Stockfish"
-           f"/releases/tags/{PINNED_BUNDLED_TAG}")
-    req = urllib.request.Request(api, headers={"User-Agent": "chess-brain"})
-    with urllib.request.urlopen(req, timeout=60) as resp:
-        release = json.loads(resp.read(16 * 1024 * 1024).decode("utf-8"))
-    asset = next((a for a in release.get("assets", [])
-                  if a.get("name") == _PINNED_ZIP_NAME), None)
-    url = str((asset or {}).get("browser_download_url") or "")
-    if not url.startswith("https://github.com/official-stockfish/Stockfish/"):
-        raise EngineStartError("공식 Stockfish 다운로드 주소를 확인하지 못했어요.")
-    req = urllib.request.Request(url, headers={"User-Agent": "chess-brain"})
+    GitHub API를 거치지 않고 고정 주소에서 바로 받는다. API 무인증
+    호출은 rate limit(403)에 걸릴 수 있고, 고정 태그 자산 주소는
+    어차피 정해져 있다. 받은 파일은 설치 전에 고정 SHA-256과
+    대조하므로 주소가 바뀌어도 검증 없이 실행되지 않는다.
+    """
+    req = urllib.request.Request(
+        _PINNED_ZIP_URL, headers={"User-Agent": "chess-brain"})
     total = 0
     with urllib.request.urlopen(req, timeout=120) as resp, \
             open(dest_path, "wb") as out:
@@ -297,8 +300,12 @@ def ensure_bundled_engine(path: str) -> Optional[str]:
             return None
         failed_at = _ensure_failed_at.get(dest_dir, 0)
         if time.monotonic() - failed_at < _ENSURE_RETRY_SECONDS and failed_at:
-            return ("Stockfish를 자동으로 받지 못했어요. "
-                    "인터넷 연결을 확인하고 잠시 뒤 다시 시도해주세요.")
+            # 첫 실패 사유를 그대로 보여준다. 경로 확인 단계에서 이미
+            # 한 번 실패한 뒤 분석 시작 단계에서 다시 부르는 흐름이라,
+            # 여기서 사유를 지우면 사용자가 원인 없는 안내만 보게 된다.
+            return _ensure_failure_message.get(dest_dir) or (
+                "Stockfish를 자동으로 받지 못했어요. "
+                "인터넷 연결을 확인하고 잠시 뒤 다시 시도해주세요.")
         try:
             with tempfile.TemporaryDirectory() as tmp:
                 zip_path = os.path.join(tmp, _PINNED_ZIP_NAME)
@@ -307,10 +314,14 @@ def ensure_bundled_engine(path: str) -> Optional[str]:
         except Exception as exc:  # noqa: BLE001 - 사유를 안내로 바꾼다
             _ensure_failed_at[dest_dir] = time.monotonic()
             if isinstance(exc, EngineStartError):
-                return str(exc)
-            return ("Stockfish를 자동으로 받지 못했어요. "
-                    f"인터넷 연결을 확인해주세요. (원본 오류: {exc})")
+                message = str(exc)
+            else:
+                message = ("Stockfish를 자동으로 받지 못했어요. "
+                           f"인터넷 연결을 확인해주세요. (원본 오류: {exc})")
+            _ensure_failure_message[dest_dir] = message
+            return message
         _ensure_failed_at.pop(dest_dir, None)
+        _ensure_failure_message.pop(dest_dir, None)
     return verify_bundled_engine(path)
 
 

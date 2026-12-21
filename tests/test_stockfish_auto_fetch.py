@@ -22,6 +22,7 @@ class StockfishAutoFetchTests(unittest.TestCase):
             f"{engine.PINNED_BUNDLED_ZIP_SHA256}")
         self.marker.write_text("", encoding="ascii")
         engine._ensure_failed_at.clear()
+        engine._ensure_failure_message.clear()
 
     def tearDown(self):
         self.temp.cleanup()
@@ -68,6 +69,48 @@ class StockfishAutoFetchTests(unittest.TestCase):
             self.assertIsNotNone(engine.ensure_bundled_engine(str(self.exe)))
             download.assert_not_called()
         self.assertEqual(self.exe.read_bytes(), b"old-stub")
+
+    def test_download_uses_direct_release_url_not_github_api(self):
+        # api.github.com 무인증 호출은 rate limit 403에 걸린다(실측).
+        # 고정 태그 자산 주소에서 바로 받아야 한다.
+        seen = {}
+
+        class FakeResponse:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *exc):
+                return False
+
+            def read(self, _size=-1):
+                return b""
+
+        def fake_urlopen(req, timeout=None):
+            seen["url"] = req.full_url
+            return FakeResponse()
+
+        dest = self.root / "downloaded.zip"
+        with patch("core.engine.urllib.request.urlopen", fake_urlopen):
+            engine._download_pinned_zip_to(str(dest))
+        self.assertEqual(
+            seen["url"],
+            "https://github.com/official-stockfish/Stockfish/releases/"
+            f"download/{engine.PINNED_BUNDLED_TAG}/"
+            "stockfish-windows-x86-64-universal.zip")
+        self.assertNotIn("api.github.com", seen["url"])
+
+    def test_failure_reason_survives_retry_cooldown(self):
+        # 경로 확인에서 실패한 뒤 분석 시작에서 다시 부르면 쿨다운에
+        # 걸리는데, 이때도 첫 실패의 원본 오류가 보여야 한다.
+        def failing_download(_dest):
+            raise OSError("HTTP Error 403: rate limit exceeded")
+
+        with patch.object(engine, "_download_pinned_zip_to",
+                          failing_download):
+            first = engine.ensure_bundled_engine(str(self.exe))
+            second = engine.ensure_bundled_engine(str(self.exe))
+        self.assertIn("403", first)
+        self.assertEqual(second, first)
 
     def test_bad_zip_checksum_blocks_install(self):
         zip_path, _ = self._fake_zip()
