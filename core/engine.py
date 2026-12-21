@@ -11,6 +11,11 @@ import os
 import re
 import shutil
 import subprocess
+import tempfile
+import threading
+import time
+import urllib.request
+import zipfile
 from dataclasses import dataclass, field
 from typing import Any, Callable, Dict, List, Optional
 
@@ -152,12 +157,12 @@ def verify_bundled_engine(path: str) -> Optional[str]:
     marker = _bundled_marker(path)
     if not marker:
         return ("번들 Stockfish 검증 기록이 없어 실행하지 않았어요. "
-                "fetch-stockfish.ps1을 다시 실행해주세요.")
+                "자동으로 검증된 엔진을 준비합니다.")
     match = _MARKER_RE.match(os.path.basename(marker))
     if (not match or match.group(1) != PINNED_BUNDLED_TAG
             or match.group(2) != PINNED_BUNDLED_ZIP_SHA256):
         return ("번들 Stockfish 검증 기록이 고정 버전과 달라 "
-                "실행하지 않았어요. fetch-stockfish.ps1을 다시 실행해주세요.")
+                "실행하지 않았어요.")
     try:
         with open(marker, "r", encoding="utf-8", errors="replace") as fh:
             content = fh.read(4096)
@@ -166,7 +171,7 @@ def verify_bundled_engine(path: str) -> Optional[str]:
     hash_match = _EXE_HASH_RE.search(content)
     if not hash_match:
         return ("번들 Stockfish exe 해시 기록이 없어 실행하지 않았어요. "
-                "fetch-stockfish.ps1을 다시 실행해주세요.")
+                "자동으로 검증된 엔진을 준비합니다.")
     try:
         stat = os.stat(path)
         cache_key = (os.path.abspath(path), stat.st_mtime_ns, stat.st_size,
@@ -181,10 +186,132 @@ def verify_bundled_engine(path: str) -> Optional[str]:
         return f"번들 Stockfish를 읽지 못했어요: {exc}"
     if actual != hash_match.group(1):
         return ("번들 Stockfish 해시가 검증 기록과 달라 실행하지 "
-                "않았어요. 파일이 바뀌었을 수 있으니 "
-                "fetch-stockfish.ps1을 다시 실행해주세요.")
+                "않았어요. 파일이 바뀌었을 수 있어요.")
     _verified_bundled_cache.add(cache_key)
     return None
+
+
+# 해시 기록이 없는 구버전 번들은 사용자가 스크립트를 직접 돌릴 필요 없이
+# 앱이 고정 버전 zip을 받아 고정 해시로 검증한 뒤 교체한다. 해시가
+# 기록과 다른 경우(변조 의심)는 자동 교체하지 않고 계속 차단한다.
+_ensure_lock = threading.Lock()
+_ensure_failed_at = {}
+_ENSURE_RETRY_SECONDS = 60
+_PINNED_ZIP_NAME = "stockfish-windows-x86-64-universal.zip"
+_MAX_BUNDLED_ZIP_BYTES = 256 * 1024 * 1024
+
+
+def _bundled_record_missing(path: str) -> bool:
+    """마커가 없거나 exe 해시 기록이 없는 구버전 번들인지."""
+    if not _looks_bundled(path):
+        return False
+    marker = _bundled_marker(path)
+    if not marker:
+        return True
+    match = _MARKER_RE.match(os.path.basename(marker))
+    if (not match or match.group(1) != PINNED_BUNDLED_TAG
+            or match.group(2) != PINNED_BUNDLED_ZIP_SHA256):
+        return False
+    try:
+        with open(marker, "r", encoding="utf-8", errors="replace") as fh:
+            content = fh.read(4096)
+    except OSError:
+        return True
+    return _EXE_HASH_RE.search(content) is None
+
+
+def _download_pinned_zip_to(dest_path: str) -> None:
+    """공식 릴리스에서 고정 zip을 받아 파일로 저장한다(크기 상한)."""
+    import json
+
+    api = ("https://api.github.com/repos/official-stockfish/Stockfish"
+           f"/releases/tags/{PINNED_BUNDLED_TAG}")
+    req = urllib.request.Request(api, headers={"User-Agent": "chess-brain"})
+    with urllib.request.urlopen(req, timeout=60) as resp:
+        release = json.loads(resp.read(16 * 1024 * 1024).decode("utf-8"))
+    asset = next((a for a in release.get("assets", [])
+                  if a.get("name") == _PINNED_ZIP_NAME), None)
+    url = str((asset or {}).get("browser_download_url") or "")
+    if not url.startswith("https://github.com/official-stockfish/Stockfish/"):
+        raise EngineStartError("공식 Stockfish 다운로드 주소를 확인하지 못했어요.")
+    req = urllib.request.Request(url, headers={"User-Agent": "chess-brain"})
+    total = 0
+    with urllib.request.urlopen(req, timeout=120) as resp, \
+            open(dest_path, "wb") as out:
+        while True:
+            chunk = resp.read(1024 * 1024)
+            if not chunk:
+                break
+            total += len(chunk)
+            if total > _MAX_BUNDLED_ZIP_BYTES:
+                raise EngineStartError("Stockfish 다운로드 크기가 상한을 넘었어요.")
+            out.write(chunk)
+
+
+def _install_pinned_zip(zip_path: str, dest_dir: str) -> str:
+    """고정 해시 검증 후 zip 안 stockfish/ 를 dest_dir에 푼다."""
+    if _sha256_file(zip_path) != PINNED_BUNDLED_ZIP_SHA256:
+        raise EngineStartError(
+            "받은 Stockfish 체크섬이 고정 해시와 달라 설치하지 않았어요.")
+    os.makedirs(dest_dir, exist_ok=True)
+    dest_abs = os.path.abspath(dest_dir)
+    total = 0
+    with zipfile.ZipFile(zip_path) as zf:
+        for info in zf.infolist():
+            name = info.filename.replace("\\", "/")
+            if not name.startswith("stockfish/") or name.endswith("/"):
+                continue
+            rel = name[len("stockfish/"):]
+            target = os.path.abspath(os.path.join(dest_abs, rel))
+            if os.path.commonpath([target, dest_abs]) != dest_abs:
+                raise EngineStartError("Stockfish 압축 파일 경로가 올바르지 않아요.")
+            total += info.file_size
+            if total > 512 * 1024 * 1024:
+                raise EngineStartError("Stockfish 압축 해제 크기가 상한을 넘었어요.")
+            os.makedirs(os.path.dirname(target), exist_ok=True)
+            with zf.open(info) as src, open(target, "wb") as out:
+                shutil.copyfileobj(src, out, 1024 * 1024)
+    exe = os.path.join(dest_abs, PINNED_BUNDLED_EXE)
+    if not os.path.isfile(exe):
+        raise EngineStartError("받은 Stockfish에서 실행 파일을 찾지 못했어요.")
+    marker = os.path.join(
+        dest_abs, f".verified-{PINNED_BUNDLED_TAG}-{PINNED_BUNDLED_ZIP_SHA256}")
+    with open(marker, "w", encoding="ascii") as fh:
+        fh.write(f"exe_sha256={_sha256_file(exe)}\n")
+    return exe
+
+
+def ensure_bundled_engine(path: str) -> Optional[str]:
+    """해시 기록 없는 번들이면 자동으로 받아 검증해 준비한다.
+
+    준비됐거나 번들이 아니면 None, 실패하면 사유를 돌려준다.
+    사용자가 fetch 스크립트를 직접 실행할 필요는 없다.
+    """
+    if verify_bundled_engine(path) is None:
+        return None
+    if not _bundled_record_missing(path):
+        return verify_bundled_engine(path)
+    dest_dir = os.path.dirname(os.path.abspath(path))
+    with _ensure_lock:
+        if verify_bundled_engine(path) is None:
+            return None
+        failed_at = _ensure_failed_at.get(dest_dir, 0)
+        if time.monotonic() - failed_at < _ENSURE_RETRY_SECONDS and failed_at:
+            return ("Stockfish를 자동으로 받지 못했어요. "
+                    "인터넷 연결을 확인하고 잠시 뒤 다시 시도해주세요.")
+        try:
+            with tempfile.TemporaryDirectory() as tmp:
+                zip_path = os.path.join(tmp, _PINNED_ZIP_NAME)
+                _download_pinned_zip_to(zip_path)
+                _install_pinned_zip(zip_path, dest_dir)
+        except Exception as exc:  # noqa: BLE001 - 사유를 안내로 바꾼다
+            _ensure_failed_at[dest_dir] = time.monotonic()
+            if isinstance(exc, EngineStartError):
+                return str(exc)
+            return ("Stockfish를 자동으로 받지 못했어요. "
+                    f"인터넷 연결을 확인해주세요. (원본 오류: {exc})")
+        _ensure_failed_at.pop(dest_dir, None)
+    return verify_bundled_engine(path)
 
 
 def _untrusted_location(path: str) -> bool:
@@ -331,16 +458,30 @@ def resolve_engine_path(path: str) -> str:
         except Exception:
             pass
         if os.path.isabs(p) and os.path.isfile(p):
-            return os.path.abspath(p)
+            ap = os.path.abspath(p)
+            ensure_bundled_engine(ap)
+            return ap
         # 상대 경로는 cwd 가 아니라 앱 폴더 기준으로 먼저 찾는다. 더블클릭 실행 시
         # cwd 가 어디든 ( 바로가기 '시작 위치' 등 ) 번들 엔진을 찾을 수 있게.
         if root is not None:
             alt = root / p
             if alt.is_file():
-                return str(alt.resolve())
+                resolved = str(alt.resolve())
+                ensure_bundled_engine(resolved)
+                return resolved
         # 상대 경로를 cwd 기준으로 풀지 않는다. 실행 위치에 떨어진
         # exe가 설정값 하나로 자동 실행되면 안 된다.
-    return find_stockfish(fast=True) or ""
+    found = find_stockfish(fast=True)
+    if found:
+        return found
+    # 설정이 비었고 번들 엔진만 있는데 해시 기록이 없는 구버전이면
+    # 자동으로 받아 검증해 준비한다. 수동 스크립트 실행은 필요 없다.
+    root = _project_root()
+    if root:
+        bundled = os.path.join(root, "engines", "stockfish", PINNED_BUNDLED_EXE)
+        if os.path.isfile(bundled) and ensure_bundled_engine(bundled) is None:
+            return bundled
+    return ""
 
 
 def _to_pawns(pov) -> float:
@@ -422,7 +563,7 @@ class Stockfish:
         self.engine_version = ""
 
     def __enter__(self) -> "Stockfish":
-        problem = verify_bundled_engine(self.path)
+        problem = ensure_bundled_engine(self.path)
         if problem:
             raise EngineStartError(problem)
         try:
