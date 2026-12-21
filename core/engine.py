@@ -31,16 +31,40 @@ def default_threads() -> int:
     return 1
 
 
-def default_workers() -> int:
+MAX_ANALYSIS_WORKERS = 4
+
+
+class EngineStartError(RuntimeError):
+    """Stockfish 프로세스를 시작하지 못했을 때.
+
+    Windows 리소스 고갈(0xc000012d 등)로 엔진 시작이 실패하면 분석을
+    계속 시도하지 않고 즉시 중단해야 한다. 반복 재시도는 셸까지
+    멈추게 만든다.
+    """
+
+
+def default_workers(cpu_count: Optional[int] = None) -> int:
     """병렬 분석 워커 수 (#231).
 
     엔진 하나에 스레드를 몰아주는 대신 1스레드 엔진 여러 개를 동시에
-    돌린다. 분석은 백그라운드 작업이라 UI 몫으로 코어 1개만 남기고
-    나머지를 쓴다(최대 8개). 450판 분석이 수십 분 걸린다는 불만에
-    CPU 절반 제한을 풀었다.
+    돌린다. 다만 CPU-1개(최대 8개)까지 쓰면 Windows 셸이 Alt+Tab
+    전환을 그릴 여유가 없어지고, 리소스 고갈 오류(0xc000012d)와
+    작업표시줄 재시작까지 이어진 실측이 있었다. 그래서 코어 2개를
+    시스템/UI 몫으로 남기고 상한도 4개로 낮춘다.
     """
-    cpu = os.cpu_count() or 2
-    return max(1, min(8, cpu - 1))
+    cpu = cpu_count if cpu_count is not None else (os.cpu_count() or 2)
+    return max(1, min(MAX_ANALYSIS_WORKERS, cpu - 2))
+
+
+def clamp_workers(value: Any) -> int:
+    """설정값이 있어도 안전한 워커 수로 자른다. 0/음수는 자동."""
+    try:
+        workers = int(value or 0)
+    except (TypeError, ValueError):
+        workers = 0
+    if workers <= 0:
+        return default_workers()
+    return max(1, min(MAX_ANALYSIS_WORKERS, workers))
 
 
 # -- stockfish 자동 감지 ------------------------------------------------------
@@ -218,10 +242,32 @@ def engine_popen_kwargs() -> Dict[str, Any]:
     콘솔 실행 파일이라 플래그가 없으면 Windows가 엔진마다 새 터미널
     창을 연다. 병렬 분석은 워커마다 엔진을 띄우므로 창이 한꺼번에
     여러 개 열린다. CREATE_NO_WINDOW로 창 없이 실행한다.
+
+    분석은 백그라운드 작업이므로 BELOW_NORMAL 우선순위로 띄운다.
+    엔진이 CPU를 다 먹어도 Windows 셸과 다른 앱이 먼저 응답하게
+    하기 위해서다.
     """
     if os.name == "nt":
-        return {"creationflags": getattr(subprocess, "CREATE_NO_WINDOW", 0)}
+        flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+        flags |= getattr(subprocess, "BELOW_NORMAL_PRIORITY_CLASS", 0x00004000)
+        return {"creationflags": flags}
     return {}
+
+
+def _lower_engine_priority(engine: Any) -> None:
+    """POSIX에서 엔진 프로세스 우선순위를 낮춘다. 실패해도 진행한다."""
+    if os.name == "nt" or not hasattr(os, "setpriority"):
+        return
+    pid = getattr(engine, "pid", None)
+    if not pid:
+        proc = getattr(engine, "process", None)
+        pid = getattr(proc, "pid", None)
+    if not pid:
+        return
+    try:
+        os.setpriority(os.PRIO_PROCESS, int(pid), 10)
+    except (OSError, ValueError):
+        pass
 
 
 class Stockfish:
@@ -247,8 +293,17 @@ class Stockfish:
         self.engine_version = ""
 
     def __enter__(self) -> "Stockfish":
-        self._engine = chess.engine.SimpleEngine.popen_uci(
-            self.path, **engine_popen_kwargs())
+        try:
+            self._engine = chess.engine.SimpleEngine.popen_uci(
+                self.path, **engine_popen_kwargs())
+        except (OSError, chess.engine.EngineError) as exc:
+            self._engine = None
+            raise EngineStartError(
+                "Stockfish를 시작하지 못해 분석을 중단했어요. "
+                "시스템 리소스가 부족할 수 있으니 다른 앱을 닫고 "
+                f"잠시 뒤 다시 시도해주세요. (원본 오류: {exc})"
+            ) from exc
+        _lower_engine_priority(self._engine)
         ident = getattr(self._engine, "id", {}) or {}
         full = str(ident.get("name") or "").strip()
         if full:

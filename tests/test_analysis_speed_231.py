@@ -32,7 +32,7 @@ class AnalysisSpeed231Test(unittest.TestCase):
         self.assertIn("10분", pipeline.format_eta(60,10,110))
 
     def test_default_workers_capped(self):
-        self.assertGreaterEqual(default_workers(),1); self.assertLessEqual(default_workers(),8)
+        self.assertGreaterEqual(default_workers(),1); self.assertLessEqual(default_workers(),4)
 
     def test_screening_skips_confirm_for_small_loss(self):
         confirms={"n":0}

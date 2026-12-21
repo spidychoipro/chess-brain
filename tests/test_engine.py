@@ -110,16 +110,50 @@ class EngineConsoleWindowTests(unittest.TestCase):
             with patch.object(engine.os, "name", "nt"), \
                     patch.object(engine.subprocess, "CREATE_NO_WINDOW",
                                  0x08000000, create=True), \
+                    patch.object(engine.subprocess,
+                                 "BELOW_NORMAL_PRIORITY_CLASS",
+                                 0x00004000, create=True), \
                     patch.object(engine.chess.engine.SimpleEngine,
                                  "popen_uci", return_value=fake) as popen:
                 with engine.Stockfish(str(exe)):
                     pass
             kw = popen.call_args.kwargs
             self.assertTrue(kw["creationflags"] & 0x08000000)
+            # 분석 엔진은 셸/UI보다 낮은 우선순위로 돈다.
+            self.assertTrue(kw["creationflags"] & 0x00004000)
 
     def test_non_windows_engine_kwargs_empty(self):
         with patch.object(engine.os, "name", "posix"):
             self.assertEqual(engine.engine_popen_kwargs(), {})
+
+
+class EngineResourceLimitTests(unittest.TestCase):
+    """분석이 Windows 셸까지 멈추게 한 리소스 고갈 회귀 방지."""
+
+    def test_default_workers_leave_two_cores_and_cap_four(self):
+        self.assertEqual(engine.default_workers(2), 1)
+        self.assertEqual(engine.default_workers(4), 2)
+        self.assertEqual(engine.default_workers(6), 4)
+        self.assertEqual(engine.default_workers(32), 4)
+
+    def test_clamp_workers_caps_config_value(self):
+        self.assertEqual(engine.clamp_workers(8), 4)
+        self.assertEqual(engine.clamp_workers(2), 2)
+        self.assertGreaterEqual(engine.clamp_workers(0), 1)
+        self.assertLessEqual(engine.clamp_workers(0), 4)
+
+    def test_engine_start_failure_raises_guidance_error(self):
+        with tempfile.TemporaryDirectory() as td:
+            exe = Path(td) / "stockfish.exe"
+            exe.write_bytes(b"stub")
+            with patch.object(
+                    engine.chess.engine.SimpleEngine, "popen_uci",
+                    side_effect=OSError("0xc000012d")):
+                with self.assertRaises(engine.EngineStartError) as ctx:
+                    with engine.Stockfish(str(exe)):
+                        pass
+            self.assertIn("분석을 중단", str(ctx.exception))
+            self.assertIn("리소스", str(ctx.exception))
 
 
 if __name__ == "__main__":
