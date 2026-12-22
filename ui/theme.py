@@ -516,15 +516,29 @@ def _repolish(widget) -> None:
         pass  # 이미 삭제된 위젯
 
 
+# 숨은 위젯 repolish는 첫 전환 때 특히 비싸다 (위젯마다 스타일
+# 규칙 매칭이 처음이라 500개면 수백 ms). 전환 직후 singleShot(0)로
+# 8ms씩 몰아 돌리면 보이는 화면의 첫 paint와 같은 이벤트 루프에서
+# 경쟁해, apply는 15ms인데 paint가 600~700ms로 찍혔다 (2026-12-22
+# Windows 로그: 첫 dracula/dark만 paint 727/643ms, 이후 ~45ms).
+# 그래서 drain은 첫 paint가 끝난 뒤로 미루고, 프레임 사이(16ms)에
+# 4ms씩만 돌려 입력·paint를 막지 않는다. 그 전에 페이지로 이동하면
+# repolish_stale가 그 페이지만 즉시 처리하므로 옛 색이 보이지 않는다.
+_DRAIN_DELAY_MS = 400
+_DRAIN_INTERVAL_MS = 16
+_DRAIN_SLICE_S = 0.004
+
+
 def _drain_stale(generation: int) -> None:
     import time
     if generation != _stale_generation or not _stale_widgets:
         return
-    deadline = time.perf_counter() + 0.008  # 한 틱에 8ms까지만
+    deadline = time.perf_counter() + _DRAIN_SLICE_S
     while _stale_widgets and time.perf_counter() < deadline:
         _repolish(_stale_widgets.pop())
     if _stale_widgets:
-        QTimer.singleShot(0, lambda: _drain_stale(generation))
+        QTimer.singleShot(
+            _DRAIN_INTERVAL_MS, lambda: _drain_stale(generation))
 
 
 def repolish_stale(root) -> None:
@@ -581,7 +595,8 @@ def apply(app, name=None) -> str:
         _stale_widgets[:] = hidden
         if hidden:
             generation = _stale_generation
-            QTimer.singleShot(0, lambda: _drain_stale(generation))
+            QTimer.singleShot(
+                _DRAIN_DELAY_MS, lambda: _drain_stale(generation))
     LAST_APPLY_STATS.clear()
     LAST_APPLY_STATS.update(
         ms=(time.perf_counter() - started) * 1000,
@@ -733,16 +748,39 @@ def icon_label(key: str, size: int = 44, color: str | None = None) -> QLabel:
 _NAV_ICON_KEYS = ("home", "mistakes", "training", "stats", "settings")
 
 
+def _prewarm_theme(name) -> None:
+    _title, pal = THEMES[name]
+    stylesheet(name)
+    build_palette(name)
+    icon("logo", pal["ACCENT"], pal["BG"], pal["SURFACE"])
+    for key in _NAV_ICON_KEYS:
+        icon(key, pal["MUTED"], pal["BG"], pal["SURFACE"])
+        icon(key, "#ffffff", pal["BG"], pal["SURFACE"])
+
+
+def prewarm_async() -> None:
+    """테마 하나씩 유휴 틱에 나눠 prewarm한다.
+
+    전 테마 아이콘을 한 번에 렌더하면 그 틱이 수십~수백 ms 막혀,
+    시작 직후 첫 조작·첫 테마 전환과 겹치면 병목으로 느껴진다.
+    """
+    names = list(THEMES)
+
+    def step():
+        if not names:
+            return
+        _prewarm_theme(names.pop(0))
+        if names:
+            QTimer.singleShot(50, step)
+
+    step()
+
+
 def prewarm() -> None:
     """모든 테마의 스타일시트·아이콘을 미리 만들어 둔다.
 
     창이 뜬 뒤 유휴 시간에 한 번 돌리면, 테마를 고르는 순간에는
     캐시만 써서 전환이 즉시 끝난다. 현재 테마 토큰은 건드리지 않는다.
     """
-    for name, (_title, pal) in THEMES.items():
-        stylesheet(name)
-        build_palette(name)
-        icon("logo", pal["ACCENT"], pal["BG"], pal["SURFACE"])
-        for key in _NAV_ICON_KEYS:
-            icon(key, pal["MUTED"], pal["BG"], pal["SURFACE"])
-            icon(key, "#ffffff", pal["BG"], pal["SURFACE"])
+    for name in THEMES:
+        _prewarm_theme(name)

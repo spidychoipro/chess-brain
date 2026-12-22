@@ -419,7 +419,7 @@ class MainWindow(QMainWindow):
         # 늦게 뜨는 것처럼 느껴진다. 조금 늦춘다.
         QTimer.singleShot(3000, self._prewarm_next)
         # 테마 전환이 즉시 끝나게 유휴 시간에 전 테마를 미리 준비한다.
-        QTimer.singleShot(1200, theme.prewarm)
+        QTimer.singleShot(1200, theme.prewarm_async)
 
     def _prewarm_next(self) -> None:
         if self._closing or not self._prewarm_queue:

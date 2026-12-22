@@ -6,6 +6,11 @@ Qt가 그리는 클라이언트 영역은 그대로 두고, OS가 그리는 제�
 """
 from __future__ import annotations
 
+# Mica(38)는 테마와 무관한 창 속성이라 한 번만 건다. 전환 때마다
+# 다시 걸면 DWM이 프레임 전체를 다시 합성해 chrome 구간이
+# 첫 전환들에서만 90ms 가까이 찍혔다 (2026-12-22 Windows 로그).
+_mica_applied: set = set()
+
 
 def _colorref(hex_color: str) -> int:
     """#rrggbb -> Windows COLORREF(0x00bbggrr)."""
@@ -61,7 +66,9 @@ def apply_modern_window(window, palette=None) -> None:
         set_attr(35, _colorref(palette["SURFACE"]))
         set_attr(36, _colorref(palette["TEXT"]))
 
-        # Mica 배경은 지원되는 빌드에서만 적용된다.
-        set_attr(38, 2)
+        # Mica 배경은 지원되는 빌드에서만 적용된다. 창당 한 번만.
+        if hwnd not in _mica_applied:
+            _mica_applied.add(hwnd)
+            set_attr(38, 2)
     except Exception:
         pass
