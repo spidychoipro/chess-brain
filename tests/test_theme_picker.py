@@ -8,14 +8,24 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 class ThemePickerTests(unittest.TestCase):
-    def test_themes_exist_and_stylesheets_differ(self):
+    def test_themes_exist_and_stylesheet_is_palette_based(self):
+        # 색이 palette() 참조라 스타일시트는 전 테마 공용 한 장이다.
+        # 전환 때 setStyleSheet를 다시 부르지 않는 게 속도 핵심이다.
         from ui import theme
         self.assertEqual(
             set(theme.THEMES), {"default", "dracula", "dark", "light"})
         sheets = {name: theme.stylesheet(name) for name in theme.THEMES}
-        self.assertEqual(len(set(sheets.values())), len(sheets))
-        self.assertIn("#282a36", sheets["dracula"])
-        self.assertNotIn("font-variant-numeric", sheets["default"])
+        self.assertEqual(len(set(sheets.values())), 1)
+        sheet = sheets["default"]
+        self.assertIn("palette(window)", sheet)
+        self.assertNotIn("#282a36", sheet)
+        self.assertNotIn("font-variant-numeric", sheet)
+        # 색 리터럴이 남아 있으면 그 부분만 테마 전환에 안 따라온다.
+        import re
+        self.assertEqual(re.findall(r"#[0-9a-fA-F]{6}\b", sheet), [])
+        # 모든 토큰이 역할로 접혀 있어야 한다.
+        self.assertLessEqual(set(theme._DEFAULT_PALETTE),
+                             set(theme._TOKEN_ROLE))
 
     def test_unknown_theme_falls_back(self):
         from ui import theme
@@ -97,9 +107,12 @@ class ThemeSwitchSpeedTests(unittest.TestCase):
         from ui import theme
         self.assertNotIn("\n* {", theme.stylesheet("default"))
 
-    def test_hidden_pages_detached_and_timing_logged(self):
+    def test_switch_is_palette_only_and_timing_logged(self):
         theme_src = (ROOT / "ui/theme.py").read_text(encoding="utf-8")
-        self.assertIn("_detach_hidden_pages", theme_src)
+        # setStyleSheet는 첫 적용 가드 안에서 한 번만.
+        self.assertEqual(theme_src.count("app.setStyleSheet("), 1)
+        self.assertIn("_cb_sheet_applied", theme_src)
+        self.assertIn("app.setPalette(build_palette(", theme_src)
         self.assertIn("LAST_APPLY_STATS", theme_src)
         settings_src = (ROOT / "ui/tabs/settings.py").read_text(
             encoding="utf-8")

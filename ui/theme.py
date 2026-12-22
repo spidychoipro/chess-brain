@@ -6,9 +6,10 @@ borders, radii, padding, fonts). Everything else is layout work in the tabs.
 from __future__ import annotations
 
 from PySide6.QtCore import QByteArray, Qt
-from PySide6.QtGui import QFont, QGuiApplication, QIcon, QPainter, QPixmap
+from PySide6.QtGui import (
+    QColor, QFont, QGuiApplication, QIcon, QPainter, QPalette, QPixmap)
 from PySide6.QtSvg import QSvgRenderer
-from PySide6.QtWidgets import QFrame, QLabel, QStackedWidget, QWidget
+from PySide6.QtWidgets import QFrame, QLabel, QWidget
 
 # -- tokens -----------------------------------------------------------------
 BG = "#141a12"
@@ -103,19 +104,97 @@ _current_theme = DEFAULT_THEME
 def normalize_theme(name) -> str:
     return name if name in THEMES else DEFAULT_THEME
 
+# -- palette 기반 테마 전환 --------------------------------------------------
+# 예전에는 테마마다 색 리터럴이 박힌 스타일시트를 만들어 전환 때
+# app.setStyleSheet로 갈아 끼웠다. 그 호출이 전 위젯을 repolish해서
+# Windows 실측 1.2~1.7초가 걸렸다 (2026-12-22 로그). 지금은 스타일시트
+# 한 장을 처음 한 번만 걸고, 색은 전부 palette(role) 참조로 둔다.
+# 전환은 app.setPalette()만으로 끝나 repolish가 없다.
+#
+# QSS palette()가 읽는 역할은 Qt 6.8 전까지 17개뿐이라(accent·
+# placeholder-text·tooltip-*는 6.8+), 토큰 24개를 아래처럼 접는다.
+# 접힌 토큰은 가까운 색으로 대체된다: SURFACE_3→TABLE_ALT,
+# ACCENT_STRONG_HI→ACCENT_STRONG(호버는 테두리로 표시),
+# BORDER→BORDER_STRONG, PRESSED/DISABLED_BG→SURFACE,
+# SELECTED_ROW→ACCENT_STRONG, SUCCESS_TEXT→BG,
+# PROGRESS_TEXT→WHITE, DISABLED_TEXT→MUTED.
+# MUTED·DANGER는 남는 역할(light·midlight)에 얹는다. 네이티브
+# 베벨에만 쓰이는 역할이라 QSS 화면에는 영향이 거의 없다.
+_TOKEN_ROLE = {
+    "BG": "window", "SURFACE": "base", "SURFACE_2": "button",
+    "SURFACE_3": "alternate-base", "BORDER": "shadow",
+    "BORDER_STRONG": "shadow", "BORDER_SOFT": "mid",
+    "PRESSED": "base", "DISABLED_TEXT": "light",
+    "DISABLED_BG": "base", "TABLE_ALT": "alternate-base",
+    "SELECTED_ROW": "highlight", "WHITE": "highlighted-text",
+    "TEXT": "text", "MUTED": "light", "ACCENT": "link",
+    "ACCENT_HI": "link-visited", "ACCENT_STRONG": "highlight",
+    "ACCENT_STRONG_HI": "highlight", "SUCCESS": "bright-text",
+    "SUCCESS_TEXT": "window", "DANGER": "midlight",
+    "WARNING": "midlight", "PROGRESS_BG": "dark",
+    "PROGRESS_TEXT": "highlighted-text",
+}
+
 _SHEET_CACHE: dict = {}
 
 def stylesheet(name=None) -> str:
+    """전 테마 공용 스타일시트 한 장. 색은 palette() 참조뿐이다."""
     name = normalize_theme(name)
     if name in _SHEET_CACHE:
         return _SHEET_CACHE[name]
-    pal = THEMES[name][1]
     sheet = STYLESHEET
     # 긴 색부터 바꿔 부분 겹침을 피한다. 기본 색은 전부 서로 다르다.
     for key in sorted(_DEFAULT_PALETTE, key=lambda k: -len(_DEFAULT_PALETTE[k])):
-        sheet = sheet.replace(_DEFAULT_PALETTE[key], pal[key])
+        sheet = sheet.replace(
+            _DEFAULT_PALETTE[key], f"palette({_TOKEN_ROLE[key]})")
     _SHEET_CACHE[name] = sheet
     return sheet
+
+
+_PALETTE_CACHE: dict = {}
+
+def build_palette(name=None) -> QPalette:
+    """테마 색을 담은 QPalette. 전환은 이걸 setPalette 하는 게 전부다."""
+    name = normalize_theme(name)
+    if name in _PALETTE_CACHE:
+        return _PALETTE_CACHE[name]
+    pal = THEMES[name][1]
+    role = QPalette.ColorRole
+    active = {
+        role.Window: pal["BG"], role.WindowText: pal["TEXT"],
+        role.Base: pal["SURFACE"],
+        role.AlternateBase: pal["TABLE_ALT"], role.Text: pal["TEXT"],
+        role.Button: pal["SURFACE_2"], role.ButtonText: pal["TEXT"],
+        role.Light: pal["MUTED"], role.Midlight: pal["DANGER"],
+        role.Mid: pal["BORDER_SOFT"], role.Dark: pal["PROGRESS_BG"],
+        role.Shadow: pal["BORDER_STRONG"],
+        role.Highlight: pal["ACCENT_STRONG"],
+        role.HighlightedText: pal["WHITE"], role.Link: pal["ACCENT"],
+        role.LinkVisited: pal["ACCENT_HI"],
+        role.BrightText: pal["SUCCESS"],
+        role.ToolTipBase: pal["SURFACE_3"],
+        role.ToolTipText: pal["TEXT"],
+        role.PlaceholderText: pal["MUTED"],
+    }
+    if hasattr(role, "Accent"):
+        active[role.Accent] = pal["ACCENT"]
+    palette = QPalette()
+    for group in (QPalette.ColorGroup.Active,
+                  QPalette.ColorGroup.Inactive):
+        for r, hex_color in active.items():
+            palette.setColor(group, r, QColor(hex_color))
+    disabled = dict(active)
+    disabled.update({
+        role.Window: pal["DISABLED_BG"], role.Base: pal["DISABLED_BG"],
+        role.Button: pal["DISABLED_BG"],
+        role.WindowText: pal["DISABLED_TEXT"],
+        role.Text: pal["DISABLED_TEXT"],
+        role.ButtonText: pal["DISABLED_TEXT"],
+    })
+    for r, hex_color in disabled.items():
+        palette.setColor(QPalette.ColorGroup.Disabled, r, QColor(hex_color))
+    _PALETTE_CACHE[name] = palette
+    return palette
 
 # Windows 기본 고정 폰트를 쓴다. Noto Sans KR / Cascadia Mono 는 설치된 게
 # variable font라 Qt DirectWrite에서 획이 뒤섞여 보인다. 정적 폰트로 고정.
@@ -288,7 +367,7 @@ QPushButton[variant="primary"] {{
     color: {WHITE};
     font-weight: 600;
 }}
-QPushButton[variant="primary"]:hover {{ background: {ACCENT_STRONG_HI}; border-color: {ACCENT_STRONG_HI}; }}
+QPushButton[variant="primary"]:hover {{ background: {ACCENT_STRONG_HI}; border-color: {ACCENT_HI}; }}
 QPushButton[variant="success"] {{
     background: {SUCCESS}; border: 1px solid {SUCCESS};
     color: {SUCCESS_TEXT}; font-weight: 700;
@@ -344,7 +423,7 @@ QTableWidget {{
 }}
 QTableWidget:focus {{ border: 2px solid {ACCENT_HI}; }}
 QTableWidget::item {{ padding: 6px 8px; }}
-QTableWidget::item:selected {{ background: {SELECTED_ROW}; color: {TEXT}; }}
+QTableWidget::item:selected {{ background: {SELECTED_ROW}; color: {WHITE}; }}
 QHeaderView::section {{
     background: {SURFACE_2};
     color: {MUTED};
@@ -418,41 +497,13 @@ def ui_font(point_size: int = 10) -> QFont:
 LAST_APPLY_STATS: dict = {}
 
 
-def _detach_hidden_pages(app):
-    """숨은 스택 페이지를 잠시 떼어 스타일 재적용 대상에서 뺀다.
-
-    app.setStyleSheet는 숨은 탭까지 전부 repolish한다. 미리 만든 탭
-    4개(위젯 수백 개)가 전환 딜레이의 본체라 보이는 화면만 먼저
-    칠한다. 다시 붙인 페이지는 다음에 열릴 때 새 테마로 polish된다.
-    QTabWidget 내부 스택은 탭바와 어긋날 수 있어 건드리지 않는다.
-    """
-    detached = []
-    try:
-        tops = list(app.topLevelWidgets())
-    except Exception:
-        return detached
-    for top in tops:
-        for stack in top.findChildren(QStackedWidget):
-            if type(stack.parent()).__name__ == "QTabWidget":
-                continue
-            current = stack.currentWidget()
-            for index in range(stack.count() - 1, -1, -1):
-                page = stack.widget(index)
-                if page is not current:
-                    stack.removeWidget(page)
-                    detached.append((stack, index, page, current))
-    return detached
-
-
-def _reattach_pages(detached) -> None:
-    for stack, index, page, current in reversed(detached):
-        stack.insertWidget(index, page)
-        if current is not None:
-            stack.setCurrentWidget(current)
-
-
 def apply(app, name=None) -> str:
-    """테마를 즉시 적용하고 정규화된 테마 이름을 돌려준다."""
+    """테마를 즉시 적용하고 정규화된 테마 이름을 돌려준다.
+
+    스타일시트는 처음 한 번만 건다(색이 palette() 참조라 테마와
+    무관하다). 전환은 setPalette뿐이라 전 위젯 repolish가 없다.
+    예전 setStyleSheet 교체는 Windows 실측 1.2~1.7초였다.
+    """
     import time
     started = time.perf_counter()
     global _current_theme
@@ -460,33 +511,18 @@ def apply(app, name=None) -> str:
     # 새로 만드는 아이콘도 현재 테마 색을 쓰게 토큰을 맞춘다.
     for key, value in THEMES[_current_theme][1].items():
         globals()[key] = value
+    if not getattr(app, "_cb_sheet_applied", False):
+        app.setStyleSheet(stylesheet(_current_theme))
+        app._cb_sheet_applied = True
     if getattr(app, "_cb_theme_applied", None) != _current_theme:
-        # 스타일시트 교체는 전 위젯을 다시 칠한다. 그리는 동안 화면
-        # 갱신을 멈춰 중간 상태 페인트를 없앤다 (체감 딜레이 감소).
-        tops = []
-        try:
-            tops = [w for w in app.topLevelWidgets() if w.isVisible()]
-        except Exception:
-            pass
-        for w in tops:
-            w.setUpdatesEnabled(False)
-        detached = _detach_hidden_pages(app)
-        try:
-            app.setStyleSheet(stylesheet(_current_theme))
-        finally:
-            _reattach_pages(detached)
-            for w in tops:
-                w.setUpdatesEnabled(True)
-        LAST_APPLY_STATS.clear()
-        LAST_APPLY_STATS.update(
-            ms=(time.perf_counter() - started) * 1000,
-            detached_pages=len(detached),
-            detached_widgets=sum(
-                len(page.findChildren(QWidget)) + 1
-                for _s, _i, page, _c in detached))
+        app.setPalette(build_palette(_current_theme))
         app._cb_theme_applied = _current_theme
-    # 폰트 재설정은 전 위젯 재배치를 부른다. 테마 전환 딜레이의 한 축이라
-    # 처음 한 번만 건다.
+    LAST_APPLY_STATS.clear()
+    LAST_APPLY_STATS.update(
+        ms=(time.perf_counter() - started) * 1000,
+        # 로그 형식 유지용. 이제 숨은 페이지를 떼지 않는다.
+        detached_pages=0, detached_widgets=0)
+    # 폰트 재설정은 전 위젯 재배치를 부른다. 처음 한 번만 건다.
     if not getattr(app, "_cb_font_set", False):
         app.setFont(ui_font(10))
         app._cb_font_set = True
@@ -640,6 +676,7 @@ def prewarm() -> None:
     """
     for name, (_title, pal) in THEMES.items():
         stylesheet(name)
+        build_palette(name)
         icon("logo", pal["ACCENT"], pal["BG"], pal["SURFACE"])
         for key in _NAV_ICON_KEYS:
             icon(key, pal["MUTED"], pal["BG"], pal["SURFACE"])
