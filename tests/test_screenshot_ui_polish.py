@@ -11,6 +11,14 @@ MAIN = (ROOT / "ui" / "main.py").read_text(encoding="utf-8")
 class ScreenshotPolishTests(unittest.TestCase):
     def test_sidebar_no_blue_focus_ring(self):
         self.assertIn("QListWidget#Nav:focus {{ border: none;", THEME)
+        # 선택+포커스는 링 없이 배경만 한 단계 밝게 구분한다.
+        self.assertIn("QListWidget#Nav::item:selected:focus "
+                      "{{ background: {ACCENT_STRONG_HI};", THEME)
+
+    def test_focus_ring_soft_not_bright_blue(self):
+        self.assertIn('FOCUS = "#8496b8"', THEME)
+        self.assertIn('QPushButton[variant="primary"]:focus '
+                      "{{ border: 2px solid {FOCUS};", THEME)
 
     def test_soft_borders_for_cards(self):
         self.assertIn("BORDER_SOFT", THEME)

@@ -60,8 +60,8 @@ class ContrastTests(unittest.TestCase):
     def test_focus_ring_and_progress_and_error_border_contrast(self):
         for bg in ("BG", "SURFACE", "SURFACE_2", "SURFACE_3"):
             self.assertGreaterEqual(
-                contrast(self.t["ACCENT_HI"], self.t[bg]), 3.0,
-                f"focus ACCENT_HI on {bg}")
+                contrast(self.t["FOCUS"], self.t[bg]), 3.0,
+                f"focus FOCUS on {bg}")
         # 진행바 채움(ACCENT)과 오류 토스트 테두리(DANGER)
         self.assertGreaterEqual(
             contrast(self.t["ACCENT"], self.t["SURFACE_2"]), 3.0)
@@ -88,7 +88,13 @@ class ThemeStructureTests(unittest.TestCase):
                          "QListWidget#Nav:focus", "QTableWidget:focus",
                          "QTabBar::tab:focus", "QCheckBox::indicator:focus"):
             self.assertIn(selector, THEME)
-        self.assertIn("border: 2px solid {ACCENT_HI}", THEME)
+        self.assertIn("border: 2px solid {FOCUS}", THEME)
+        # 밝은 파랑/흰색 포커스 링은 기괴해 보여 제거 (2026-12-22)
+        focus_lines = [line for line in THEME.splitlines()
+                       if ":focus" in line and "border: 2px" in line]
+        for line in focus_lines:
+            self.assertNotIn("ACCENT_HI", line)
+            self.assertNotIn("{WHITE}", line)
 
     def test_icon_rendered_per_size_and_dpr(self):
         self.assertIn("_ICON_SIZES", THEME)
