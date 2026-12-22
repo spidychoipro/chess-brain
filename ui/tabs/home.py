@@ -79,6 +79,10 @@ class HomeTab(QWidget):
         self.btn_review = QPushButton("오늘 복습 시작")
         self.btn_review.setProperty("variant", "primary")
         self.btn_review.setToolTip("복습할 시간이 된 실수와 새 실수를 풉니다.")
+        # 기보 연습 화면은 있는데 들어가는 길이 없어 사라진 것처럼 보였다.
+        self.btn_training = QPushButton("기보 연습")
+        self.btn_training.setProperty("variant", "ghost")
+        self.btn_training.setToolTip("내 대국 기보의 수를 맞히는 연습을 엽니다.")
         self.btn_import = QPushButton("대국 가져오기")
         self.btn_import.setProperty("variant", "ghost")
         self.btn_import.setToolTip("지정한 PGN 폴더에서 새 대국을 읽습니다.")
@@ -92,7 +96,7 @@ class HomeTab(QWidget):
         self.btn_review.setFixedHeight(42)
         # 카드 전체 폭 버튼은 시선을 과하게 빼앗는다 (평가 5).
         self.btn_review.setMaximumWidth(340)
-        for button in (self.btn_import, self.btn_human,
+        for button in (self.btn_training, self.btn_import, self.btn_human,
                        self.btn_bot, self.btn_all):
             button.setFixedHeight(36)
         self.btn_human.setToolTip("사람과 둔 대국만 Stockfish로 분석합니다.")
@@ -104,6 +108,7 @@ class HomeTab(QWidget):
         from ui.widgets import FlowLayout
 
         actions = FlowLayout(spacing=8)
+        actions.addWidget(self.btn_training)
         actions.addWidget(self.btn_import)
         actions.addWidget(self.btn_all)
         self.btn_human.hide(); self.btn_bot.hide()  # 분석은 전체 분석 하나로 묶음
@@ -219,6 +224,7 @@ class HomeTab(QWidget):
         self.lbl_reason.setText("대국 기록을 읽는 중입니다. 창은 그대로 쓸 수 있어요.")
         self.btn_review.setEnabled(False)
         self.btn_review.clicked.connect(self._primary_clicked)
+        self.btn_training.clicked.connect(lambda: self.openTraining.emit("recall"))
         self.btn_import.clicked.connect(self.openImport.emit)
         self.btn_human.clicked.connect(lambda: self.analyze.emit("human"))
         self.btn_bot.clicked.connect(lambda: self.analyze.emit("bot"))
