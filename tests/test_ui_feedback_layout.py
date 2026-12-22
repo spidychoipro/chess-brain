@@ -123,13 +123,18 @@ class UiFeedbackLayoutTests(unittest.TestCase):
     def test_main_window_minimum_size_and_compact_sidebar(self):
         window = self.track(MainWindow())
         window._selftest = True
-        self.assertEqual(window.minimumWidth(), 920)
-        self.assertEqual(window.minimumHeight(), 620)
+        # #291 UX-16: 150% 배율·분할 화면을 위해 최소 너비를 낮췄다.
+        self.assertEqual(window.minimumWidth(), 720)
+        self.assertEqual(window.minimumHeight(), 560)
         window.show()
         window.resize(700, 500)  # 최소 크기 아래로는 줄지 않는다
         APP.processEvents()
-        self.assertGreaterEqual(window.width(), 920)
-        self.assertGreaterEqual(window.height(), 620)
+        self.assertGreaterEqual(window.width(), 720)
+        self.assertGreaterEqual(window.height(), 560)
+        # 860px 미만: 헤더 버튼은 '더보기' 메뉴로 접힌다.
+        self.assertTrue(window.btn_overflow.isVisible())
+        self.assertFalse(window.btn_refresh.isVisible())
+        self.assertFalse(window.btn_update.isVisible())
         # 좁은 구간: 사이드바 아이콘만 + 툴팁, 브랜드/부제 숨김
         self.assertEqual(window.nav.width(), 72)
         self.assertEqual(window.nav.item(0).text(), "")
@@ -141,6 +146,8 @@ class UiFeedbackLayoutTests(unittest.TestCase):
         self.assertEqual(window.nav.width(), 190)
         self.assertEqual(window.nav.item(0).text(), "오늘")
         self.assertTrue(window.brand.isVisible())
+        self.assertFalse(window.btn_overflow.isVisible())
+        self.assertTrue(window.btn_refresh.isVisible())
 
     def test_flow_layout_wraps_instead_of_clipping(self):
         host = self.track(QWidget())

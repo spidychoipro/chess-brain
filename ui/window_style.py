@@ -39,7 +39,7 @@ def apply_modern_window(window) -> None:
                 break
 
         # 얇은 테두리도 카드 색에 맞춘다 (Windows 11).
-        set_attr(34, 0x00473831)  # BORDER #313847 -> COLORREF
+        set_attr(34, 0x008C766B)  # theme.BORDER #6b768c -> COLORREF (#291)
 
         # Mica 배경은 지원되는 빌드에서만 적용된다.
         set_attr(38, 2)

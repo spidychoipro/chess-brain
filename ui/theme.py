@@ -6,7 +6,7 @@ borders, radii, padding, fonts). Everything else is layout work in the tabs.
 from __future__ import annotations
 
 from PySide6.QtCore import QByteArray, Qt
-from PySide6.QtGui import QFont, QIcon, QPainter, QPixmap
+from PySide6.QtGui import QFont, QGuiApplication, QIcon, QPainter, QPixmap
 from PySide6.QtSvg import QSvgRenderer
 from PySide6.QtWidgets import QFrame, QLabel, QWidget
 
@@ -15,7 +15,17 @@ BG = "#0f1115"
 SURFACE = "#1c1f24"
 SURFACE_2 = "#252a35"
 SURFACE_3 = "#303746"
-BORDER = "#313847"
+# 비텍스트 대비(WCAG 3:1): 테두리는 인접 배경(BG·SURFACE·SURFACE_2)
+# 모두에서 3:1을 넘어야 한다. 옛 #313847은 1.2~1.6:1이었다 (#291 UX-19).
+BORDER = "#6b768c"
+# SURFACE_3(호버·토스트) 위에서도 3:1을 넘는 강한 테두리/스크롤 손잡이.
+BORDER_STRONG = "#7a8499"
+PRESSED = "#1f2431"
+DISABLED_TEXT = "#8a93a6"
+DISABLED_BG = "#1b1e26"
+TABLE_ALT = "#1f232c"
+SELECTED_ROW = "#2b3a5e"
+WHITE = "#ffffff"
 TEXT = "#e8eaf0"
 MUTED = "#98a0b3"
 ACCENT = "#5b8cff"
@@ -24,6 +34,7 @@ ACCENT_HI = "#6f9bff"
 ACCENT_STRONG = "#2f5fc4"
 ACCENT_STRONG_HI = "#3a6bd8"
 SUCCESS = "#3fbf7f"
+SUCCESS_TEXT = "#06210f"
 DANGER = "#ef5f6b"
 WARNING = "#f0b429"
 
@@ -31,10 +42,20 @@ WARNING = "#f0b429"
 # variable font라 Qt DirectWrite에서 획이 뒤섞여 보인다. 정적 폰트로 고정.
 FONT_UI = "Malgun Gothic"
 FONT_MONO = "Consolas"
+# 폰트 폴백 (#291 UX-18·19): Malgun/Consolas가 없는 환경(다른 OS·최소
+# Windows)에서도 글자가 깨지지 않게 정적 폰트만 순서대로 둔다.
+# variable font(Noto Sans KR 등)는 DirectWrite 획 섞임 때문에 넣지 않는다.
+FONT_UI_FALLBACKS = [FONT_UI, "Segoe UI", "Apple SD Gothic Neo", "sans-serif"]
+FONT_MONO_FALLBACKS = [FONT_MONO, "Courier New", "monospace"]
+FONT_SYMBOL_FALLBACKS = ["Segoe UI Symbol", "Noto Sans Symbols 2", "DejaVu Sans"]
+FONT_UI_STACK = ", ".join(f'"{f}"' if " " in f else f for f in FONT_UI_FALLBACKS)
+FONT_MONO_STACK = ", ".join(
+    f'"{f}"' if " " in f else f for f in FONT_MONO_FALLBACKS)
+FONT_SYMBOL_STACK = ", ".join(f'"{f}"' for f in FONT_SYMBOL_FALLBACKS)
 
 STYLESHEET = f"""
 * {{
-    font-family: "{FONT_UI}";
+    font-family: {FONT_UI_STACK};
 }}
 QWidget {{
     color: {TEXT};
@@ -43,10 +64,25 @@ QWidget {{
 #Toast {{
     background: {SURFACE_3};
     color: {TEXT};
-    border: 1px solid {ACCENT_STRONG};
+    border: 1px solid {ACCENT};
     border-radius: 10px;
-    padding: 12px 16px;
+    padding: 0px;
     font-size: 13px;
+}}
+#Toast[state="error"] {{
+    border: 2px solid {DANGER};
+}}
+#Toast QLabel {{
+    background: transparent;
+    font-size: 13px;
+}}
+#Toast QPushButton {{
+    padding: 4px 10px;
+    border-radius: 7px;
+}}
+#Toast QPushButton:focus {{
+    border: 2px solid {ACCENT_HI};
+    padding: 3px 9px;
 }}
 #Root, QDialog {{
     background: {BG};
@@ -65,7 +101,7 @@ QWidget {{
     color: {TEXT};
 }}
 #BrandGlyph {{
-    font-family: "Segoe UI Symbol";
+    font-family: {FONT_SYMBOL_STACK};
     font-size: 22px;
 }}
 #HeaderSub {{
@@ -108,7 +144,7 @@ QLabel[role="empty"] {{
 }}
 
 QLabel#LineText {{
-    font-family: "{FONT_MONO}";
+    font-family: {FONT_MONO_STACK};
     font-size: 17px;
     color: {TEXT};
     background: {BG};
@@ -117,7 +153,7 @@ QLabel#LineText {{
     padding: 18px;
 }}
 QLabel#AnswerText {{
-    font-family: "{FONT_MONO}";
+    font-family: {FONT_MONO_STACK};
     font-size: 15px;
     color: {MUTED};
 }}
@@ -140,51 +176,66 @@ QListWidget#Nav::item:hover {{
 }}
 QListWidget#Nav::item:selected {{
     background: {ACCENT_STRONG};
-    color: #ffffff;
+    color: {WHITE};
     font-weight: 600;
+}}
+QListWidget#Nav:focus {{
+    border: 2px solid {ACCENT_HI};
+}}
+QListWidget#Nav::item:focus {{
+    border: 2px solid {ACCENT_HI};
 }}
 
 QPushButton {{
     background: {SURFACE_2};
     color: {TEXT};
-    border: 1px solid {BORDER};
+    border: 1px solid {BORDER_STRONG};
     border-radius: 10px;
     padding: 10px 18px;
 }}
 QPushButton:hover {{ background: {SURFACE_3}; }}
-QPushButton:pressed {{ background: #1f2431; }}
-QPushButton:disabled {{ color: #5a6272; background: #1b1e26; border-color: #232733; }}
-QPushButton:focus {{ border: 1px solid {ACCENT}; }}
+QPushButton:pressed {{ background: {PRESSED}; }}
+QPushButton:disabled {{ color: {DISABLED_TEXT}; background: {DISABLED_BG}; border-color: {BORDER}; }}
+/* 키보드 포커스 (#291 UX-07): 1px 같은 색 테두리로는 안 보였다.
+   2px 밝은 테두리 + 패딩 보정으로 레이아웃이 밀리지 않게 한다. */
+QPushButton:focus {{
+    border: 2px solid {ACCENT_HI};
+    padding: 9px 17px;
+}}
 QPushButton[variant="primary"] {{
     background: {ACCENT_STRONG};
     border: 1px solid {ACCENT_STRONG};
-    color: #ffffff;
+    color: {WHITE};
     font-weight: 600;
 }}
 QPushButton[variant="primary"]:hover {{ background: {ACCENT_STRONG_HI}; border-color: {ACCENT_STRONG_HI}; }}
 QPushButton[variant="success"] {{
     background: {SUCCESS}; border: 1px solid {SUCCESS};
-    color: #06210f; font-weight: 700;
+    color: {SUCCESS_TEXT}; font-weight: 700;
 }}
 QPushButton[variant="ghost"] {{
     background: transparent;
-    border: 1px solid {BORDER};
+    border: 1px solid {BORDER_STRONG};
     color: {MUTED};
 }}
 QPushButton[variant="ghost"]:hover {{ color: {TEXT}; border-color: {ACCENT}; }}
+QPushButton[variant="ghost"]:focus {{ border: 2px solid {ACCENT_HI}; padding: 9px 17px; }}
+QPushButton[variant="primary"]:focus {{ border: 2px solid {WHITE}; padding: 9px 17px; }}
+QPushButton[variant="success"]:focus {{ border: 2px solid {WHITE}; padding: 9px 17px; }}
 
 QLineEdit, QComboBox, QSpinBox, QDoubleSpinBox {{
     background: {SURFACE_2};
-    border: 1px solid {BORDER};
+    border: 1px solid {BORDER_STRONG};
     border-radius: 9px;
     padding: 8px 10px;
     selection-background-color: {ACCENT_STRONG};
 }}
 QLineEdit:focus, QComboBox:focus, QSpinBox:focus, QDoubleSpinBox:focus {{
-    border: 1px solid {ACCENT};
+    border: 2px solid {ACCENT_HI};
+    padding: 7px 9px;
 }}
 QLineEdit#AnswerInput {{
-    font-family: "{FONT_MONO}";
+    font-family: {FONT_MONO_STACK};
     font-size: 19px;
     padding: 12px 14px;
 }}
@@ -193,7 +244,7 @@ QComboBox::down-arrow {{
     image: none;
     border-style: solid;
     border-width: 6px 5px 0 5px;
-    border-color: {MUTED} transparent transparent transparent;
+    border-color: {TEXT} transparent transparent transparent;
     margin-right: 7px;
 }}
 QComboBox QAbstractItemView {{
@@ -205,15 +256,15 @@ QComboBox QAbstractItemView {{
 
 QTableWidget {{
     background: {SURFACE};
-    alternate-background-color: #1f232c;
+    alternate-background-color: {TABLE_ALT};
     border: 1px solid {BORDER};
     border-radius: 10px;
-    gridline-color: #262b38;
+    gridline-color: {BORDER};
     outline: 0;
 }}
-QTableWidget:focus {{ border: 1px solid {ACCENT}; }}
+QTableWidget:focus {{ border: 2px solid {ACCENT_HI}; }}
 QTableWidget::item {{ padding: 6px 8px; }}
-QTableWidget::item:selected {{ background: #2b3a5e; color: {TEXT}; }}
+QTableWidget::item:selected {{ background: {SELECTED_ROW}; color: {TEXT}; }}
 QHeaderView::section {{
     background: {SURFACE_2};
     color: {MUTED};
@@ -228,14 +279,14 @@ QSplitter::handle:hover {{ background: {SURFACE_2}; border-radius: 4px; }}
 
 QProgressBar {{
     background: {SURFACE_2};
-    border: 1px solid {BORDER};
+    border: 1px solid {BORDER_STRONG};
     border-radius: 6px;
     height: 18px;
     text-align: center;
     color: {TEXT};
     font-size: 11px;
 }}
-QProgressBar::chunk {{ background: {ACCENT_STRONG}; border-radius: 5px; }}
+QProgressBar::chunk {{ background: {ACCENT}; border-radius: 5px; }}
 
 QPlainTextEdit {{
     background: {BG};
@@ -248,35 +299,45 @@ QPlainTextEdit {{
 QTabWidget::pane {{ background: {BG}; border: 1px solid {BORDER}; border-radius: 8px; }}
 QTabBar::tab {{ background: {SURFACE}; color: {MUTED}; padding: 8px 14px; border: 1px solid {BORDER}; }}
 QTabBar::tab:selected {{ background: {SURFACE_2}; color: {TEXT}; border-bottom: 2px solid {ACCENT}; }}
-QTabBar::tab:focus {{ border: 1px solid {ACCENT}; }}
+QTabBar::tab:focus {{ border: 2px solid {ACCENT_HI}; }}
 QScrollArea {{ background: transparent; border: none; }}
 QScrollArea > QWidget {{ background: {BG}; }}
 QScrollArea > QWidget > QWidget {{ background: transparent; }}
 QWidget#SettingsContent {{ background: transparent; }}
 
 QCheckBox {{ spacing: 8px; color: {MUTED}; }}
+QCheckBox:focus {{ color: {TEXT}; }}
 QCheckBox::indicator {{
     width: 16px; height: 16px;
     border-radius: 5px;
-    border: 1px solid #3a4152;
+    border: 1px solid {BORDER_STRONG};
     background: {SURFACE_2};
 }}
+QCheckBox::indicator:focus {{ border: 2px solid {ACCENT_HI}; }}
 QCheckBox::indicator:hover {{ border-color: {ACCENT}; }}
 QCheckBox::indicator:checked {{ background: {ACCENT}; border-color: {ACCENT}; }}
 
 QScrollBar:vertical {{ background: transparent; width: 10px; margin: 4px; }}
-QScrollBar::handle:vertical {{ background: #333a4a; border-radius: 5px; min-height: 30px; }}
-QScrollBar::handle:vertical:hover {{ background: #3f4759; }}
+QScrollBar::handle:vertical {{ background: {BORDER_STRONG}; border-radius: 5px; min-height: 30px; }}
+QScrollBar::handle:vertical:hover {{ background: {MUTED}; }}
 QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical {{ height: 0; }}
 QScrollBar:horizontal {{ background: transparent; height: 10px; margin: 4px; }}
-QScrollBar::handle:horizontal {{ background: #333a4a; border-radius: 5px; min-width: 30px; }}
+QScrollBar::handle:horizontal {{ background: {BORDER_STRONG}; border-radius: 5px; min-width: 30px; }}
 QScrollBar::add-line:horizontal, QScrollBar::sub-line:horizontal {{ width: 0; }}
 """
 
 
+def ui_font(point_size: int = 10) -> QFont:
+    """UI 폰트. 첫 폰트가 없어도 폴백 순서대로 대체된다 (#291)."""
+    font = QFont()
+    font.setFamilies(FONT_UI_FALLBACKS)
+    font.setPointSize(point_size)
+    return font
+
+
 def apply(app) -> None:
     app.setStyleSheet(STYLESHEET)
-    app.setFont(QFont(FONT_UI, 10))
+    app.setFont(ui_font(10))
 
 
 def card(parent: QWidget | None = None, flat: bool = False) -> QFrame:
@@ -352,18 +413,40 @@ _ICON_SVG = {
 }
 
 
+# 아이콘을 쓰는 논리 크기들. 24px 한 장만 만들면 150% 배율·큰 빈 상태
+# 아이콘(44px)에서 래스터가 확대돼 흐려진다 (#291 UX-19).
+_ICON_SIZES = (16, 20, 24, 32, 40, 48, 64, 96)
+
+
+def _device_pixel_ratio() -> float:
+    app = QGuiApplication.instance()
+    screen = app.primaryScreen() if app is not None else None
+    ratio = screen.devicePixelRatio() if screen is not None else 1.0
+    return max(1.0, float(ratio or 1.0))
+
+
 def icon(key: str, color: str = MUTED) -> QIcon:
-    """Build a 24px QIcon from an inline SVG path."""
+    """Build a QIcon from an inline SVG, rendered per size and DPR.
+
+    각 논리 크기를 화면 배율(DPR)만큼 큰 픽스맵으로 SVG에서 직접
+    렌더링하고 devicePixelRatio를 표시해, 확대 없이 선명하게 보인다.
+    """
     svg = "<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'>" + _ICON_SVG.get(
         key, _ICON_SVG["home"]
     ).format(c=color, BG=BG, SURFACE=SURFACE) + "</svg>"
     renderer = QSvgRenderer(QByteArray(svg.encode("utf-8")))
-    pixmap = QPixmap(24, 24)
-    pixmap.fill(Qt.transparent)
-    painter = QPainter(pixmap)
-    renderer.render(painter)
-    painter.end()
-    return QIcon(pixmap)
+    ratio = _device_pixel_ratio()
+    result = QIcon()
+    for size in _ICON_SIZES:
+        pixels = max(1, round(size * ratio))
+        pixmap = QPixmap(pixels, pixels)
+        pixmap.setDevicePixelRatio(ratio)
+        pixmap.fill(Qt.transparent)
+        painter = QPainter(pixmap)
+        renderer.render(painter)
+        painter.end()
+        result.addPixmap(pixmap)
+    return result
 
 
 def icon_label(key: str, size: int = 44, color: str = MUTED) -> QLabel:
@@ -371,4 +454,6 @@ def icon_label(key: str, size: int = 44, color: str = MUTED) -> QLabel:
     label = QLabel()
     label.setPixmap(icon(key, color).pixmap(size, size))
     label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+    # 장식용 아이콘: 스크린 리더가 읽을 이름이 아니다.
+    label.setAccessibleName("")
     return label
