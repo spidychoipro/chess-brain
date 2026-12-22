@@ -5,7 +5,7 @@ borders, radii, padding, fonts). Everything else is layout work in the tabs.
 """
 from __future__ import annotations
 
-from PySide6.QtCore import QByteArray, Qt
+from PySide6.QtCore import QByteArray, Qt, QTimer
 from PySide6.QtGui import (
     QColor, QFont, QGuiApplication, QIcon, QPainter, QPalette, QPixmap)
 from PySide6.QtSvg import QSvgRenderer
@@ -109,7 +109,7 @@ def normalize_theme(name) -> str:
 # app.setStyleSheet로 갈아 끼웠다. 그 호출이 전 위젯을 repolish해서
 # Windows 실측 1.2~1.7초가 걸렸다 (2026-12-22 로그). 지금은 스타일시트
 # 한 장을 처음 한 번만 걸고, 색은 전부 palette(role) 참조로 둔다.
-# 전환은 app.setPalette()만으로 끝나 repolish가 없다.
+# 전환은 setPalette + 보이는 위젯 repolish로 끝난다 (apply 참고).
 #
 # QSS palette()가 읽는 역할은 Qt 6.8 전까지 17개뿐이라(accent·
 # placeholder-text·tooltip-*는 6.8+), 토큰 24개를 아래처럼 접는다.
@@ -496,32 +496,97 @@ def ui_font(point_size: int = 10) -> QFont:
 
 LAST_APPLY_STATS: dict = {}
 
+# setPalette만으로는 이미 polish된 위젯의 palette() 색이 안 바뀐다.
+# 스타일시트 스타일이 polish 시점 팔레트로 위젯 팔레트를 굳혀 두기
+# 때문이다 (2026-12-22: Dracula인데 라이트 크림 배경으로 남음).
+# 그래서 전환 때는 보이는 위젯만 즉시 repolish하고, 숨은 위젯은
+# 유휴 시간에 조금씩 나눠 repolish한다. setStyleSheet 재적용
+# (전 위젯 repolish, Windows 1.2~1.7초)보다 훨씬 싸다.
+_stale_widgets: list = []
+_stale_generation = 0
+
+
+def _repolish(widget) -> None:
+    try:
+        style = widget.style()
+        style.unpolish(widget)
+        style.polish(widget)
+        widget.update()
+    except RuntimeError:
+        pass  # 이미 삭제된 위젯
+
+
+def _drain_stale(generation: int) -> None:
+    import time
+    if generation != _stale_generation or not _stale_widgets:
+        return
+    deadline = time.perf_counter() + 0.008  # 한 틱에 8ms까지만
+    while _stale_widgets and time.perf_counter() < deadline:
+        _repolish(_stale_widgets.pop())
+    if _stale_widgets:
+        QTimer.singleShot(0, lambda: _drain_stale(generation))
+
+
+def repolish_stale(root) -> None:
+    """root 아래 아직 옛 테마 색인 위젯을 지금 repolish한다.
+
+    페이지 전환 직전에 부르면 유휴 처리가 끝나기 전이라도
+    새 페이지가 옛 색으로 잠깐 보이는 일이 없다.
+    """
+    if not _stale_widgets:
+        return
+    keep = []
+    for widget in _stale_widgets:
+        try:
+            inside = widget is root or root.isAncestorOf(widget)
+        except RuntimeError:
+            continue
+        if inside:
+            _repolish(widget)
+        else:
+            keep.append(widget)
+    _stale_widgets[:] = keep
+
 
 def apply(app, name=None) -> str:
     """테마를 즉시 적용하고 정규화된 테마 이름을 돌려준다.
 
     스타일시트는 처음 한 번만 건다(색이 palette() 참조라 테마와
-    무관하다). 전환은 setPalette뿐이라 전 위젯 repolish가 없다.
-    예전 setStyleSheet 교체는 Windows 실측 1.2~1.7초였다.
+    무관하다). 전환은 setPalette + 보이는 위젯 repolish로 끝나고,
+    숨은 위젯은 유휴 시간에 나눠 repolish한다.
     """
     import time
     started = time.perf_counter()
-    global _current_theme
+    global _current_theme, _stale_generation
     _current_theme = normalize_theme(name)
     # 새로 만드는 아이콘도 현재 테마 색을 쓰게 토큰을 맞춘다.
     for key, value in THEMES[_current_theme][1].items():
         globals()[key] = value
+    changed = getattr(app, "_cb_theme_applied", None) != _current_theme
+    if changed:
+        # 스타일시트보다 팔레트를 먼저 걸어야 첫 polish부터 맞다.
+        app.setPalette(build_palette(_current_theme))
+        app._cb_theme_applied = _current_theme
     if not getattr(app, "_cb_sheet_applied", False):
         app.setStyleSheet(stylesheet(_current_theme))
         app._cb_sheet_applied = True
-    if getattr(app, "_cb_theme_applied", None) != _current_theme:
-        app.setPalette(build_palette(_current_theme))
-        app._cb_theme_applied = _current_theme
+    elif changed:
+        _stale_generation += 1
+        visible, hidden = [], []
+        for top in app.topLevelWidgets():
+            for widget in [top, *top.findChildren(QWidget)]:
+                (visible if widget.isVisible() else hidden).append(widget)
+        for widget in visible:
+            _repolish(widget)
+        _stale_widgets[:] = hidden
+        if hidden:
+            generation = _stale_generation
+            QTimer.singleShot(0, lambda: _drain_stale(generation))
     LAST_APPLY_STATS.clear()
     LAST_APPLY_STATS.update(
         ms=(time.perf_counter() - started) * 1000,
         # 로그 형식 유지용. 이제 숨은 페이지를 떼지 않는다.
-        detached_pages=0, detached_widgets=0)
+        detached_pages=0, detached_widgets=len(_stale_widgets))
     # 폰트 재설정은 전 위젯 재배치를 부른다. 처음 한 번만 건다.
     if not getattr(app, "_cb_font_set", False):
         app.setFont(ui_font(10))
