@@ -33,10 +33,6 @@ TEXT = "#e8eaf0"
 MUTED = "#98a0b3"
 ACCENT = "#5b8cff"
 ACCENT_HI = "#6f9bff"
-# 키보드 포커스 링 전용. ACCENT_HI(밝은 파랑) 2px 테두리가 화면에서
-# 기괴하게 튀어 보인다는 스크린샷 평가(2026-12-22)로 채도를 낮췄다.
-# 두께 2px와 인접 배경 대비 3:1 이상(SURFACE_3에서도 4.0:1)은 유지한다.
-FOCUS = "#8496b8"
 # 버튼·진행바 배경용. ACCENT 그대로 쓰면 흰 글자 대비가 3.16:1이라 AA 미달.
 ACCENT_STRONG = "#2f5fc4"
 ACCENT_STRONG_HI = "#3a6bd8"
@@ -88,7 +84,7 @@ QWidget {{
     border-radius: 7px;
 }}
 #Toast QPushButton:focus {{
-    border: 2px solid {FOCUS};
+    border: 2px solid {ACCENT_HI};
     padding: 3px 9px;
 }}
 #Root, QDialog {{
@@ -188,10 +184,10 @@ QListWidget#Nav::item:selected {{
     font-weight: 600;
 }}
 /* 사이드바 전체 파란 테두리 제거 (2026-12-22 평가): 포커스는
-   링 없이 항목 배경 변화로만 표시한다. 선택+포커스는 한 단계 밝게. */
+   선택 항목 배경으로만 표시한다. */
 QListWidget#Nav:focus {{ border: none; outline: 0; }}
 QListWidget#Nav::item:focus {{ background: {SURFACE_3}; color: {TEXT}; }}
-QListWidget#Nav::item:selected:focus {{ background: {ACCENT_STRONG_HI}; color: {WHITE}; }}
+QListWidget#Nav::item:selected:focus {{ background: {ACCENT_STRONG}; color: {WHITE}; }}
 
 QPushButton {{
     background: {SURFACE_2};
@@ -204,10 +200,9 @@ QPushButton:hover {{ background: {SURFACE_3}; }}
 QPushButton:pressed {{ background: {PRESSED}; }}
 QPushButton:disabled {{ color: {DISABLED_TEXT}; background: {DISABLED_BG}; border-color: {BORDER}; }}
 /* 키보드 포커스 (#291 UX-07): 1px 같은 색 테두리로는 안 보였다.
-   2px 테두리 + 패딩 보정으로 레이아웃이 밀리지 않게 하되, 색은
-   밝은 파랑 대신 채도 낮은 FOCUS로 연하게 (2026-12-22 평가). */
+   2px 밝은 테두리 + 패딩 보정으로 레이아웃이 밀리지 않게 한다. */
 QPushButton:focus {{
-    border: 2px solid {FOCUS};
+    border: 2px solid {ACCENT_HI};
     padding: 7px 15px;
 }}
 QPushButton[variant="primary"] {{
@@ -227,9 +222,9 @@ QPushButton[variant="ghost"] {{
     color: {MUTED};
 }}
 QPushButton[variant="ghost"]:hover {{ color: {TEXT}; border-color: {ACCENT}; }}
-QPushButton[variant="ghost"]:focus {{ border: 2px solid {FOCUS}; padding: 7px 15px; }}
-QPushButton[variant="primary"]:focus {{ border: 2px solid {FOCUS}; padding: 7px 15px; }}
-QPushButton[variant="success"]:focus {{ border: 2px solid {FOCUS}; padding: 7px 15px; }}
+QPushButton[variant="ghost"]:focus {{ border: 2px solid {ACCENT_HI}; padding: 7px 15px; }}
+QPushButton[variant="primary"]:focus {{ border: 2px solid {WHITE}; padding: 7px 15px; }}
+QPushButton[variant="success"]:focus {{ border: 2px solid {WHITE}; padding: 7px 15px; }}
 
 QLineEdit, QComboBox, QSpinBox, QDoubleSpinBox {{
     background: {SURFACE_2};
@@ -239,7 +234,7 @@ QLineEdit, QComboBox, QSpinBox, QDoubleSpinBox {{
     selection-background-color: {ACCENT_STRONG};
 }}
 QLineEdit:focus, QComboBox:focus, QSpinBox:focus, QDoubleSpinBox:focus {{
-    border: 2px solid {FOCUS};
+    border: 2px solid {ACCENT_HI};
     padding: 7px 9px;
 }}
 QLineEdit#AnswerInput {{
@@ -270,7 +265,7 @@ QTableWidget {{
     gridline-color: {BORDER_SOFT};
     outline: 0;
 }}
-QTableWidget:focus {{ border: 2px solid {FOCUS}; }}
+QTableWidget:focus {{ border: 2px solid {ACCENT_HI}; }}
 QTableWidget::item {{ padding: 6px 8px; }}
 QTableWidget::item:selected {{ background: {SELECTED_ROW}; color: {TEXT}; }}
 QHeaderView::section {{
@@ -307,7 +302,7 @@ QPlainTextEdit {{
 QTabWidget::pane {{ background: {BG}; border: 1px solid {BORDER_SOFT}; border-radius: 8px; }}
 QTabBar::tab {{ background: {SURFACE}; color: {MUTED}; padding: 6px 14px; border: 1px solid {BORDER_SOFT}; }}
 QTabBar::tab:selected {{ background: {SURFACE_2}; color: {TEXT}; border-bottom: 2px solid {ACCENT}; }}
-QTabBar::tab:focus {{ border: 2px solid {FOCUS}; }}
+QTabBar::tab:focus {{ border: 2px solid {ACCENT_HI}; }}
 QScrollArea {{ background: transparent; border: none; }}
 QScrollArea > QWidget {{ background: {BG}; }}
 QScrollArea > QWidget > QWidget {{ background: transparent; }}
@@ -321,7 +316,7 @@ QCheckBox::indicator {{
     border: 1px solid {BORDER_STRONG};
     background: {SURFACE_2};
 }}
-QCheckBox::indicator:focus {{ border: 2px solid {FOCUS}; }}
+QCheckBox::indicator:focus {{ border: 2px solid {ACCENT_HI}; }}
 QCheckBox::indicator:hover {{ border-color: {ACCENT}; }}
 QCheckBox::indicator:checked {{ background: {ACCENT}; border-color: {ACCENT}; }}
 
