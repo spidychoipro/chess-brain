@@ -92,7 +92,13 @@ class ReviewSimpleUiTest(unittest.TestCase):
     def test_stage2_says_move_on_board_to_advance(self):
         src = read("ui/widgets.py")
         # 2단계는 버튼이 아니라 보드에서 두면 3단계로 넘어간다
-        self.assertIn("보드에서 기물을 눌러 안전한 수를 두면 다음 단계로 넘어가요", src)
+        self.assertIn("보드에서 기물을 눌러 두세요. 못 찾으면 아래 버튼으로 넘어가세요", src)
+        # 수를 못 찾아도 다음 단계로 가는 버튼이 대놓고 있다
+        self.assertIn('QPushButton("못 찾겠어요, 다음 단계로")', src)
+        self.assertIn("self.btn_skip_move.clicked.connect(self._reveal)", src)
+        self.assertIn("self.btn_skip_move.show()", src)
+        # 자신감은 1·2단계에서 숨긴다 (골라도 안 넘어가는 막다른 길)
+        self.assertIn("self.btn_confidence.setVisible(not exposed and not threat_gate)", src)
         self.assertIn("self.board.setFocus()", src)
         # 후보 밖 수는 위험으로 단정하지 않고 빠져나갈 길을 말한다
         self.assertIn('graded.get("grade") == "unknown"', src)
