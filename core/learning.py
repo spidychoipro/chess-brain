@@ -27,6 +27,45 @@ OBVIOUS_MAIA = 0.85
 GRADE_LABELS = {"best": "최선", "good": "좋음", "safe": "안전",
                 "unsafe": "위험", "unknown": "미측정"}
 
+# 생각 없이 모든 경우를 눌러보는 소거법을 막는 기회 수.
+# 1트만 주면 못 찾은 순간 학습이 끊기고, 무제한이면 정답을
+# 찾는 게 아니라 지워 나가는 게임이 된다. 그래서 첫 수와
+# 왜 틀렸는지 들은 뒤의 한 번, 총 두 번까지만 채점한다.
+MAX_WRONG_ATTEMPTS = 2
+
+
+def register_wrong_attempt(*, tried, counted, free_unknown_used, san, grade):
+    """오답 한 번이 기회를 소모하는지 판정한다.
+
+    - 같은 수 반복은 소모하지 않는다 (마우스 실수·중복 방지).
+    - 후보 밖(unknown) 첫 수는 소모하지 않는다. 엔진 상위 후보에
+      없을 뿐 실제로는 안전할 수 있어, 미측정을 틀림으로 단정하면
+      억울하다. 다만 그다음부터는 소모하므로, 후보 밖 수만 계속
+      눌러보는 소거법도 최대 세 번에서 끊긴다.
+    - 소모한 오답이 MAX_WRONG_ATTEMPTS에 닿으면 exhausted.
+    """
+    tried = list(tried or [])
+    counted = int(counted or 0)
+    result = {"tried": tried, "counted": counted,
+              "free_unknown_used": bool(free_unknown_used),
+              "duplicate": False, "free_unknown": False,
+              "remaining": max(0, MAX_WRONG_ATTEMPTS - counted),
+              "exhausted": counted >= MAX_WRONG_ATTEMPTS}
+    if san in tried:
+        result["duplicate"] = True
+        return result
+    tried.append(san)
+    result["tried"] = tried
+    if grade == "unknown" and not free_unknown_used:
+        result["free_unknown"] = True
+        result["free_unknown_used"] = True
+        return result
+    counted += 1
+    result["counted"] = counted
+    result["remaining"] = max(0, MAX_WRONG_ATTEMPTS - counted)
+    result["exhausted"] = counted >= MAX_WRONG_ATTEMPTS
+    return result
+
 THREAT_OPTIONS = [
     ("", "골라주세요"),
     ("check", "체크를 당하고 있어요"),

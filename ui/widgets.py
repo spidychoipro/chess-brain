@@ -660,6 +660,10 @@ class ReviewPanel(QWidget):
         self._pending = None
         self._move_grade = ""
         self._chosen_san = ""
+        # 소거법 방지: 소모한 오답 수와 이미 둔 오답 목록
+        self._wrong_sans = []
+        self._wrong_count = 0
+        self._free_unknown_used = False
         self._empty = False
         # 1단계 판정(맞아요/아쉬워요)은 확인용이라 잠깐만 남긴다.
         self._threat_verdict = ""
@@ -866,6 +870,10 @@ class ReviewPanel(QWidget):
         self._pending = None
         self._move_grade = ""
         self._chosen_san = ""
+        # 소거법 방지: 소모한 오답 수와 이미 둔 오답 목록
+        self._wrong_sans = []
+        self._wrong_count = 0
+        self._free_unknown_used = False
         self._threat_verdict = ""
         self._verdict_timer.stop()
         self._item_started_at = time.monotonic()
@@ -882,6 +890,8 @@ class ReviewPanel(QWidget):
         last_san = _last_context_san(item.get("context_sans") or "")
         if last_san:
             turn_text += f" 상대는 방금 {last_san}를 뒀어요."
+        if item["id"] not in self._exposed:
+            turn_text += " 기회는 두 번이에요."
         self.lbl_turn.setText(turn_text)
         self.lbl_turn.show()
         self.lbl_prompt.show()
@@ -1071,7 +1081,7 @@ class ReviewPanel(QWidget):
         # 다음 버튼이 있는 단계가 아니다. 보드에서 직접 두면 바로
         # 넘어간다는 것을 여기서 분명히 말한다 (안내가 없어 멈춘 사례).
         self.lbl_turn.setText(
-            "보드에서 기물을 눌러 두세요. 못 찾으면 아래 버튼을 누르세요.")
+            "보드에서 기물을 눌러 두세요. 못 찾으면 아래 버튼을 누르세요. 기회는 두 번이에요.")
         self.btn_skip_move.show()
         if chosen == actual:
             verdict, state = f"✓ 맞아요! {actual_label}", "success"
@@ -1245,34 +1255,67 @@ class ReviewPanel(QWidget):
         if not self.queue or self._feedback or self._pending:
             return
         item = self.queue[0]
-        self._candidates.append(san)
-        first_try = item["id"] not in self.attempted
-        self.attempted.add(item["id"])
-        self._attempt_counts[item["id"]] = self._attempt_counts.get(item["id"], 0) + 1
         graded = self._grade_for(item, san)
         if san not in self._accepted(item):
             if self._last_uci:
                 self.board.show_wrong(self._last_uci)
-            if graded.get("grade") == "unknown":
-                # 후보(상위 수)에 없는 수는 위험으로 단정하지 않는다.
-                # 막힌 느낌이 들지 않게 빠져나갈 길도 같이 말한다.
-                self._set_feedback("후보에 없는 수예요. 다른 수를 찾아보세요.")
+            why = self._why_move_is_problem(item, san)
+            if item["id"] in self._exposed:
+                # 정답을 본 뒤의 연습은 채점이 아니므로 기회를 세지 않는다.
+                self._set_feedback("연습 중이에요. 배울 수를 다시 두어보세요.")
+                theme.set_state(self.lbl_feedback, "accent")
+                self._set_reason(why)
+                return
+            outcome = learning.register_wrong_attempt(
+                tried=self._wrong_sans, counted=self._wrong_count,
+                free_unknown_used=self._free_unknown_used,
+                san=san, grade=graded.get("grade"))
+            self._wrong_sans = outcome["tried"]
+            self._wrong_count = outcome["counted"]
+            self._free_unknown_used = outcome["free_unknown_used"]
+            if outcome["duplicate"]:
+                self._set_feedback("이미 둔 수예요. 다른 수를 찾아보세요.")
                 theme.set_state(self.lbl_feedback, "accent")
                 self._set_reason(
-                    self._why_move_is_problem(item, san)
-                    or "힌트를 보거나, 모르겠으면 정답 보기를 눌러도 돼요.")
+                    f"같은 수는 기회를 쓰지 않아요. 기회가 {outcome['remaining']}번 남았어요.")
                 return
-            self._set_feedback("아직 위험해요. 다른 수를 찾아보세요.")
+            self._candidates.append(san)
+            self.attempted.add(item["id"])
+            self._attempt_counts[item["id"]] = self._attempt_counts.get(item["id"], 0) + 1
+            if outcome["exhausted"]:
+                # 두 번 틀리면 카드를 끝낸다. 정답을 보고, 곧 다시
+                # 만나고, 지금은 연습으로 손에 익히는 쪽이 소거법으로
+                # 맞히는 것보다 학습이 된다.
+                self._finalize_reveal(item, exhausted=True)
+                return
+            if outcome["free_unknown"]:
+                # 후보(상위 수)에 없는 수는 위험으로 단정하지 않는다.
+                # 미측정이라 첫 번은 기회로 세지 않는다.
+                self._set_feedback("후보에 없는 수예요. 이건 기회로 세지 않을게요.")
+                theme.set_state(self.lbl_feedback, "accent")
+                self._set_reason(
+                    why or "힌트를 보거나, 모르겠으면 정답 보기를 눌러도 돼요.")
+                return
+            if graded.get("grade") == "unknown":
+                self._set_feedback("후보에 없는 수예요. 기회가 한 번 남았어요.")
+                theme.set_state(self.lbl_feedback, "accent")
+                self._set_reason(
+                    why or "힌트를 보거나, 모르겠으면 정답 보기를 눌러도 돼요.")
+                return
+            self._set_feedback("아직 위험해요. 기회가 한 번 남았어요.")
             theme.set_state(self.lbl_feedback, "danger")
             diff = graded.get("diff")
             detail = (f" 최선수와 차이 {diff:.2f}폰이라 위험 등급입니다."
                       if diff is not None else "")
-            why = self._why_move_is_problem(item, san)
             self._set_reason(
                 ((why + " 위협을 막거나 그 기물을 지키는 수를 찾아보세요.")
                  if why else "위협을 막는 안전한 후보를 다시 찾아보세요.")
                 + detail)
             return
+        self._candidates.append(san)
+        first_try = item["id"] not in self.attempted
+        self.attempted.add(item["id"])
+        self._attempt_counts[item["id"]] = self._attempt_counts.get(item["id"], 0) + 1
         self._move_grade = graded["grade"]
         self._chosen_san = san
         pending = {"kind": "move", "san": san, "first_try": first_try,
@@ -1306,13 +1349,15 @@ class ReviewPanel(QWidget):
         item = self.queue[0]
         self._finalize_reveal(item)
 
-    def _finalize_reveal(self, item):
+    def _finalize_reveal(self, item, exhausted=False):
         key = item["id"]
         if key not in self._exposed:
             self.revealed += 1
             if not self._is_practice(item):
+                # 기회를 다 쓴 경우는 정답을 본 게 아니라 틀린 것으로
+                # 기록한다. 일정은 둘 다 곧 다시 만나는 쪽이다.
                 self._apply_attempt(item, correct=False, attempts=max(1, self._attempt_counts.get(key, 1)),
-                                    revealed=True,
+                                    revealed=not exhausted,
                                     candidate_san=self._candidates[-1] if self._candidates else "")
         self._exposed.add(key)
         self.attempted.add(key)
@@ -1321,8 +1366,12 @@ class ReviewPanel(QWidget):
         if uci:
             self._show_played_move(item, uci)
         note = "" if self._is_practice(item) else f"{max(1, self.wrong_due_seconds // 60)}분 뒤에 다시 나와요."
-        self._show_feedback(f"배울 수: {learn_san}",
-                            "\n".join(x for x in (self._reason_text(item), note) if x),
+        title = (f"기회를 다 썼어요. 배울 수는 {learn_san}예요" if exhausted
+                 else f"배울 수: {learn_san}")
+        practice_note = ("다음 문제로 넘어가기 전에 다시 풀어보기로 손에 익혀도 돼요."
+                         if exhausted else "")
+        self._show_feedback(title,
+                            "\n".join(x for x in (self._reason_text(item), note, practice_note) if x),
                             state="accent")
         self.btn_retry.setVisible(bool(uci))
 
