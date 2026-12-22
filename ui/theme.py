@@ -133,10 +133,8 @@ FONT_MONO_STACK = ", ".join(
 FONT_SYMBOL_STACK = ", ".join(f'"{f}"' for f in FONT_SYMBOL_FALLBACKS)
 
 STYLESHEET = f"""
-* {{
-    font-family: {FONT_UI_STACK};
-}}
 QWidget {{
+    font-family: {FONT_UI_STACK};
     color: {TEXT};
     font-size: 14px;
 }}
@@ -424,7 +422,22 @@ def apply(app, name=None) -> str:
     # 새로 만드는 아이콘도 현재 테마 색을 쓰게 토큰을 맞춘다.
     for key, value in THEMES[_current_theme][1].items():
         globals()[key] = value
-    app.setStyleSheet(stylesheet(_current_theme))
+    if getattr(app, "_cb_theme_applied", None) != _current_theme:
+        # 스타일시트 교체는 전 위젯을 다시 칠한다. 그리는 동안 화면
+        # 갱신을 멈춰 중간 상태 페인트를 없앤다 (체감 딜레이 감소).
+        tops = []
+        try:
+            tops = [w for w in app.topLevelWidgets() if w.isVisible()]
+        except Exception:
+            pass
+        for w in tops:
+            w.setUpdatesEnabled(False)
+        try:
+            app.setStyleSheet(stylesheet(_current_theme))
+        finally:
+            for w in tops:
+                w.setUpdatesEnabled(True)
+        app._cb_theme_applied = _current_theme
     # 폰트 재설정은 전 위젯 재배치를 부른다. 테마 전환 딜레이의 한 축이라
     # 처음 한 번만 건다.
     if not getattr(app, "_cb_font_set", False):
@@ -508,7 +521,13 @@ _ICON_SVG = {
 
 # 아이콘을 쓰는 논리 크기들. 24px 한 장만 만들면 150% 배율·큰 빈 상태
 # 아이콘(44px)에서 래스터가 확대돼 흐려진다 (#291 UX-19).
-_ICON_SIZES = (16, 20, 24, 32, 40, 48, 64, 96)
+# 실제로 쓰는 크기만 렌더링한다. 예전엔 아이콘마다 8장을 그려서
+# 테마 전환 때 내비+로고 6개 x 8장 = 48회 SVG 렌더가 딜레이였다.
+_ICON_SIZES = {
+    "logo": (16, 20, 24, 32, 48, 64),   # 제목표시줄·작업표시줄
+    "empty": (28, 44),                  # 빈 상태 라벨
+}
+_ICON_SIZES_DEFAULT = (20,)             # 내비 (iconSize 20 고정)
 
 
 def _device_pixel_ratio() -> float:
@@ -521,23 +540,26 @@ def _device_pixel_ratio() -> float:
 _ICON_CACHE: dict = {}
 
 
-def icon(key: str, color: str | None = None) -> QIcon:
+def icon(key: str, color: str | None = None, bg: str | None = None,
+         surface: str | None = None) -> QIcon:
     """Build a QIcon from an inline SVG, rendered per size and DPR.
 
     각 논리 크기를 화면 배율(DPR)만큼 큰 픽스맵으로 SVG에서 직접
     렌더링하고 devicePixelRatio를 표시해, 확대 없이 선명하게 보인다.
     """
     color = color or MUTED
-    cache_key = (key, color, BG, SURFACE, _device_pixel_ratio())
+    bg = bg or BG
+    surface = surface or SURFACE
+    cache_key = (key, color, bg, surface, _device_pixel_ratio())
     if cache_key in _ICON_CACHE:
         return _ICON_CACHE[cache_key]
     svg = "<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'>" + _ICON_SVG.get(
         key, _ICON_SVG["home"]
-    ).format(c=color, BG=BG, SURFACE=SURFACE) + "</svg>"
+    ).format(c=color, BG=bg, SURFACE=surface) + "</svg>"
     renderer = QSvgRenderer(QByteArray(svg.encode("utf-8")))
     ratio = _device_pixel_ratio()
     result = QIcon()
-    for size in _ICON_SIZES:
+    for size in _ICON_SIZES.get(key, _ICON_SIZES_DEFAULT):
         pixels = max(1, round(size * ratio))
         pixmap = QPixmap(pixels, pixels)
         pixmap.setDevicePixelRatio(ratio)
@@ -558,3 +580,20 @@ def icon_label(key: str, size: int = 44, color: str | None = None) -> QLabel:
     # 장식용 아이콘: 스크린 리더가 읽을 이름이 아니다.
     label.setAccessibleName("")
     return label
+
+
+_NAV_ICON_KEYS = ("home", "mistakes", "training", "stats", "settings")
+
+
+def prewarm() -> None:
+    """모든 테마의 스타일시트·아이콘을 미리 만들어 둔다.
+
+    창이 뜬 뒤 유휴 시간에 한 번 돌리면, 테마를 고르는 순간에는
+    캐시만 써서 전환이 즉시 끝난다. 현재 테마 토큰은 건드리지 않는다.
+    """
+    for name, (_title, pal) in THEMES.items():
+        stylesheet(name)
+        icon("logo", pal["ACCENT"], pal["BG"], pal["SURFACE"])
+        for key in _NAV_ICON_KEYS:
+            icon(key, pal["MUTED"], pal["BG"], pal["SURFACE"])
+            icon(key, "#ffffff", pal["BG"], pal["SURFACE"])
