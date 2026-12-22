@@ -406,6 +406,14 @@ QPushButton[variant="ghost"] {{
     color: {MUTED};
 }}
 QPushButton[variant="ghost"]:hover {{ color: {TEXT}; border-color: {ACCENT}; }}
+/* 위계 맨 아래: 테두리 없는 글자 버튼. 보조 행동이 주 행동과
+   같은 무게로 보이지 않게 한다. */
+QPushButton[variant="quiet"] {{
+    background: transparent; border: none; color: {MUTED};
+    padding: 6px 2px;
+}}
+QPushButton[variant="quiet"]:hover {{ color: {TEXT}; text-decoration: underline; }}
+QPushButton[variant="quiet"]:focus {{ border: none; padding: 6px 2px; color: {TEXT}; }}
 QPushButton[variant="ghost"]:focus {{ border: 2px solid {ACCENT_HI}; padding: 7px 15px; }}
 QPushButton[variant="primary"]:focus {{ border: 2px solid {WHITE}; padding: 7px 15px; }}
 QPushButton[variant="success"]:focus {{ border: 2px solid {WHITE}; padding: 7px 15px; }}
