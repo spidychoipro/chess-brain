@@ -169,7 +169,7 @@ class BoardStructureTests(unittest.TestCase):
         self.assertIn("LEGEND_HEIGHT", BOARD)
         self.assertIn("_draw_legend", function_names(BOARD))
         self.assertIn("_draw_badge", function_names(BOARD))
-        self.assertIn("방어 안 된 기물", BOARD)
+        self.assertIn("지켜주는 기물이 없는 기물", BOARD)
         self.assertIn("PIECE_FONT_FAMILIES", BOARD)
         self.assertIn("setFamilies", BOARD)
         # 위협 배지가 좌표(왼쪽 위)와 겹치는 옛 위치로 돌아가지 않는다.

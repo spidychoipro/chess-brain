@@ -51,7 +51,7 @@ FOCUS_RING = QColor("#c4d98d")
 # 보드 아래 범례 줄 높이. 표시가 겹쳐 무슨 뜻인지 모르는 문제를
 # 툴팁이 아니라 항상 보이는 범례로 푼다 (#291).
 LEGEND_HEIGHT = 22
-LEGEND = "× 방어 안 된 기물 · ! 체크 · 파란 테두리 마지막 수 · 점 이동 가능"
+LEGEND = "빨간 ×는 공격받는데 지켜주는 기물이 없는 기물, 빨간 !는 체크, 파란 테두리는 마지막 수, 점은 갈 수 있는 칸, 점선은 지금 칸입니다."
 # 폰트 폴백 (#291): 고정 폰트 하나만 쓰면 없는 환경에서 글리프가 깨진다.
 PIECE_FONT_FAMILIES = ["Segoe UI Symbol", "Noto Sans Symbols 2", "DejaVu Sans"]
 UI_FONT_FAMILIES = ["Segoe UI", "Malgun Gothic", "Apple SD Gothic Neo", "sans-serif"]
@@ -112,7 +112,7 @@ class ChessBoard(QWidget):
             "방향키로 칸을 이동하고 Enter 또는 Space로 기물을 선택하거나 "
             "이동합니다. Esc로 선택을 취소하고, 기물을 끌어다 놓거나 "
             "킹을 고른 뒤 룩을 눌러 캐슬링할 수도 있어요. " + LEGEND)
-        self.setToolTip(LEGEND)
+        # 범례는 보드 아래에 항상 그린다. 툴팁까지 띄우면 같은 글이 겹친다.
 
     # -- api ---------------------------------------------------------------
 
@@ -426,6 +426,26 @@ class ChessBoard(QWidget):
                           radius * 2, radius * 2),
                    Qt.AlignCenter, text)
 
+    def _legend_text(self) -> str:
+        """지금 보드에 실제로 있는 표시만 설명한다.
+
+        없는 표시까지 적어 두면 범례와 화면이 어긋나 보인다.
+        """
+        parts = []
+        if self.threat_squares():
+            parts.append("빨간 × 지켜주는 기물 없음")
+        if self.board.is_check():
+            parts.append("빨간 ! 체크")
+        if self._last_move:
+            parts.append("파란 테두리 마지막 수")
+        if self._selected is not None:
+            parts.append("노란 칸 고른 기물")
+        if self._legal_targets:
+            parts.append("점 갈 수 있는 칸")
+        if self._cursor is not None and self.hasFocus():
+            parts.append("점선 지금 칸")
+        return "   ".join(parts)
+
     def _draw_legend(self, p, s, ox, oy) -> None:
         """보드 아래 범례 줄. 좁으면 말줄임으로 줄인다."""
         font = _font(UI_FONT_FAMILIES, 11)
@@ -433,7 +453,7 @@ class ChessBoard(QWidget):
         p.setPen(QPen(LEGEND_TEXT))
         width = max(0.0, s * 8)
         text = QFontMetrics(font).elidedText(
-            LEGEND, Qt.TextElideMode.ElideRight, int(width))
+            self._legend_text(), Qt.TextElideMode.ElideRight, int(width))
         p.drawText(QRectF(ox, oy + s * 8 + 2, width, LEGEND_HEIGHT - 2),
                    Qt.AlignLeft | Qt.AlignVCenter, text)
 
