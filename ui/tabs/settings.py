@@ -885,18 +885,33 @@ class SettingsTab(QWidget):
     def _theme_changed(self, _index):
         if getattr(self, "_loading", False):
             return
+        import time
+        started = time.perf_counter()
         name = theme.normalize_theme(self.cb_theme.currentData())
         app = QApplication.instance()
         if app is not None:
             theme.apply(app, name)
+        applied = time.perf_counter()
         window = self.window()
         refresh = getattr(window, "refresh_theme_chrome", None)
         if callable(refresh):
             refresh()
+        chrome = time.perf_counter()
+        stats = theme.LAST_APPLY_STATS
+        # 사용자가 콘솔(run-dev)에서 바로 확인하는 전환 시간 로그.
+        # paint는 다음 이벤트 루프까지 = 실제 화면 반영까지의 시간.
+        def _log_paint():
+            print(f"[theme] {name} apply={(applied-started)*1000:.1f}ms "
+                  f"chrome={(chrome-applied)*1000:.1f}ms "
+                  f"paint={(time.perf_counter()-started)*1000:.1f}ms "
+                  f"숨은페이지={stats.get('detached_pages', 0)} "
+                  f"제외위젯={stats.get('detached_widgets', 0)}",
+                  flush=True)
+        QTimer.singleShot(0, _log_paint)
         # 저장은 화면이 먼저 바뀐 뒤로 미룬다. 파일 읽고 쓰기가 전환
         # 딜레이로 느껴지지 않게. config_saved를 쏘면 전 화면
         # 새로고침(_refresh_all)이 돌아 굼떠지므로 쏘지 않는다.
-        QTimer.singleShot(0, lambda: self._persist_fields(
+        QTimer.singleShot(300, lambda: self._persist_fields(
             {"ui.theme": name},
             f"테마를 '{theme.THEMES[name][0]}'로 바꿨어요.",
             emit_saved=False))

@@ -8,7 +8,7 @@ from __future__ import annotations
 from PySide6.QtCore import QByteArray, Qt
 from PySide6.QtGui import QFont, QGuiApplication, QIcon, QPainter, QPixmap
 from PySide6.QtSvg import QSvgRenderer
-from PySide6.QtWidgets import QFrame, QLabel, QWidget
+from PySide6.QtWidgets import QFrame, QLabel, QStackedWidget, QWidget
 
 # -- tokens -----------------------------------------------------------------
 BG = "#141a12"
@@ -415,8 +415,46 @@ def ui_font(point_size: int = 10) -> QFont:
     return font
 
 
+LAST_APPLY_STATS: dict = {}
+
+
+def _detach_hidden_pages(app):
+    """숨은 스택 페이지를 잠시 떼어 스타일 재적용 대상에서 뺀다.
+
+    app.setStyleSheet는 숨은 탭까지 전부 repolish한다. 미리 만든 탭
+    4개(위젯 수백 개)가 전환 딜레이의 본체라 보이는 화면만 먼저
+    칠한다. 다시 붙인 페이지는 다음에 열릴 때 새 테마로 polish된다.
+    QTabWidget 내부 스택은 탭바와 어긋날 수 있어 건드리지 않는다.
+    """
+    detached = []
+    try:
+        tops = list(app.topLevelWidgets())
+    except Exception:
+        return detached
+    for top in tops:
+        for stack in top.findChildren(QStackedWidget):
+            if type(stack.parent()).__name__ == "QTabWidget":
+                continue
+            current = stack.currentWidget()
+            for index in range(stack.count() - 1, -1, -1):
+                page = stack.widget(index)
+                if page is not current:
+                    stack.removeWidget(page)
+                    detached.append((stack, index, page, current))
+    return detached
+
+
+def _reattach_pages(detached) -> None:
+    for stack, index, page, current in reversed(detached):
+        stack.insertWidget(index, page)
+        if current is not None:
+            stack.setCurrentWidget(current)
+
+
 def apply(app, name=None) -> str:
     """테마를 즉시 적용하고 정규화된 테마 이름을 돌려준다."""
+    import time
+    started = time.perf_counter()
     global _current_theme
     _current_theme = normalize_theme(name)
     # 새로 만드는 아이콘도 현재 테마 색을 쓰게 토큰을 맞춘다.
@@ -432,11 +470,20 @@ def apply(app, name=None) -> str:
             pass
         for w in tops:
             w.setUpdatesEnabled(False)
+        detached = _detach_hidden_pages(app)
         try:
             app.setStyleSheet(stylesheet(_current_theme))
         finally:
+            _reattach_pages(detached)
             for w in tops:
                 w.setUpdatesEnabled(True)
+        LAST_APPLY_STATS.clear()
+        LAST_APPLY_STATS.update(
+            ms=(time.perf_counter() - started) * 1000,
+            detached_pages=len(detached),
+            detached_widgets=sum(
+                len(page.findChildren(QWidget)) + 1
+                for _s, _i, page, _c in detached))
         app._cb_theme_applied = _current_theme
     # 폰트 재설정은 전 위젯 재배치를 부른다. 테마 전환 딜레이의 한 축이라
     # 처음 한 번만 건다.

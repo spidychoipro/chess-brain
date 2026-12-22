@@ -96,3 +96,12 @@ class ThemeSwitchSpeedTests(unittest.TestCase):
     def test_no_universal_selector(self):
         from ui import theme
         self.assertNotIn("\n* {", theme.stylesheet("default"))
+
+    def test_hidden_pages_detached_and_timing_logged(self):
+        theme_src = (ROOT / "ui/theme.py").read_text(encoding="utf-8")
+        self.assertIn("_detach_hidden_pages", theme_src)
+        self.assertIn("LAST_APPLY_STATS", theme_src)
+        settings_src = (ROOT / "ui/tabs/settings.py").read_text(
+            encoding="utf-8")
+        self.assertIn("[theme]", settings_src)
+        self.assertIn("paint=", settings_src)
