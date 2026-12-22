@@ -28,7 +28,7 @@ GRADE_LABELS = {"best": "최선", "good": "좋음", "safe": "안전",
                 "unsafe": "위험", "unknown": "미측정"}
 
 THREAT_OPTIONS = [
-    ("", "1단계 · 상대 위협을 먼저 고르세요"),
+    ("", "골라주세요"),
     ("check", "체크를 당하고 있어요"),
     ("mate", "메이트 위협이 있어요"),
     ("capture", "기물이 잡힐 위협이 있어요"),
@@ -38,11 +38,11 @@ THREAT_OPTIONS = [
 THREAT_LABELS = dict(THREAT_OPTIONS)
 
 CAUSE_OPTIONS = [
-    ("", "3단계 · 실전에서 왜 틀렸나요?"),
-    ("missed", "못 봤다"),
-    ("misjudged", "봤지만 판단 착오"),
-    ("time", "시간 부족"),
-    ("mouse", "마우스 실수"),
+    ("", "골라주세요"),
+    ("missed", "못 봤어요"),
+    ("misjudged", "봤지만 괜찮은 줄 알았어요"),
+    ("time", "시간이 부족했어요"),
+    ("mouse", "마우스 실수였어요"),
 ]
 CAUSE_LABELS = dict(CAUSE_OPTIONS)
 
