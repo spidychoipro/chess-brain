@@ -22,6 +22,7 @@ from PySide6.QtWidgets import (
     QMessageBox,
     QProgressBar,
     QPushButton,
+    QSizePolicy,
     QStackedWidget,
     QVBoxLayout,
     QWidget,
@@ -141,12 +142,18 @@ class MainWindow(QMainWindow):
         self.lbl_sub = theme.label("", role="small")
         # 부제·동기화 문구는 헤더에서 제일 먼저 줄어들어야 버튼이 안 잘린다.
         self.lbl_sub.setMinimumWidth(0)
+        # 긴 문구가 최소 너비를 밀어 올리면 진행바·버튼과 겹친다.
+        # 헤더 문구는 남는 공간만큼만 차지하고 잘리는 쪽이 맞다.
+        self.lbl_sub.setSizePolicy(QSizePolicy.Policy.Ignored,
+                                   QSizePolicy.Policy.Preferred)
         self.lbl_sync = theme.label("대국 확인 중…", role="small")
         # 긴 경고/진단 문구가 헤더에서 겹치지 않게 한 줄로 줄이고
         # 전체 문구는 툴팁으로 보여준다.
         self.lbl_sync.setWordWrap(False)
-        self.lbl_sync.setMaximumWidth(520)
+        self.lbl_sync.setMaximumWidth(360)
         self.lbl_sync.setMinimumWidth(0)
+        self.lbl_sync.setSizePolicy(QSizePolicy.Policy.Ignored,
+                                    QSizePolicy.Policy.Preferred)
         self.lbl_sync.setAccessibleName("동기화 상태")
         # 잘린 문구는 툴팁만이 아니라 '상세' 버튼으로도 볼 수 있어야
         # 한다 (키보드·터치에서는 툴팁이 닿지 않는다, #291 UX-08).
@@ -158,7 +165,10 @@ class MainWindow(QMainWindow):
         self.btn_sync_detail.clicked.connect(self._show_sync_detail)
         self.progress = QProgressBar()
         self.progress.setObjectName("HeaderProgress")
-        self.progress.setFixedWidth(150)
+        self.progress.setMinimumWidth(56)
+        self.progress.setMaximumWidth(150)
+        self.progress.setSizePolicy(QSizePolicy.Policy.Expanding,
+                                    QSizePolicy.Policy.Fixed)
         self.progress.setRange(0, 0)
         self.progress.setVisible(False)
         self.progress.setAccessibleName("동기화 진행")
@@ -200,6 +210,12 @@ class MainWindow(QMainWindow):
             "새로고침", lambda: self._refresh_all())
         self.btn_overflow.setMenu(overflow_menu)
         self.btn_overflow.setVisible(False)
+        # 문구 라벨이 줄어드는 만큼 버튼이 늘어나지 않게 한다.
+        for button in (self.btn_sync_detail, self.btn_cancel,
+                       self.btn_history_download, self.btn_update,
+                       self.btn_refresh, self.btn_overflow):
+            button.setSizePolicy(QSizePolicy.Policy.Fixed,
+                                 QSizePolicy.Policy.Fixed)
         self._header_layout = header_layout
         header_layout.addWidget(glyph)
         header_layout.addWidget(brand)
@@ -281,29 +297,31 @@ class MainWindow(QMainWindow):
     def _apply_responsive(self, width: int) -> None:
         """좁은 창에서는 사이드바·헤더를 접어 본문과 버튼을 지킨다.
 
-        1024px 미만: 사이드바 아이콘만 + 브랜드/부제 숨김.
+        1180px 미만: 사이드바 아이콘만 + 브랜드/부제 숨김.
         860px 미만: 헤더 버튼을 '더보기' 메뉴로 접고 동기화 문구를
         더 줄인다 (150% 배율·분할 화면, #291 UX-16).
+        기본 창 1080px에서도 사이드바 190px를 유지하면 본문이
+        잘렸다 (2026-12-22 실기기). 접힘 기준을 기본 창보다 넓게 둔다.
         """
         if not hasattr(self, "btn_overflow"):  # 생성자 안 resize()가 먼저 온다
             return
-        compact = width < 1024
+        compact = width < 1180
         narrow = width < 860
         if (compact, narrow) == (getattr(self, "_compact", None),
                                   getattr(self, "_narrow", None)):
             return
         self._compact = compact
         self._narrow = narrow
-        self.nav.setFixedWidth(72 if compact else 190)
+        self.nav.setFixedWidth(72 if narrow else 160 if compact else 190)
         for i, (title, _key) in enumerate(PAGES):
             item = self.nav.item(i)
-            item.setText("" if compact else title)
+            item.setText("" if narrow else title)
             item.setToolTip(title)
         self.brand.setVisible(not compact)
         self.lbl_sub.setVisible(not compact)
         self.lbl_sync.setMaximumWidth(
-            170 if narrow else 260 if compact else 520)
-        self.progress.setFixedWidth(60 if narrow else 80 if compact else 150)
+            150 if narrow else 240 if compact else 360)
+        self.progress.setMaximumWidth(64 if narrow else 96 if compact else 150)
         self._header_layout.setContentsMargins(
             12 if narrow else 20, 12, 12 if narrow else 20, 12)
         self._sync_header_actions()

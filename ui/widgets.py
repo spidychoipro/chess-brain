@@ -40,8 +40,10 @@ class FlowLayout(QLayout):
     def addItem(self, item):  # noqa: N802 - Qt name
         self._items.append(item)
 
-    def addWidget(self, widget):  # noqa: N802 - Qt name
-        self.addItem(QWidgetItem(widget))
+    # addWidget를 덮어쓰면 안 된다. 기본 QLayout.addWidget가 위젯을
+    # 레이아웃 부모로 reparent하고 QWidgetItem을 만들어 addItem을
+    # 부르는데, 직접 QWidgetItem만 만들면 부모 없는 위젯이 남아
+    # 레이아웃을 붙이는 순간 segfault로 앱이 닫힌다 (2026-12-22).
 
     def count(self):
         return len(self._items)

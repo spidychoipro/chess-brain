@@ -1,5 +1,5 @@
 """Group existing learning screens under the five product destinations."""
-from PySide6.QtCore import Signal
+from PySide6.QtCore import Qt, Signal
 from PySide6.QtWidgets import QFrame, QHBoxLayout, QListWidget, QListWidgetItem, QPushButton, QScrollArea, QTabWidget, QVBoxLayout, QWidget
 
 from core import curriculum, db
@@ -27,6 +27,9 @@ class TodayPage(QWidget):
         self.tabs = QTabWidget()
         self.home_scroll = QScrollArea()
         self.home_scroll.setWidgetResizable(True)
+        # 가로 스크롤로 숨기지 않는다. 본문이 창 너비에 맞춰 줄어야 한다.
+        self.home_scroll.setHorizontalScrollBarPolicy(
+            Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self.home_scroll.setFrameShape(QFrame.NoFrame)
         self.home_scroll.setWidget(self.home)
         self.tabs.addTab(self.home_scroll, "오늘 할 일")

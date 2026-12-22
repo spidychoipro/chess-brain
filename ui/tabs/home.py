@@ -3,7 +3,8 @@
 from __future__ import annotations
 
 from PySide6.QtCore import Signal
-from PySide6.QtWidgets import QGridLayout, QHBoxLayout, QPushButton, QVBoxLayout, QWidget
+from PySide6.QtWidgets import (
+    QGridLayout, QHBoxLayout, QPushButton, QSizePolicy, QVBoxLayout, QWidget)
 
 from core import config as cfg_mod
 from core import coach, db, home_state
@@ -13,11 +14,21 @@ from ui import theme
 
 def _stat_card(big: str, caption: str) -> QWidget:
     card = theme.card(flat=True)
+    # 좁은 창에서 카드 4개가 오른쪽으로 잘리지 않게 카드와 글자가
+    # 함께 줄어들 수 있어야 한다 (2026-12-22 실기기 잘림).
+    card.setMinimumWidth(0)
+    card.setSizePolicy(QSizePolicy.Policy.Expanding,
+                       QSizePolicy.Policy.Preferred)
     lay = QVBoxLayout(card)
     lay.setContentsMargins(10, 8, 10, 8)
     lay.setSpacing(4)
-    lay.addWidget(theme.label(big, role="h2"))
-    lay.addWidget(theme.label(caption, role="caption"))
+    number = theme.label(big, role="h2")
+    number.setMinimumWidth(0)
+    text = theme.label(caption, role="caption")
+    text.setWordWrap(True)
+    text.setMinimumWidth(0)
+    lay.addWidget(number)
+    lay.addWidget(text)
     return card
 
 
@@ -55,6 +66,7 @@ class HomeTab(QWidget):
         self.lbl_reason = theme.label("", role="muted")
         self.lbl_reason.setWordWrap(True)
         self.lbl_time = theme.label("", role="small")
+        self.lbl_time.setWordWrap(True)
         self.lbl_personal = theme.label("", role="small")
         self.lbl_personal.setWordWrap(True)
         self._session_items = []
@@ -76,10 +88,12 @@ class HomeTab(QWidget):
         self.btn_bot.setToolTip("봇과 둔 대국만 Stockfish로 분석합니다.")
         self.btn_all.setToolTip("아직 분석하지 않은 모든 대국을 분석합니다.")
 
-        actions = QHBoxLayout()
-        actions.setSpacing(8)
+        # 버튼 4개를 한 줄에 고정하면 좁은 창에서 오른쪽 버튼이 잘린다.
+        # 모자라면 다음 줄로 넘긴다.
+        from ui.widgets import FlowLayout
+
+        actions = FlowLayout(spacing=8)
         actions.addWidget(self.btn_import)
-        actions.addStretch(1)
         actions.addWidget(self.btn_human)
         actions.addWidget(self.btn_bot)
         actions.addWidget(self.btn_all)
@@ -111,13 +125,16 @@ class HomeTab(QWidget):
         self.btn_setup_dismiss.setToolTip("이 안내를 다시 보지 않습니다.")
         setup_header.addWidget(self.btn_setup_dismiss)
         setup.addLayout(setup_header)
-        setup.addWidget(
-            theme.label(
-                "PGN 파일을 가져오면 기보 연습을 바로 시작할 수 있어요. "
-                "실수 분석까지 마치면 오늘 세션을 만들 수 있어요. 분석 설정은 선택 사항이에요.",
-                role="muted",
-            )
+        # 줄바꿈이 없으면 이 한 줄이 화면 최소 너비를 900px 넘게
+        # 밀어 올려 좁은 창에서 오른쪽이 통째로 잘린다.
+        setup_note = theme.label(
+            "PGN 파일을 가져오면 기보 연습을 바로 시작할 수 있어요. "
+            "실수 분석까지 마치면 오늘 세션을 만들 수 있어요. 분석 설정은 선택 사항이에요.",
+            role="muted",
         )
+        setup_note.setWordWrap(True)
+        setup_note.setMinimumWidth(0)
+        setup.addWidget(setup_note)
         self.btn_setup_pgn = QPushButton("PGN 파일 선택")
         self.btn_setup_sf = QPushButton("분석 설정")
         self.btn_setup_import = QPushButton("세션 시작")
@@ -136,7 +153,7 @@ class HomeTab(QWidget):
         self.lbl_empty.setWordWrap(True)
 
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(32, 24, 32, 24)
+        layout.setContentsMargins(20, 20, 20, 20)
         layout.setSpacing(20)
         layout.addWidget(theme.label("오늘", role="h1"))
         self.lbl_free = theme.label(FREE_CORE_NOTICE, role="small")

@@ -6,6 +6,14 @@ from typing import Any, Callable, Dict
 
 from PySide6.QtCore import QThread, Signal
 
+# 실행 중인 워커를 스레드가 완전히 끝날 때까지 살려 둔다.
+# ended 신호는 run() 안에서 나가므로, 그 슬롯이 참조를 None으로
+# 지우면 QThread 객체가 스레드 종료 전에 파괴돼
+# "QThread: Destroyed while thread is still running"으로 앱 전체가
+# abort 된다 (실기기 자동 종료, 2026-12-22). 참조를 어디서 지우든
+# finished까지는 이 집합이 붙잡는다.
+_LIVE_WORKERS: set = set()
+
 
 class PipelineWorker(QThread):
     message = Signal(str)
@@ -19,6 +27,14 @@ class PipelineWorker(QThread):
         super().__init__()
         self._fn = fn
         self._kwargs = kwargs
+        self._retained = False
+
+    def start(self, *args: Any, **kwargs: Any) -> None:  # noqa: D102
+        if not self._retained:
+            self._retained = True
+            _LIVE_WORKERS.add(self)
+            self.finished.connect(lambda: _LIVE_WORKERS.discard(self))
+        super().start(*args, **kwargs)
 
     def run(self) -> None:  # noqa: D401 - Qt entry point
         def report(value):
