@@ -25,6 +25,128 @@ def _is_dark(hex_color: str) -> bool:
     return (0.299 * r + 0.587 * g + 0.114 * b) < 128
 
 
+_taskbar_hicons: list = []
+
+
+def apply_taskbar_identity(window) -> None:
+    """작업표시줄 버튼 아이콘을 앱 아이콘으로 강제한다 (Windows).
+
+    run-dev는 python.exe로 도는데, 프로세스에 AppUserModelID만 걸고
+    그 ID에 연결된 바로가기/아이콘 리소스가 없으면 Windows는 작업표시줄
+    버튼에 기본 창 아이콘을 쓴다. Qt setWindowIcon(제목표시줄)은 먹어도
+    작업표시줄은 안 바뀌었다 (2026-12-22, PR #315로도 동일).
+    그래서 창 속성스토어에 RelaunchIconResource/Command/DisplayName을
+    직접 등록하고, WM_SETICON으로 .ico HICON도 직접 건다.
+    """
+    import sys
+
+    if sys.platform != "win32":
+        return
+    try:
+        import ctypes
+        from ctypes import wintypes
+        from pathlib import Path
+
+        hwnd = int(window.winId())
+        if not hwnd:
+            return
+
+        root = Path(__file__).resolve().parent.parent
+        ico = root / "assets" / "chess-brain.ico"
+        frozen = bool(getattr(sys, "frozen", False))
+        if frozen or not ico.exists():
+            icon_resource = f"{sys.executable},0"
+        else:
+            icon_resource = f"{ico},0"
+        if frozen:
+            relaunch = f'"{sys.executable}"'
+        else:
+            relaunch = f'"{sys.executable}" "{root / "main.py"}"'
+
+        class GUID(ctypes.Structure):
+            _fields_ = [("Data1", wintypes.DWORD), ("Data2", wintypes.WORD),
+                        ("Data3", wintypes.WORD),
+                        ("Data4", ctypes.c_ubyte * 8)]
+
+        def guid(text: str) -> GUID:
+            parts = text.strip("{}").split("-")
+            tail = bytes.fromhex(parts[3] + parts[4])
+            return GUID(int(parts[0], 16), int(parts[1], 16),
+                        int(parts[2], 16),
+                        (ctypes.c_ubyte * 8)(*tail))
+
+        class PROPERTYKEY(ctypes.Structure):
+            _fields_ = [("fmtid", GUID), ("pid", wintypes.DWORD)]
+
+        class PROPVARIANT(ctypes.Structure):
+            _fields_ = [("vt", wintypes.WORD), ("r1", wintypes.WORD),
+                        ("r2", wintypes.WORD), ("r3", wintypes.WORD),
+                        ("ptr", ctypes.c_void_p),
+                        ("extra", ctypes.c_void_p)]
+
+        # PKEY_AppUserModel_* (fmtid 공통, pid: 2=Command 3=Icon 4=Name 5=ID)
+        fmtid = "{9F4C2855-9F79-4B39-A8D0-E1D42DE1D5F3}"
+        props = [
+            (5, "spidychoipro.chess-brain"),
+            (3, icon_resource),
+            (2, relaunch),
+            (4, "chess-brain"),
+        ]
+        store = ctypes.c_void_p()
+        iid = guid("{886D8EEB-8CF2-4446-8D02-CDBA1DBDCF99}")
+        shell32 = ctypes.windll.shell32
+        shell32.SHGetPropertyStoreForWindow.argtypes = [
+            wintypes.HWND, ctypes.POINTER(GUID),
+            ctypes.POINTER(ctypes.c_void_p)]
+        shell32.SHGetPropertyStoreForWindow.restype = ctypes.c_long
+        if shell32.SHGetPropertyStoreForWindow(
+                wintypes.HWND(hwnd), ctypes.byref(iid),
+                ctypes.byref(store)) == 0 and store.value:
+            vtable = ctypes.cast(
+                store.value, ctypes.POINTER(ctypes.c_void_p)).contents
+            funcs = ctypes.cast(
+                vtable, ctypes.POINTER(ctypes.c_void_p * 8)).contents
+            set_value = ctypes.WINFUNCTYPE(
+                ctypes.c_long, ctypes.c_void_p,
+                ctypes.POINTER(PROPERTYKEY),
+                ctypes.POINTER(PROPVARIANT))(funcs[6])
+            commit = ctypes.WINFUNCTYPE(
+                ctypes.c_long, ctypes.c_void_p)(funcs[7])
+            release = ctypes.WINFUNCTYPE(
+                ctypes.c_ulong, ctypes.c_void_p)(funcs[2])
+            keepalive = []
+            for pid, value in props:
+                buf = ctypes.create_unicode_buffer(value)
+                keepalive.append(buf)
+                key = PROPERTYKEY(guid(fmtid), pid)
+                var = PROPVARIANT(31, 0, 0, 0,  # VT_LPWSTR
+                                  ctypes.cast(buf, ctypes.c_void_p), None)
+                set_value(store, ctypes.byref(key), ctypes.byref(var))
+            commit(store)
+            release(store)
+
+        # 벨트+멜빵: .ico HICON을 WM_SETICON으로 직접 건다.
+        if ico.exists():
+            user32 = ctypes.windll.user32
+            user32.LoadImageW.argtypes = [
+                wintypes.HINSTANCE, wintypes.LPCWSTR, wintypes.UINT,
+                ctypes.c_int, ctypes.c_int, wintypes.UINT]
+            user32.LoadImageW.restype = wintypes.HANDLE
+            user32.SendMessageW.argtypes = [
+                wintypes.HWND, wintypes.UINT,
+                ctypes.c_size_t, ctypes.c_ssize_t]
+            user32.SendMessageW.restype = ctypes.c_ssize_t
+            for size, which in ((32, 1), (16, 0)):  # ICON_BIG, ICON_SMALL
+                hicon = user32.LoadImageW(
+                    None, str(ico), 1, size, size, 0x10)  # IMAGE_ICON|FROMFILE
+                if hicon:
+                    _taskbar_hicons.append(hicon)
+                    user32.SendMessageW(
+                        wintypes.HWND(hwnd), 0x0080, which, hicon)
+    except Exception:
+        pass
+
+
 def apply_modern_window(window, palette=None) -> None:
     import sys
 

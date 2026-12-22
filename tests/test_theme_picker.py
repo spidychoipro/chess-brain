@@ -176,3 +176,17 @@ class WindowIconTests(unittest.TestCase):
             text = (ROOT / rel).read_text(encoding="utf-8")
             self.assertIn("theme.window_icon()", text)
             self.assertNotIn('setWindowIcon(theme.icon("logo"', text)
+
+
+class TaskbarIdentityTests(unittest.TestCase):
+    def test_relaunch_icon_registered_on_window(self):
+        # PR #315(물리 크기 QIcon) 후에도 작업표시줄은 기본 아이콘이었다.
+        # AUMID에 연결된 아이콘 리소스가 없어서이므로 창 속성스토어에
+        # RelaunchIconResource를 등록해야 한다 (2026-12-22).
+        src = (ROOT / "ui/window_style.py").read_text(encoding="utf-8")
+        self.assertIn("SHGetPropertyStoreForWindow", src)
+        self.assertIn("9F4C2855-9F79-4B39-A8D0-E1D42DE1D5F3", src)
+        self.assertIn("chess-brain.ico", src)
+        self.assertIn("0x0080", src)  # WM_SETICON
+        main = (ROOT / "main.py").read_text(encoding="utf-8")
+        self.assertIn("apply_taskbar_identity(window)", main)
