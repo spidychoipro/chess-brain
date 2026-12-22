@@ -438,12 +438,8 @@ class ChessBoard(QWidget):
             parts.append("빨간 ! 체크")
         if self._last_move:
             parts.append("파란 테두리 마지막 수")
-        if self._selected is not None:
-            parts.append("노란 칸 고른 기물")
-        if self._legal_targets:
-            parts.append("점 갈 수 있는 칸")
-        if self._cursor is not None and self.hasFocus():
-            parts.append("점선 지금 칸")
+        # 고른 칸·갈 수 있는 점·키보드 커서는 체스 화면의 관습이라
+        # 범례에 또 적지 않는다. 적을수록 기호 사전처럼 보인다.
         return "   ".join(parts)
 
     def _draw_legend(self, p, s, ox, oy) -> None:

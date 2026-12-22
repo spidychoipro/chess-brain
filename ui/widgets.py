@@ -23,6 +23,23 @@ def _uci_of(fen: str, san: str) -> Optional[str]:
         return None
 
 
+def _last_context_san(context_sans: str) -> str:
+    """이전 기보 문자열에서 상대가 방금 둔 수만 꺼낸다.
+
+    국면만 던지면 왜 여기까지 왔는지 이야기가 없다. 마지막 수 하나면
+    복습 화면에서 맥락이 잡힌다. 형식이 어긋나면 빈 문자열.
+    """
+    tokens = (context_sans or "").split()
+    if not tokens:
+        return ""
+    last = tokens[-1].rsplit(".", 1)[-1]
+    if last in ("1-0", "0-1", "1/2-1/2", "*"):
+        return ""
+    if not last or not (last[0].isalpha() or last.startswith("O-O")):
+        return ""
+    return last
+
+
 class FlowLayout(QLayout):
     """너비가 모자라면 다음 줄로 넘기는 버튼 행 레이아웃.
 
@@ -604,8 +621,8 @@ class ReviewPanel(QWidget):
         self._move_grade = ""
         self._chosen_san = ""
         self._empty = False
+        # 창 제목과 같은 제목을 본문에 또 쓰지 않는다. 점수만 남긴다.
         header = QHBoxLayout()
-        header.addWidget(theme.label(title, role="h1"))
         self.lbl_score = theme.label("", role="small")
         header.addWidget(self.lbl_score, 1, Qt.AlignRight)
         self.progress = QProgressBar()
@@ -617,12 +634,11 @@ class ReviewPanel(QWidget):
         self.board.moveMade.connect(self._on_move)
         self.lbl_step = theme.label("", role="caption")
         self.lbl_section = theme.label("", role="caption")
-        self.lbl_turn = QLabel("")
+        self.lbl_turn = theme.label("", role="small")
         self.lbl_turn.setWordWrap(True)
         self.lbl_prompt = theme.label("", role="h2")
         self.lbl_context = theme.label("", role="muted")
         self.lbl_context.setObjectName("ReviewNotation")
-        self.lbl_turn.setObjectName("ReviewTurn")
         self.lbl_feedback = theme.label("", role="h2")
         self.lbl_reason = theme.label("", role="muted")
         self.board.illegalMove.connect(self._set_reason)
@@ -636,7 +652,7 @@ class ReviewPanel(QWidget):
         self.btn_next.setProperty("variant", "primary")
         self.btn_next.clicked.connect(self._after_feedback)
         self.btn_retry = QPushButton("다시 풀어보기")
-        self.btn_retry.setProperty("variant", "primary")
+        self.btn_retry.setProperty("variant", "ghost")
         self.btn_retry.clicked.connect(self._show_current)
         self.btn_explore = QPushButton("다른 수 둬보기")
         self.btn_explore.setProperty("variant", "quiet")
@@ -647,7 +663,8 @@ class ReviewPanel(QWidget):
             "먼저 답하거나 정답을 확인한 뒤에 열립니다. "
             "피드백 전에 엔진 비교로 정답을 보는 길을 막기 위해서예요.")
         self.btn_explore.clicked.connect(self._open_explore)
-        self.btn_hint = QPushButton("힌트 보기")  # 보조 행동: 채운 버튼
+        self.btn_hint = QPushButton("힌트 보기")
+        self.btn_hint.setProperty("variant", "primary")
         self.btn_hint.clicked.connect(self._show_hint)
         self.lbl_hint = theme.label("", role="small")
         self.lbl_hint.setWordWrap(True)
@@ -660,7 +677,7 @@ class ReviewPanel(QWidget):
         self.btn_confidence.setProperty("variant", "quiet")
         self.btn_confidence.setCheckable(True)
         self.btn_confidence.toggled.connect(self._toggle_confidence)
-        self.btn_context = QPushButton("이전 기보 보기")
+        self.btn_context = QPushButton("이전 기보")
         self.btn_context.setProperty("variant", "quiet")
         self.btn_context.setCheckable(True)
         self.btn_context.toggled.connect(self._toggle_context)
@@ -671,7 +688,7 @@ class ReviewPanel(QWidget):
         self.confidence.addItem("반반이에요", 0.5)
         self.confidence.addItem("확신해요", 0.9)
         self.confidence.currentIndexChanged.connect(self._on_confidence_chosen)
-        self.btn_give_up = QPushButton("다음에 다시 풀기")
+        self.btn_give_up = QPushButton("나중에 풀기")
         self.btn_give_up.setProperty("variant", "quiet")
         self.btn_give_up.clicked.connect(self._give_up)
         self.threat = QComboBox()
@@ -696,7 +713,9 @@ class ReviewPanel(QWidget):
         replay_layout = QVBoxLayout(self.replay)
         replay_layout.setContentsMargins(0, 0, 0, 0)
         self.btn_my_line = QPushButton("내 수와 상대 응수")
+        self.btn_my_line.setProperty("variant", "ghost")
         self.btn_best_line = QPushButton("추천 수 살펴보기")
+        self.btn_best_line.setProperty("variant", "ghost")
         self.btn_my_line.clicked.connect(lambda: self._start_replay(False))
         self.btn_best_line.clicked.connect(lambda: self._start_replay(True))
         replay_layout.addWidget(self.btn_my_line)
@@ -706,7 +725,9 @@ class ReviewPanel(QWidget):
         replay_layout.addWidget(self.lbl_replay)
         navigation = QHBoxLayout()
         self.btn_previous = QPushButton("← 이전 수")
+        self.btn_previous.setProperty("variant", "quiet")
         self.btn_step = QPushButton("다음 수 →")
+        self.btn_step.setProperty("variant", "quiet")
         self.btn_previous.clicked.connect(lambda: self._step_replay(-1))
         self.btn_step.clicked.connect(lambda: self._step_replay(1))
         navigation.addWidget(self.btn_previous)
@@ -718,15 +739,29 @@ class ReviewPanel(QWidget):
         side_layout = QVBoxLayout(side)
         side_layout.setContentsMargins(16, 2, 4, 0)
         side_layout.setSpacing(8)
-        for widget in (self.lbl_step, self.lbl_turn, self.lbl_prompt,
+        # 맨 위 한 줄: 어느 대국 몇 수째인지와 지금 단계만.
+        meta = QHBoxLayout()
+        meta.addWidget(self.lbl_section)
+        meta.addStretch(1)
+        meta.addWidget(self.lbl_step)
+        side_layout.addLayout(meta)
+        for widget in (self.lbl_prompt, self.lbl_turn,
                        self.lbl_threat_help, self.threat,
-                       self.btn_hint, self.lbl_hint,
-                       self.lbl_feedback, self.cause, self.lbl_reason,
+                       self.lbl_feedback, self.cause,
+                       self.btn_hint, self.lbl_hint, self.lbl_reason,
                        self.btn_candidates, self.lbl_candidates, self.replay,
-                       self.btn_retry, self.btn_explore, self.btn_next,
-                       self.lbl_section, self.btn_context, self.lbl_context,
-                       self.btn_confidence, self.lbl_confidence_help,
-                       self.confidence, self.btn_reveal, self.btn_give_up):
+                       self.btn_retry, self.btn_explore, self.btn_next):
+            side_layout.addWidget(widget)
+        # 보조 행동은 박스 더미가 아니라 글자 링크 한 줄로.
+        links = QHBoxLayout()
+        links.setSpacing(14)
+        for widget in (self.btn_context, self.btn_reveal,
+                       self.btn_confidence, self.btn_give_up):
+            links.addWidget(widget)
+        links.addStretch(1)
+        side_layout.addLayout(links)
+        for widget in (self.lbl_context, self.lbl_confidence_help,
+                       self.confidence):
             side_layout.addWidget(widget)
         side_layout.addStretch(1)
         scroll = QScrollArea()
@@ -781,12 +816,18 @@ class ReviewPanel(QWidget):
         self.board.set_interactive(True)
         position = chess.Board(item["fen"])
         source = {"human": "사람전", "bot": "봇전"}.get(item.get("source"), "")
-        mode = "연습이라 일정은 그대로예요" if self._is_practice(item) else ""
+        mode = "연습" if self._is_practice(item) else ""
         white_turn = bool(position.turn == chess.WHITE)
-        turn_text = "백 차례" if white_turn else "흑 차례"
-        glyph = "♔" if white_turn else "♚"
-        self.lbl_turn.setText(f"{glyph} {turn_text}입니다")
-        self.lbl_section.setText(f"{source} {position.fullmove_number}수째" + (f", {mode}" if mode else ""))
+        turn_text = "백 차례예요." if white_turn else "흑 차례예요."
+        last_san = _last_context_san(item.get("context_sans") or "")
+        if last_san:
+            turn_text += f" 상대는 방금 {last_san}를 뒀어요."
+        self.lbl_turn.setText(turn_text)
+        self.lbl_turn.show()
+        self.lbl_prompt.show()
+        self.lbl_section.setText(
+            f"{source} {position.fullmove_number}수째".strip()
+            + (" (연습)" if mode else ""))
         self.lbl_context.setText("이전 기보\n" + (item.get("context_sans") or "시작 국면"))
         if item.get("session_reason"):
             self.lbl_context.setText(self.lbl_context.text() + "\n오늘 세션: " + str(item["session_reason"]))
@@ -823,6 +864,7 @@ class ReviewPanel(QWidget):
         # 이미 정답을 본 뒤의 연습에서는 탐색을 허용한다. 그 외에는
         # 피드백이 나올 때까지 잠근다 (#286 UX-02).
         self.btn_explore.setEnabled(exposed)
+        self.btn_explore.setVisible(exposed)
         # #236: 실수 카드는 위협을 고르기 전에는 보드를 잠근다.
         threat_gate = self._is_learning_item(item) and not exposed
         self.lbl_threat_help.setVisible(threat_gate)
@@ -831,12 +873,10 @@ class ReviewPanel(QWidget):
         # 원인은 답한 뒤에만 묻는다. 처음부터 보이면 뭘 눌러야 할지 헷갈린다.
         self.cause.setVisible(False)
         self.cause.setEnabled(False)
-        self.lbl_step.setText(
-            "1단계/3 상대가 노리는 것" if threat_gate
-            else "보드에서 수를 두세요")
+        self.lbl_step.setText("1/3단계" if threat_gate else "")
         self.lbl_context.hide()
         self.btn_context.setChecked(False)
-        self.btn_context.setText("이전 기보 보기")
+        self.btn_context.setText("이전 기보")
         self.btn_context.show()
         self.confidence.hide()
         self.lbl_confidence_help.hide()
@@ -871,9 +911,11 @@ class ReviewPanel(QWidget):
         self.board.set_position(chess.STARTING_FEN)
         self.board.set_interactive(False)
         self.lbl_section.setText("")
+        self.lbl_step.setText("")
         self.lbl_turn.setText("")
-        self.lbl_turn.setStyleSheet("")
+        self.lbl_turn.hide()
         self.lbl_prompt.setText("지금 복습할 문제가 없어요")
+        self.lbl_prompt.show()
         theme.set_state(self.lbl_feedback, "muted")
         self._set_feedback("")
         self.lbl_context.setText(
@@ -881,7 +923,8 @@ class ReviewPanel(QWidget):
             "대국을 가져와 분석하면 놓친 수가 복습 문제로 쌓입니다.")
         self._set_reason("")
         self._set_hint("")
-        for widget in (self.lbl_threat_help, self.threat,
+        self.lbl_context.show()
+        for widget in (self.lbl_threat_help, self.threat, self.btn_context,
                        self.lbl_confidence_help, self.confidence, self.btn_hint,
                        self.btn_reveal, self.btn_give_up, self.cause,
                        self.btn_candidates, self.lbl_candidates,
@@ -941,7 +984,7 @@ class ReviewPanel(QWidget):
 
     def _toggle_context(self, on):
         self.lbl_context.setVisible(bool(on))
-        self.btn_context.setText("이전 기보 접기" if on else "이전 기보 보기")
+        self.btn_context.setText("기보 접기" if on else "이전 기보")
 
     def _toggle_confidence(self, on):
         self.confidence.setVisible(bool(on))
@@ -958,9 +1001,11 @@ class ReviewPanel(QWidget):
         actual_label = learning.THREAT_LABELS.get(actual, "기타")
         # 고른 즉시 맞았는지 알려준다. 정답을 본 뒤 바꿀 수 없게 잠근다.
         self.threat.setEnabled(False)
+        self.threat.hide()
+        self.lbl_threat_help.hide()
         self.board.set_interactive(True)
-        self.lbl_step.setText("2단계/3 안전한 수 두기")
-        self.lbl_prompt.setText("이제 안전한 수를 두세요")
+        self.lbl_step.setText("2/3단계")
+        self.lbl_prompt.setText("안전한 수를 두세요")
         if chosen == actual:
             verdict, state = f"✓ 맞아요! {actual_label}", "success"
         elif chosen == "unsure":
@@ -969,8 +1014,6 @@ class ReviewPanel(QWidget):
             verdict, state = f"✗ 아쉬워요. 실제 위협은 '{actual_label}'예요.", "danger"
         self._set_feedback(verdict)
         theme.set_state(self.lbl_feedback, state)
-        self.lbl_threat_help.setText(
-            "기물을 공짜로 주지 않으면 통과예요.")
         self._set_reason("")
 
     def _on_confidence_chosen(self, _index=0):
@@ -1057,7 +1100,7 @@ class ReviewPanel(QWidget):
         self.lbl_context.hide()
         self.lbl_threat_help.hide()
         self.threat.hide()
-        self.lbl_step.setText("3단계/3 왜 틀렸는지")
+        self.lbl_step.setText("3/3단계")
         self.lbl_prompt.setText("실전에서는 왜 틀렸을까요?")
         self.cause.setVisible(True)
         self.cause.setEnabled(True)
@@ -1211,8 +1254,9 @@ class ReviewPanel(QWidget):
         self.lbl_threat_help.hide()
         self.threat.hide()
         self.cause.hide()
-        self.lbl_step.setText("결과")
+        self.lbl_step.setText("")
         self.lbl_prompt.clear()
+        self.lbl_prompt.hide()
         # #239: 후보는 피드백 뒤에만, 접힌 상태로 연다.
         item = self.queue[0] if self.queue else {}
         candidates = self._engine_candidates(item) if item else []
@@ -1238,6 +1282,7 @@ class ReviewPanel(QWidget):
         self.btn_next.setFocus()
         # 피드백이 나온 뒤에야 탐색(엔진 비교)을 연다 (#286 UX-02).
         self.btn_explore.setEnabled(True)
+        self.btn_explore.show()
         self.btn_explore.setToolTip("이 국면에서 다른 수를 두어보고 엔진과 비교합니다.")
         self.replay.setVisible(self._type(self.queue[0]) == "mistake" and bool(self._target(self.queue[0])))
         self.btn_previous.setEnabled(False)
