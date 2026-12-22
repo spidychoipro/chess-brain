@@ -103,6 +103,21 @@ class ThemeSwitchSpeedTests(unittest.TestCase):
         for name in theme.THEMES:
             self.assertIn(name, theme._SHEET_CACHE)
 
+    def test_hidden_drain_does_not_block_first_paint(self):
+        # 첫 전환 paint 727/643ms (2026-12-22 Windows): 숨은 위젯
+        # drain이 singleShot(0)로 첫 paint와 경쟁하면 안 된다.
+        from ui import theme
+        self.assertGreaterEqual(theme._DRAIN_DELAY_MS, 300)
+        self.assertGreaterEqual(theme._DRAIN_INTERVAL_MS, 16)
+        self.assertLessEqual(theme._DRAIN_SLICE_S, 0.004)
+        src = (ROOT / "ui/theme.py").read_text(encoding="utf-8")
+        self.assertNotIn("singleShot(0, lambda: _drain_stale", src)
+        self.assertIn("def prewarm_async", src)
+        main_src = (ROOT / "ui/main.py").read_text(encoding="utf-8")
+        self.assertIn("theme.prewarm_async", main_src)
+        ws = (ROOT / "ui/window_style.py").read_text(encoding="utf-8")
+        self.assertIn("_mica_applied", ws)
+
     def test_no_universal_selector(self):
         from ui import theme
         self.assertNotIn("\n* {", theme.stylesheet("default"))
