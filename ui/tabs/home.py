@@ -31,6 +31,7 @@ def _stat_card(big: str, caption: str) -> QWidget:
     text.setMinimumWidth(0)
     lay.addWidget(number)
     lay.addWidget(text)
+    card.number_label = number
     return card
 
 
@@ -200,6 +201,12 @@ class HomeTab(QWidget):
         layout.addWidget(self.status_card)
         layout.addLayout(grid)
         layout.addWidget(self.setup_card)
+        # 조회 전에는 통계와 처음 시작하기를 보여주지 않는다.
+        # 대국이 있는 사용자에게도 그대로 떠서 기괴해 보였다.
+        for card in (self.card_due_m, self.card_due_p,
+                     self.card_new, self.card_today):
+            card.hide()
+        self.setup_card.hide()
         # 빈 상태 안내는 세션 카드·체크리스트와 중복이라 화면에
         # 넣지 않는다. 격자 아이콘+점선 박스만 남아 "이게 뭔가요"가
         # 됐다 (2026-12-22). 문구는 lbl_empty에 남겨 둔다.
@@ -267,6 +274,9 @@ class HomeTab(QWidget):
         pc = data["pc"]
         today = data["today"]
         games = data["games"]
+        for card in (self.card_due_m, self.card_due_p,
+                     self.card_new, self.card_today):
+            card.show()
         self._set_number(self.card_due_m, str(mc["due"]))
         self._set_number(self.card_due_p, str(pc["due"]))
         self._set_number(self.card_new, str(mc["unreviewed"]))
@@ -362,10 +372,9 @@ class HomeTab(QWidget):
             self.empty_icon.hide()
 
     def _set_number(self, card: QWidget, value: str) -> None:
-        for child in card.findChildren(QWidget):
-            if child.property("role") == "h2":
-                child.setText(value)
-                return
+        # 역할 문자열로 찾으면 스타일 변경 때 조용히 깨진다
+        # (h2에서 h1로 바꾼 뒤 통계가 '-'로 남았다, 2026-12-22).
+        card.number_label.setText(value)
 
     def _primary_clicked(self) -> None:
         if self._primary_action == "import":

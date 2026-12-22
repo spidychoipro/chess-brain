@@ -412,7 +412,9 @@ class MainWindow(QMainWindow):
         # 첫 클릭 병목 제거: 유휴 시간에 나머지 탭을 하나씩 미리 만든다.
         # 한 번에 하나씩, 간격을 둬서 홈 조작을 막지 않는다.
         self._prewarm_queue = ["explore", "mistakes", "stats", "settings"]
-        QTimer.singleShot(600, self._prewarm_next)
+        # 시작 직후 탭 미리 만들기가 홈 집계와 경쟁하면 창이
+        # 늦게 뜨는 것처럼 느껴진다. 조금 늦춘다.
+        QTimer.singleShot(3000, self._prewarm_next)
 
     def _prewarm_next(self) -> None:
         if self._closing or not self._prewarm_queue:
