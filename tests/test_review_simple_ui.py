@@ -89,6 +89,16 @@ class ReviewSimpleUiTest(unittest.TestCase):
         self.assertNotIn("점선 지금 칸", board.split("def _legend_text")[1].split("def _draw_legend")[0])
         self.assertNotIn("점 갈 수 있는 칸", board.split("def _legend_text")[1].split("def _draw_legend")[0])
 
+    def test_stage2_says_move_on_board_to_advance(self):
+        src = read("ui/widgets.py")
+        # 2단계는 버튼이 아니라 보드에서 두면 3단계로 넘어간다
+        self.assertIn("보드에서 기물을 눌러 안전한 수를 두면 다음 단계로 넘어가요", src)
+        self.assertIn("self.board.setFocus()", src)
+        # 후보 밖 수는 위험으로 단정하지 않고 빠져나갈 길을 말한다
+        self.assertIn('graded.get("grade") == "unknown"', src)
+        self.assertIn("후보에 없는 수예요", src)
+        self.assertIn("정답 보기를 눌러도 다음 단계로 넘어가요", src)
+
     def test_plain_option_labels(self):
         src = read("core/learning.py")
         self.assertIn('("", "골라주세요")', src)

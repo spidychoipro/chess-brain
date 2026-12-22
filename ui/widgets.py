@@ -1024,8 +1024,13 @@ class ReviewPanel(QWidget):
         self.threat.hide()
         self.lbl_threat_help.hide()
         self.board.set_interactive(True)
+        self.board.setFocus()
         self.lbl_step.setText("2/3단계")
         self.lbl_prompt.setText("안전한 수를 두세요")
+        # 다음 버튼이 있는 단계가 아니다. 보드에서 직접 두면 3단계로
+        # 넘어간다는 것을 여기서 분명히 말한다 (안내가 없어 멈춘 사례).
+        self.lbl_turn.setText(
+            "보드에서 기물을 눌러 안전한 수를 두면 다음 단계로 넘어가요.")
         if chosen == actual:
             verdict, state = f"✓ 맞아요! {actual_label}", "success"
         elif chosen == "unsure":
@@ -1193,6 +1198,14 @@ class ReviewPanel(QWidget):
         if san not in self._accepted(item):
             if self._last_uci:
                 self.board.show_wrong(self._last_uci)
+            if graded.get("grade") == "unknown":
+                # 후보(상위 수)에 없는 수는 위험으로 단정하지 않는다.
+                # 막힌 느낌이 들지 않게 빠져나갈 길도 같이 말한다.
+                self._set_feedback("후보에 없는 수예요. 다른 수를 찾아보세요.")
+                theme.set_state(self.lbl_feedback, "accent")
+                self._set_reason(
+                    "힌트를 보거나, 모르겠으면 정답 보기를 눌러도 다음 단계로 넘어가요.")
+                return
             self._set_feedback("아직 위험해요. 다른 수를 찾아보세요.")
             theme.set_state(self.lbl_feedback, "danger")
             diff = graded.get("diff")
