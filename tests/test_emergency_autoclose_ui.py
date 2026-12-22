@@ -34,6 +34,12 @@ class SourceStructureTests(unittest.TestCase):
         self.assertIn("self.lbl_time.setWordWrap(True)", HOME)
         self.assertIn("FlowLayout(spacing=8)", HOME)
 
+    def test_home_empty_state_not_in_layout(self):
+        # 격자 아이콘+빈 점선 박스가 화면에 남으면 안 된다 (2차 비상).
+        self.assertNotIn("layout.addWidget(self.empty_icon)", HOME)
+        self.assertNotIn("layout.addWidget(self.lbl_empty)", HOME)
+        self.assertIn("self.lbl_empty.hide()", HOME)
+
     def test_header_labels_can_shrink(self):
         self.assertIn("self.lbl_sync.setSizePolicy(QSizePolicy.Policy.Ignored",
                       MAIN)
@@ -71,6 +77,27 @@ class QtBehaviorTests(unittest.TestCase):
         self.app.processEvents()
         self.assertEqual(flow.count(), 4)
         window.close()
+
+    def test_home_fits_default_window_without_scroll(self):
+        # 기본 창 1080x680에서 오늘 화면 핵심이 스크롤 없이 보여야 한다.
+        from ui import theme
+        from ui.tabs.home import HomeTab
+
+        theme.apply(self.app)
+        home = HomeTab()
+        home.lbl_now.setText("오늘은 10문제를 함께 살펴봐요.")
+        home.lbl_reason.setText("약점·간격 반복·탐색 주제·강점을 섞은 오늘 세션이에요.")
+        home.lbl_time.setText("예상 약 12분 · 문제당 약 72초 기준")
+        home.lbl_time.show()
+        home.lbl_personal.setText("오프닝 개인화: 예시\n엔드게임: 예시")
+        home.lbl_personal.show()
+        home.resize(918, 589)  # 기본 창에서 헤더·탭을 뺀 본문 크기
+        home.show()
+        self.app.processEvents()
+        self.assertFalse(home.lbl_empty.isVisible())
+        self.assertFalse(home.empty_icon.isVisible())
+        self.assertLessEqual(home.minimumSizeHint().height(), 589)
+        home.close()
 
     def test_worker_survives_reference_drop_on_ended(self):
         from ui.worker import PipelineWorker, _LIVE_WORKERS

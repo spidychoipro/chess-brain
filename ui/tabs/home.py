@@ -19,9 +19,11 @@ def _stat_card(big: str, caption: str) -> QWidget:
     card.setMinimumWidth(0)
     card.setSizePolicy(QSizePolicy.Policy.Expanding,
                        QSizePolicy.Policy.Preferred)
-    lay = QVBoxLayout(card)
-    lay.setContentsMargins(10, 8, 10, 8)
-    lay.setSpacing(4)
+    # 숫자·캡션을 한 줄에 둬 카드 높이를 줄인다. 세로로 쌓으면
+    # 통계 카드만으로 오늘 화면이 스크롤을 요구했다 (2026-12-22).
+    lay = QHBoxLayout(card)
+    lay.setContentsMargins(12, 8, 12, 8)
+    lay.setSpacing(8)
     number = theme.label(big, role="h2")
     number.setMinimumWidth(0)
     text = theme.label(caption, role="caption")
@@ -84,6 +86,12 @@ class HomeTab(QWidget):
         self.btn_all = QPushButton("전체 분석")
         for button in (self.btn_human, self.btn_bot, self.btn_all):
             button.setProperty("variant", "ghost")
+        # 오늘 화면은 창 모드에서 스크롤 없이 한눈에 들어와야 한다.
+        # 버튼 기본 패딩(위아래 10px)으로는 카드들이 세로로 길어진다.
+        self.btn_review.setFixedHeight(42)
+        for button in (self.btn_import, self.btn_human,
+                       self.btn_bot, self.btn_all):
+            button.setFixedHeight(36)
         self.btn_human.setToolTip("사람과 둔 대국만 Stockfish로 분석합니다.")
         self.btn_bot.setToolTip("봇과 둔 대국만 Stockfish로 분석합니다.")
         self.btn_all.setToolTip("아직 분석하지 않은 모든 대국을 분석합니다.")
@@ -115,8 +123,8 @@ class HomeTab(QWidget):
         # 가져와도 사라지지 않고, 분석이 선택인 사용자는 숨길 수 있다.
         self.setup_card = theme.card()
         setup = QVBoxLayout(self.setup_card)
-        setup.setContentsMargins(18, 16, 18, 16)
-        setup.setSpacing(10)
+        setup.setContentsMargins(16, 12, 16, 12)
+        setup.setSpacing(5)
         setup_header = QHBoxLayout()
         setup_header.addWidget(theme.label("처음 시작하기", role="h2"))
         setup_header.addStretch(1)
@@ -140,6 +148,8 @@ class HomeTab(QWidget):
         self.btn_setup_import = QPushButton("세션 시작")
         for button in (self.btn_setup_pgn, self.btn_setup_sf, self.btn_setup_import):
             button.setProperty("variant", "ghost")
+            button.setFixedHeight(34)
+        self.btn_setup_dismiss.setFixedHeight(34)
         self._setup_rows = [
             _step_row("1", "대국 파일 가져오기", self.btn_setup_pgn),
             _step_row("2", "실수 분석 설정 (선택)", self.btn_setup_sf),
@@ -148,32 +158,48 @@ class HomeTab(QWidget):
         for row in self._setup_rows:
             setup.addWidget(row)
 
-        self.empty_icon = theme.icon_label("empty", 44)
+        self.empty_icon = theme.icon_label("empty", 28)
         self.lbl_empty = theme.label("", role="empty")
         self.lbl_empty.setWordWrap(True)
+        # 조회 전에는 빈 상태인지 모르므로 숨긴다. 안 숨기면 격자
+        # 아이콘+빈 점선 박스가 그대로 보였다 (2026-12-22 실기기).
+        self.empty_icon.hide()
+        self.lbl_empty.hide()
+        self.lbl_time.hide()
+        self.lbl_personal.hide()
 
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(20, 20, 20, 20)
-        layout.setSpacing(20)
-        layout.addWidget(theme.label("오늘", role="h1"))
+        layout.setContentsMargins(16, 14, 16, 14)
+        layout.setSpacing(8)
+        # 제목과 무료 안내는 한 행에 둔다. 각각 한 줄씩 차지하면
+        # 그만큼 아래 카드가 창 밖으로 밀린다.
+        title_row = QHBoxLayout()
+        title_row.setSpacing(12)
+        title_row.addWidget(theme.label("오늘", role="h1"))
         self.lbl_free = theme.label(FREE_CORE_NOTICE, role="small")
         self.lbl_free.setWordWrap(True)
-        layout.addWidget(self.lbl_free)
+        self.lbl_free.setMinimumWidth(0)
+        title_row.addWidget(self.lbl_free, 1)
+        layout.addLayout(title_row)
         self.session_card = theme.card()
         session = QVBoxLayout(self.session_card)
-        session.setContentsMargins(18, 16, 18, 16)
+        session.setContentsMargins(16, 12, 16, 12)
+        session.setSpacing(5)
         for widget in (self.lbl_now, self.lbl_reason, self.lbl_time, self.lbl_personal, self.btn_review):
             session.addWidget(widget)
         layout.addWidget(self.session_card)
         self.status_card = theme.card(flat=True)
-        status = QVBoxLayout(self.status_card)
+        status = QHBoxLayout(self.status_card)
+        status.setContentsMargins(12, 8, 12, 8)
+        status.setSpacing(10)
         status.addWidget(theme.label("대국 준비", role="caption"))
-        status.addLayout(actions)
+        status.addLayout(actions, 1)
         layout.addWidget(self.status_card)
         layout.addLayout(grid)
         layout.addWidget(self.setup_card)
-        layout.addWidget(self.empty_icon)
-        layout.addWidget(self.lbl_empty)
+        # 빈 상태 안내는 세션 카드·체크리스트와 중복이라 화면에
+        # 넣지 않는다. 격자 아이콘+점선 박스만 남아 "이게 뭔가요"가
+        # 됐다 (2026-12-22). 문구는 lbl_empty에 남겨 둔다.
         layout.addStretch(1)
 
         self._refresh_worker = None
@@ -248,8 +274,12 @@ class HomeTab(QWidget):
         self._session_kind = "today" if self._session_items else ""
         count = len(self._session_items)
         personal = data["personal"]
-        self.lbl_personal.setText("\n".join(personal))
+        # 개인화 근거가 최대 5줄까지 늘어 세션 카드가 길어졌다.
+        # 화면에는 앞 2줄만, 전체는 툴팁으로 보여준다.
+        self.lbl_personal.setText("\n".join(personal[:2]))
+        self.lbl_personal.setToolTip("\n".join(personal))
         self.lbl_personal.setVisible(bool(personal))
+        self.lbl_time.show()
         # 세션이 없어도 주 버튼은 지금 할 수 있는 행동을 제안한다.
         self._primary_action, primary_label = home_state.primary_action(
             session_count=count, games_total=games["total"],
@@ -315,15 +345,15 @@ class HomeTab(QWidget):
             self.lbl_empty.setText(
                 "'대국 가져오기'에서 PGN 파일을 골라주세요. 파일을 가져오면 오늘 풀 문제를 준비해드려요."
             )
-            self.lbl_empty.show()
-            self.empty_icon.show()
+            self.lbl_empty.hide()
+            self.empty_icon.hide()
         elif not mc["total"] and not pc["total"]:
             self.lbl_empty.setText(
                 "대국은 있지만 실수가 없어요. Stockfish 경로를 확인하고 "
                 "'사람전 분석' 또는 '봇전 분석'을 눌러보세요."
             )
-            self.lbl_empty.show()
-            self.empty_icon.show()
+            self.lbl_empty.hide()
+            self.empty_icon.hide()
         else:
             self.lbl_empty.hide()
             self.empty_icon.hide()
