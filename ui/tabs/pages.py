@@ -10,6 +10,7 @@ from ui.tabs.training import TrainingTab
 from ui.tabs.stats import StatsTab
 from ui.tabs.curriculum import CurriculumTab
 import chess
+from ui.board import ChessBoard
 from ui.widgets import ExploreDialog
 
 
@@ -197,10 +198,17 @@ class ExplorePage(QWidget):
         self.lbl_recent = theme.label("최근 실수 국면", role="h2")
         layout.addWidget(self.lbl_recent)
         self.list_recent = QListWidget()
-        self.list_recent.setMaximumHeight(180)
+        self.list_recent.setMinimumHeight(220)
         self.list_recent.itemSelectionChanged.connect(self._sync_recent_button)
         self.list_recent.itemDoubleClicked.connect(lambda _item: self._explore_recent())
-        layout.addWidget(self.list_recent)
+        # 빈 절반 대신 선택 국면 보드를 보여준다 (UI 평가 3).
+        self.board_preview = ChessBoard()
+        self.board_preview.set_interactive(False)
+        self.board_preview.setFixedSize(300, 300)
+        recent_row = QHBoxLayout()
+        recent_row.addWidget(self.list_recent, 1)
+        recent_row.addWidget(self.board_preview, 0)
+        layout.addLayout(recent_row)
         self.lbl_recent_note = theme.label(
             "추천 수는 목록에 숨겨져 있어요. 탐색에서 엔진 비교를 보면 "
             "그 국면은 미리 본 것으로 기록돼요.", role="small")
@@ -210,7 +218,8 @@ class ExplorePage(QWidget):
         self.btn_explore_recent.setProperty("variant", "ghost")
         self.btn_explore_recent.setEnabled(False)
         self.btn_explore_recent.clicked.connect(self._explore_recent)
-        layout.addWidget(self.btn_explore_recent)
+        self.btn_explore_recent.setMaximumWidth(340)
+        layout.addWidget(self.btn_explore_recent, 0, Qt.AlignmentFlag.AlignLeft)
         row = QHBoxLayout()
         self.btn_prepare = QPushButton()
         self.btn_prepare.setProperty("variant", "ghost")
@@ -295,7 +304,7 @@ class ExplorePage(QWidget):
             loss = 0.0
         ply = int(row.get("ply") or 0)
         where = f"{ply // 2 + 1}수째" if ply else "국면"
-        return f"{where} · 내 수 {row.get('my_san') or '?'} · 손실 {loss:.2f}폰 · {source}"
+        return f"{where:<8}내 수 {row.get('my_san') or '?':<8}손실 {loss:.2f}폰    {source}"
 
     def _render(self, games, recent=None):
         self._recent = list(recent or [])
@@ -305,6 +314,7 @@ class ExplorePage(QWidget):
         has_recent = bool(self._recent)
         self.lbl_recent.setVisible(has_recent)
         self.list_recent.setVisible(has_recent)
+        self.board_preview.setVisible(has_recent)
         self.lbl_recent_note.setVisible(has_recent)
         self.btn_explore_recent.setVisible(has_recent)
         if has_recent:
@@ -335,8 +345,11 @@ class ExplorePage(QWidget):
         self._sync_recent_button()
 
     def _sync_recent_button(self):
-        self.btn_explore_recent.setEnabled(
-            0 <= self.list_recent.currentRow() < len(self._recent))
+        idx = self.list_recent.currentRow()
+        self.btn_explore_recent.setEnabled(0 <= idx < len(self._recent))
+        if 0 <= idx < len(self._recent):
+            self.board_preview.set_position(
+                self._recent[idx].get("fen") or chess.STARTING_FEN)
 
     def _explore_recent(self):
         idx = self.list_recent.currentRow()

@@ -11,35 +11,35 @@ from PySide6.QtSvg import QSvgRenderer
 from PySide6.QtWidgets import QFrame, QLabel, QWidget
 
 # -- tokens -----------------------------------------------------------------
-BG = "#0f1115"
-SURFACE = "#1c1f24"
-SURFACE_2 = "#252a35"
-SURFACE_3 = "#303746"
+BG = "#141a12"
+SURFACE = "#1e261b"
+SURFACE_2 = "#28331f"
+SURFACE_3 = "#34402a"
 # 비텍스트 대비(WCAG 3:1): 테두리는 인접 배경(BG·SURFACE·SURFACE_2)
 # 모두에서 3:1을 넘어야 한다. 옛 #313847은 1.2~1.6:1이었다 (#291 UX-19).
-BORDER = "#6b768c"
+BORDER = "#93a37e"
 # SURFACE_3(호버·토스트) 위에서도 3:1을 넘는 강한 테두리/스크롤 손잡이.
-BORDER_STRONG = "#7a8499"
+BORDER_STRONG = "#a7b893"
 # 카드·사이드바 같은 면 구분용 연한 테두리. 밝은 BORDER를 모든
 # 박스에 쓰면 와이어프레임처럼 보인다 (2026-12-22 스크린샷 평가).
-BORDER_SOFT = "#2b313d"
-PRESSED = "#1f2431"
-DISABLED_TEXT = "#8a93a6"
-DISABLED_BG = "#1b1e26"
-TABLE_ALT = "#1f232c"
-SELECTED_ROW = "#2b3a5e"
+BORDER_SOFT = "#2e3a28"
+PRESSED = "#222b1c"
+DISABLED_TEXT = "#9aa78c"
+DISABLED_BG = "#1a2117"
+TABLE_ALT = "#232d1e"
+SELECTED_ROW = "#3d4f2c"
 WHITE = "#ffffff"
-TEXT = "#e8eaf0"
-MUTED = "#98a0b3"
-ACCENT = "#5b8cff"
-ACCENT_HI = "#6f9bff"
+TEXT = "#f0ecd8"
+MUTED = "#b6bfa4"
+ACCENT = "#a9c46b"
+ACCENT_HI = "#c4d98d"
 # 버튼·진행바 배경용. ACCENT 그대로 쓰면 흰 글자 대비가 3.16:1이라 AA 미달.
-ACCENT_STRONG = "#2f5fc4"
-ACCENT_STRONG_HI = "#3a6bd8"
-SUCCESS = "#3fbf7f"
+ACCENT_STRONG = "#4d6b2f"
+ACCENT_STRONG_HI = "#5c7f38"
+SUCCESS = "#8fce62"
 SUCCESS_TEXT = "#06210f"
-DANGER = "#ef5f6b"
-WARNING = "#f0b429"
+DANGER = "#f08a7a"
+WARNING = "#e8b84b"
 
 # Windows 기본 고정 폰트를 쓴다. Noto Sans KR / Cascadia Mono 는 설치된 게
 # variable font라 Qt DirectWrite에서 획이 뒤섞여 보인다. 정적 폰트로 고정.
@@ -114,20 +114,23 @@ QWidget {{
 
 QFrame#Card {{
     background: {SURFACE};
-    border: 1px solid {BORDER_SOFT};
-    border-radius: 12px;
+    border: none;
+    border-radius: 4px;
 }}
 QFrame#CardFlat {{
-    background: {SURFACE_2};
-    border: 1px solid {BORDER_SOFT};
-    border-radius: 10px;
+    background: transparent;
+    border: none;
+    border-radius: 0px;
 }}
 QFrame#Card[state="primary"] {{
     background: {SURFACE_2};
-    border: 1px solid {BORDER_SOFT};
+    border: none;
+    border-left: 3px solid {ACCENT};
+    border-radius: 4px;
 }}
 
 QLabel[role="h1"] {{ font-size: 26px; font-weight: 700; }}
+QLabel[role="stat"] {{ font-size: 26px; font-weight: 700; font-variant-numeric: tabular-nums; }}
 QLabel[role="h2"] {{ font-size: 17px; font-weight: 700; }}
 QLabel[role="muted"] {{ color: {MUTED}; }}
 QLabel[role="small"] {{ color: {MUTED}; font-size: 12px; }}
@@ -193,7 +196,7 @@ QPushButton {{
     background: {SURFACE_2};
     color: {TEXT};
     border: 1px solid {BORDER_STRONG};
-    border-radius: 10px;
+    border-radius: 4px;
     padding: 8px 16px;
 }}
 QPushButton:hover {{ background: {SURFACE_3}; }}

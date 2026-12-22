@@ -24,7 +24,7 @@ def _stat_card(big: str, caption: str) -> QWidget:
     lay = QVBoxLayout(card)
     lay.setContentsMargins(14, 6, 14, 6)
     lay.setSpacing(2)
-    number = theme.label(big, role="h1")
+    number = theme.label(big, role="stat")
     number.setMinimumWidth(0)
     text = theme.label(caption, role="caption")
     text.setWordWrap(True)
@@ -178,12 +178,10 @@ class HomeTab(QWidget):
         title_row = QHBoxLayout()
         title_row.setSpacing(12)
         title_row.addWidget(theme.label("오늘", role="h1"))
-        self.lbl_free = theme.label(FREE_CORE_NOTICE, role="small")
-        self.lbl_free.setWordWrap(True)
-        self.lbl_free.setMinimumWidth(0)
-        title_row.addWidget(self.lbl_free, 1)
+        title_row.addStretch(1)
         layout.addLayout(title_row)
         self.session_card = theme.card()
+        self.session_card.setProperty("state", "primary")
         session = QVBoxLayout(self.session_card)
         session.setContentsMargins(16, 10, 16, 10)
         session.setSpacing(5)
@@ -211,6 +209,9 @@ class HomeTab(QWidget):
         # 넣지 않는다. 격자 아이콘+점선 박스만 남아 "이게 뭔가요"가
         # 됐다 (2026-12-22). 문구는 lbl_empty에 남겨 둔다.
         layout.addStretch(1)
+        self.lbl_free = theme.label(FREE_CORE_NOTICE, role="small")
+        self.lbl_free.setWordWrap(True)
+        layout.addWidget(self.lbl_free)
 
         self._refresh_worker = None
         self._refresh_pending = False
@@ -307,8 +308,8 @@ class HomeTab(QWidget):
         self._setup_pending = games["pending"] if games["total"] else 0
         if count:
             self.lbl_now.setText(f"오늘은 {count}문제를 함께 살펴봐요.")
-            self.lbl_reason.setText(" · ".join(session["reasons"]) or "약점·간격 반복·탐색 주제·강점을 섞은 오늘 복습이에요.")
-            self.lbl_time.setText(f"예상 약 {session['estimated_minutes']}분 · 문제당 약 {coach.SECONDS_PER_PROBLEM}초 기준")
+            self.lbl_reason.setText(", ".join(session["reasons"]) or "약점·간격 반복·탐색 주제·강점을 섞은 오늘 복습이에요.")
+            self.lbl_time.setText(f"예상 약 {session['estimated_minutes']}분 (문제당 약 {coach.SECONDS_PER_PROBLEM}초 기준)")
             theme.set_state(self.lbl_now, "accent")
         elif not games["total"]:
             self.lbl_now.setText("아직 가져온 대국이 없어요. '대국 가져오기'부터 눌러보세요.")

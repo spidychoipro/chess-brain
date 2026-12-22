@@ -46,8 +46,8 @@ LEGAL_CAP = QColor(20, 20, 20, 150)
 THREAT_BADGE = QColor(160, 40, 40)
 CHECK_BADGE = QColor(200, 40, 40)
 LAST_MOVE = QColor(40, 90, 200)
-LEGEND_TEXT = QColor("#c9d1e0")
-FOCUS_RING = QColor("#6f9bff")
+LEGEND_TEXT = QColor("#d8dcbc")
+FOCUS_RING = QColor("#c4d98d")
 # 보드 아래 범례 줄 높이. 표시가 겹쳐 무슨 뜻인지 모르는 문제를
 # 툴팁이 아니라 항상 보이는 범례로 푼다 (#291).
 LEGEND_HEIGHT = 22

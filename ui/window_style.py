@@ -39,10 +39,10 @@ def apply_modern_window(window) -> None:
                 break
 
         # 창 전체 외곽 테두리 (Windows 11 DWMWA_BORDER_COLOR).
-        # 밝은 BORDER(#6b768c)로 칠했더니 파란 테두리가 창 전체를
+        # 밝은 BORDER로 칠했더니 파란 테두리가 창 전체를
         # 둘러 기괴해 보였다 (2026-12-22 스크린샷). 카드 면 구분용
         # BORDER_SOFT로 연하게 해 배경에 묻히게 한다.
-        set_attr(34, 0x003D312B)  # theme.BORDER_SOFT #2b313d -> COLORREF
+        set_attr(34, 0x00283A2E)  # theme.BORDER_SOFT #2e3a28 -> COLORREF
 
         # Mica 배경은 지원되는 빌드에서만 적용된다.
         set_attr(38, 2)
