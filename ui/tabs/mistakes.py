@@ -15,15 +15,16 @@ from PySide6.QtWidgets import (
     QHBoxLayout,
     QHeaderView,
     QLabel,
+    QMenu,
     QMessageBox,
     QProgressBar,
     QPushButton,
-    QScrollArea,
     QSplitter,
     QTableWidget,
     QTableWidgetItem,
     QVBoxLayout,
     QWidget,
+    QWidgetAction,
 )
 
 from core import config as cfg_mod
@@ -39,6 +40,35 @@ def _fmt_ts(ts: int) -> str:
     if not ts:
         return "-"
     return time.strftime("%m-%d %H:%M", time.localtime(ts))
+
+
+def _fmt_played_at(value) -> str:
+    """대국 날짜 표시 (#290 UX-12). PGN 날짜(2026.12.21)를 그대로 읽히게."""
+    text = str(value or "").strip()
+    if not text or set(text) <= set("?.- "):
+        return "-"
+    return text.replace(".", "-")[:10]
+
+
+def _fmt_move_no(row) -> str:
+    """실수가 나온 수순. 국면의 수순·차례가 ply 해석보다 확실하다."""
+    parts = str(row.get("fen") or "").split()
+    if len(parts) >= 6 and parts[1] in ("w", "b") and parts[5].isdigit():
+        return f"{parts[5]}수 {'백' if parts[1] == 'w' else '흑'}"
+    ply = row.get("ply")
+    return f"{int(ply) // 2 + 1}수" if ply is not None else "-"
+
+
+def _opponent_type_label(row) -> str:
+    if row.get("opponent_type") == "coach" or row.get("source") == "coach":
+        return "코치"
+    return "봇" if row.get("source") == "bot" else "사람"
+
+
+def _opponent_label(row) -> str:
+    """상대 이름이 있으면 이름으로, 없으면 유형으로 특정한다 (#290 UX-12)."""
+    name = str(row.get("opponent_name") or "").strip()
+    return name or _opponent_type_label(row)
 
 
 class MistakesTab(QWidget):
@@ -85,9 +115,18 @@ class MistakesTab(QWidget):
         self.btn_analyze_all = QPushButton("전체 분석")
         for button in (self.btn_analyze_h, self.btn_analyze_b, self.btn_analyze_all):
             button.setToolTip("아직 분석하지 않은 대국을 Stockfish로 분석합니다.")
+        # 이 화면의 주 동작은 복습이다. 분석·정리는 메뉴로 접고(#290 UX-12)
+        # 복습 시작만 크고 진하게 둬서 위계를 만든다.
         self.btn_review = QPushButton("복습 시작")
         self.btn_review.setToolTip("복습할 시간이 된 실수와 새 실수를 최대 10개 풉니다.")
         self.btn_review.setProperty("variant", "primary")
+        self.btn_review.setMinimumSize(150, 46)
+        self.btn_analyze_menu = QPushButton("분석 ▾")
+        self.btn_analyze_menu.setProperty("variant", "ghost")
+        self.btn_analyze_menu.setToolTip("아직 분석하지 않은 대국을 Stockfish로 분석합니다.")
+        self.btn_cleanup_menu = QPushButton("정리 ▾")
+        self.btn_cleanup_menu.setProperty("variant", "ghost")
+        self.btn_cleanup_menu.setToolTip("실수 카드를 정리하거나 정리한 카드를 되돌립니다.")
         self.btn_refresh = QPushButton("새로고침")
         self.btn_refresh.setProperty("variant", "ghost")
         self.btn_cleanup = QPushButton("카드 정리")
@@ -101,34 +140,43 @@ class MistakesTab(QWidget):
         self.btn_restore.setToolTip("카드 정리로 제외한 카드를 전부 되돌립니다.")
         self.btn_restore.setProperty("variant", "ghost")
 
+        # 분석 3개·정리 2개는 메뉴 안으로 접는다. 버튼 자체는 그대로 둬서
+        # 기존 연결·작업 중 비활성화가 메뉴 안에서도 똑같이 동작한다.
+        self.menu_analyze = QMenu(self.btn_analyze_menu)
+        self.menu_cleanup = QMenu(self.btn_cleanup_menu)
+        for menu, buttons in (
+            (self.menu_analyze,
+             (self.btn_analyze_h, self.btn_analyze_b, self.btn_analyze_all)),
+            (self.menu_cleanup, (self.btn_cleanup, self.btn_restore)),
+        ):
+            for button in buttons:
+                button.setProperty("variant", "ghost")
+                action = QWidgetAction(menu)
+                action.setDefaultWidget(button)
+                menu.addAction(action)
+                button.clicked.connect(menu.close)
+        self.btn_analyze_menu.setMenu(self.menu_analyze)
+        self.btn_cleanup_menu.setMenu(self.menu_cleanup)
+
         toolbar = theme.card(flat=True)
         tool_root = QVBoxLayout(toolbar)
-        tool_root.setContentsMargins(16, 12, 16, 12)
-        tool_root.setSpacing(10)
+        tool_root.setContentsMargins(14, 10, 14, 10)
+        tool_root.setSpacing(0)
 
-        filter_row = QHBoxLayout()
-        filter_row.setSpacing(8)
-        filter_row.addWidget(QLabel("보기"))
-        filter_row.addWidget(self.cb_source)
-        filter_row.addWidget(QLabel("등급"))
-        filter_row.addWidget(self.cb_grade)
-        filter_row.addWidget(self.cb_only_wrong)
-        filter_row.addStretch(1)
-
-        # 버튼 7개를 한 줄에 강제하면 좁은 창에서 잘린다. 넘치면 줄바꿈.
+        # 보이는 동작은 복습·분석·정리·새로고침 4개뿐이다. 필터까지 한
+        # 흐름에 넣어 좁은 창에서는 줄바꿈으로 넘긴다.
         action_row = FlowLayout(spacing=8)
         self.action_row = action_row
         action_row.setSpacing(8)
-        # (예전의 오른쪽 정렬 stretch는 줄바꿈과 양립하지 않아 뺐다)
-        action_row.addWidget(self.btn_analyze_h)
-        action_row.addWidget(self.btn_analyze_b)
-        action_row.addWidget(self.btn_analyze_all)
         action_row.addWidget(self.btn_review)
-        action_row.addWidget(self.btn_cleanup)
-        action_row.addWidget(self.btn_restore)
+        action_row.addWidget(self.btn_analyze_menu)
+        action_row.addWidget(self.btn_cleanup_menu)
         action_row.addWidget(self.btn_refresh)
-
-        tool_root.addLayout(filter_row)
+        action_row.addWidget(QLabel("보기"))
+        action_row.addWidget(self.cb_source)
+        action_row.addWidget(QLabel("등급"))
+        action_row.addWidget(self.cb_grade)
+        action_row.addWidget(self.cb_only_wrong)
         tool_root.addLayout(action_row)
 
         self.bar = QProgressBar()
@@ -152,12 +200,14 @@ class MistakesTab(QWidget):
         self.btn_more.setProperty("variant", "ghost")
         self.btn_more.hide()
 
-        self.table = QTableWidget(0, 9)
+        self.table = QTableWidget(0, 11)
         self.table.setHorizontalHeaderLabels(
             [
                 "손실",
                 "등급",
                 "상대",
+                "날짜",
+                "수순",
                 "내 수",
                 "추천 수",
                 "응수",
@@ -166,32 +216,35 @@ class MistakesTab(QWidget):
                 "다음 복습",
             ]
         )
+        self.table.setMinimumHeight(220)
         self.table.setAlternatingRowColors(True)
         self.table.setEditTriggers(QTableWidget.NoEditTriggers)
         self.table.setSelectionBehavior(QTableWidget.SelectRows)
         self.table.setShowGrid(False)
         header = self.table.horizontalHeader()
         header.setMinimumSectionSize(44)
-        header.setSectionResizeMode(QHeaderView.Stretch)
+        # 상대 이름 열만 남는 너비를 받고, 나머지는 내용 너비로 둔다.
+        header.setSectionResizeMode(QHeaderView.ResizeToContents)
+        header.setSectionResizeMode(2, QHeaderView.Stretch)
         self.table.setSelectionMode(QTableWidget.SingleSelection)
         self.table.verticalHeader().setDefaultSectionSize(34)
         # Review history stays available in row tooltips and the preview caption.
-        # Keep the six chess columns visible alongside a useful-sized board.
-        for column in (6, 7, 8):
+        for column in (8, 9, 10):
             self.table.setColumnHidden(column, True)
         for column, tip in enumerate((
             "평가 손실 (폰 단위). 메이트 관련 국면은 M으로 표시합니다.",
-            "엔진 평가 손실에 따른 분류", "대국 상대 유형",
+            "엔진 평가 손실에 따른 분류", "대국 상대 이름 (없으면 사람·봇·코치)",
+            "대국 날짜", "실수가 나온 수순",
             "실제 대국에서 둔 수", "엔진이 추천하는 수 (기본 숨김, 정답 보기에서 공개)", "내 수에 대한 상대의 응수 (기본 숨김)",
         )):
             self.table.horizontalHeaderItem(column).setToolTip(tip)
         self.table.verticalHeader().setVisible(False)
 
-        # 작은 창에서 보드·버튼이 잘리지 않게 페이지 전체를 스크롤한다.
-        content = QWidget()
-        layout = QVBoxLayout(content)
-        layout.setContentsMargins(32, 24, 32, 24)
-        layout.setSpacing(20)
+        # 페이지 스크롤과 표 스크롤이 겹치던 이중 스크롤을 없앤다
+        # (#290 UX-12). 머리말·툴바는 고정하고 표만 스크롤한다.
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(28, 18, 28, 18)
+        layout.setSpacing(12)
         layout.addWidget(theme.label("내 대국", role="h1"))
         layout.addWidget(
             theme.label(
@@ -208,7 +261,7 @@ class MistakesTab(QWidget):
         # 노테이션을 모르면 SAN 표가 무의미하니, 행을 고르면 보드가 뜨게 한다.
         self.board = ChessBoard()
         self.board.set_interactive(False)
-        self.board.setMinimumSize(260, 260)
+        self.board.setMinimumSize(200, 200)
         self.lbl_preview_title = theme.label("포지션 미리보기", role="h2")
         self.lbl_preview_move = theme.label("", role="small")
         self.lbl_preview_move.setWordWrap(True)
@@ -228,13 +281,16 @@ class MistakesTab(QWidget):
         side = QWidget()
         side_l = QVBoxLayout(side)
         side_l.setContentsMargins(0, 0, 0, 0)
-        side_l.setSpacing(8)
+        side_l.setSpacing(6)
         side_l.addWidget(self.lbl_preview_title)
         side_l.addWidget(self.board, 1)
         side_l.addWidget(self.lbl_preview_move)
         side_l.addWidget(self.lbl_preview)
-        side_l.addWidget(self.btn_reveal)
-        side_l.addWidget(self.btn_explore)
+        preview_btns = QHBoxLayout()
+        preview_btns.setSpacing(8)
+        preview_btns.addWidget(self.btn_reveal, 1)
+        preview_btns.addWidget(self.btn_explore, 1)
+        side_l.addLayout(preview_btns)
 
         split = QSplitter(Qt.Horizontal)
         split.addWidget(self.table)
@@ -247,15 +303,6 @@ class MistakesTab(QWidget):
         split.setSizes([520, 320])
         layout.addWidget(split, 1)
         layout.addWidget(self.btn_more)
-
-        self.scroll = QScrollArea()
-        self.scroll.setWidgetResizable(True)
-        self.scroll.setFrameShape(QScrollArea.NoFrame)
-        self.scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
-        self.scroll.setWidget(content)
-        outer = QVBoxLayout(self)
-        outer.setContentsMargins(0, 0, 0, 0)
-        outer.addWidget(self.scroll)
 
         self.btn_refresh.clicked.connect(self.refresh_async)
         self.btn_analyze_h.clicked.connect(lambda: self._analyze("human"))
@@ -298,9 +345,9 @@ class MistakesTab(QWidget):
         vals = [
             "M" if "메이트" in loss_label(r) else f"{float(r.get('loss') or 0):.2f}",
             grade,
-            ("코치" if r.get("opponent_type") == "coach"
-             or r["source"] == "coach"
-             else "봇" if r["source"] == "bot" else "사람"),
+            _opponent_label(r),
+            _fmt_played_at(r.get("played_at")),
+            _fmt_move_no(r),
             r["my_san"],
             r["best_san"] if revealed else "•••",
             (r.get("reply_san") or "-") if revealed else "•••",
@@ -308,14 +355,18 @@ class MistakesTab(QWidget):
             str(r["wrong"]),
             _fmt_ts(r["due_at"]),
         ]
+        identity = (
+            f"{_opponent_label(r)} ({_opponent_type_label(r)}) · "
+            f"{_fmt_played_at(r.get('played_at'))} · {_fmt_move_no(r)}"
+        )
         if revealed:
             tip = (
-                f"{loss_label(r)}\n내 수 {r['my_san']} · 추천 수 {r['best_san']} · 응수 {r.get('reply_san') or '-'}\n"
+                f"{identity}\n{loss_label(r)}\n내 수 {r['my_san']} · 추천 수 {r['best_san']} · 응수 {r.get('reply_san') or '-'}\n"
                 f"해결 {r['correct']} · 다시 연습 {r['wrong']} · 다음 복습 {_fmt_ts(r['due_at'])}"
             )
         else:
             tip = (
-                f"{loss_label(r)}\n내 수 {r['my_san']} · 추천 수와 응수는 숨김 (정답 보기에서 공개)\n"
+                f"{identity}\n{loss_label(r)}\n내 수 {r['my_san']} · 추천 수와 응수는 숨김 (정답 보기에서 공개)\n"
                 f"해결 {r['correct']} · 다시 연습 {r['wrong']} · 다음 복습 {_fmt_ts(r['due_at'])}"
             )
         for c, v in enumerate(vals):
@@ -376,6 +427,8 @@ class MistakesTab(QWidget):
             )
             why = "추천 수와 상대 응수는 '정답 보기'를 눌러야 보입니다"
         self.lbl_preview.setText(
+            f"{_opponent_label(r)} ({_opponent_type_label(r)}) · "
+            f"{_fmt_played_at(r.get('played_at'))} · {_fmt_move_no(r)}\n"
             f"{grade} · {loss_label(r)} · {why}\n"
             f"해결 {r['correct']} · 다시 연습 {r['wrong']} · 다음 복습 {_fmt_ts(r['due_at'])}"
         )
@@ -455,7 +508,7 @@ class MistakesTab(QWidget):
                 "이 조건에 맞는 실수가 없어요. 필터를 바꿔보세요."
                 if data["has_any"]
                 else "아직 쌓인 실수가 없어요. Stockfish 경로를 확인한 뒤 "
-                     "'사람전 분석'이나 '봇전 분석'을 눌러보세요."
+                     "'분석' 메뉴에서 '사람전 분석'이나 '봇전 분석'을 눌러보세요."
             )
         self.table.setRowCount(0)
         for r in rows:
@@ -518,8 +571,9 @@ class MistakesTab(QWidget):
             item["practice"] = item["id"] in self._previewed
         if not items:
             self.lbl_stats.setText(
-                "지금 복습할 국면이 없어요. 오늘 화면의 '대국 가져오기'로 PGN을 읽고 "
-                "'사람전 분석'을 눌러보세요."
+                "지금 복습할 국면이 없어요. 복습 시간이 된 실수가 없거나 아직 "
+                "분석한 대국이 없어요. 오늘 화면의 '대국 가져오기'로 PGN을 읽고 "
+                "'분석' 메뉴에서 '사람전 분석'을 눌러보세요."
             )
             return
         cfg = self._cfg()
@@ -628,8 +682,10 @@ class MistakesTab(QWidget):
             self.btn_analyze_h,
             self.btn_analyze_b,
             self.btn_analyze_all,
+            self.btn_analyze_menu,
             self.btn_review,
             self.btn_cleanup,
+            self.btn_cleanup_menu,
             self.btn_restore,
         ):
             button.setEnabled(not busy)

@@ -7,7 +7,8 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from PySide6.QtWidgets import QApplication, QPushButton, QWidget
+from PySide6.QtCore import Qt
+from PySide6.QtWidgets import QApplication, QPushButton, QScrollArea, QWidget
 
 from core import config, db
 from ui.main import MainWindow
@@ -167,29 +168,53 @@ class UiFeedbackLayoutTests(unittest.TestCase):
         for btn in buttons:
             self.assertLessEqual(btn.x() + btn.width(), host.width())
 
-    def test_mistakes_action_buttons_wrap_in_narrow_window(self):
+    def test_mistakes_toolbar_hierarchy_and_menus(self):
+        # #290 UX-12: 보이는 동작은 복습·분석·정리·새로고침 4개뿐이고,
+        # 분석 3개·정리 2개는 메뉴 안에 접혀 있다.
         tab = self.track(MistakesTab())
         tab.resize(640, 760)
         tab.show()
         APP.processEvents()
-        buttons = [tab.btn_analyze_h, tab.btn_analyze_b, tab.btn_analyze_all,
-                   tab.btn_review, tab.btn_cleanup, tab.btn_restore,
-                   tab.btn_refresh]
-        rows = {btn.mapTo(tab, btn.rect().topLeft()).y() for btn in buttons}
-        self.assertGreater(len(rows), 1)
-        for btn in buttons:
+        visible = [tab.btn_review, tab.btn_analyze_menu,
+                   tab.btn_cleanup_menu, tab.btn_refresh]
+        for btn in visible:
+            self.assertTrue(btn.isVisible())
             right = btn.mapTo(tab, btn.rect().bottomRight()).x()
             self.assertLessEqual(right, tab.width())
+        # 복습 시작이 주 동작: primary + 다른 버튼보다 크다.
+        self.assertEqual(tab.btn_review.property("variant"), "primary")
+        self.assertGreater(tab.btn_review.height(), tab.btn_refresh.height())
+        self.assertLess(tab.btn_review.x(), tab.btn_analyze_menu.x())
+        # 메뉴 안 버튼은 화면에 평탄하게 깔려 있지 않다.
+        for btn in (tab.btn_analyze_h, tab.btn_analyze_b, tab.btn_analyze_all,
+                    tab.btn_cleanup, tab.btn_restore):
+            self.assertFalse(btn.isVisible())
+        analyze_widgets = [a.defaultWidget()
+                           for a in tab.menu_analyze.actions()]
+        self.assertEqual(analyze_widgets, [tab.btn_analyze_h,
+                                           tab.btn_analyze_b,
+                                           tab.btn_analyze_all])
+        cleanup_widgets = [a.defaultWidget()
+                           for a in tab.menu_cleanup.actions()]
+        self.assertEqual(cleanup_widgets, [tab.btn_cleanup, tab.btn_restore])
+        # 표에 상대·날짜·수순 열이 있고 정답 열은 숨김 표시를 유지한다.
+        headers = [tab.table.horizontalHeaderItem(c).text()
+                   for c in range(tab.table.columnCount())]
+        self.assertEqual(headers[:8], ["손실", "등급", "상대", "날짜", "수순",
+                                       "내 수", "추천 수", "응수"])
 
-    def test_mistakes_page_scrolls_instead_of_clipping(self):
+    def test_mistakes_single_scroll_table_only(self):
+        # #290 UX-12: 페이지 스크롤 없이 표만 스크롤한다(이중 스크롤 해소).
         tab = self.track(MistakesTab())
         tab.resize(848, 550)
         tab.show()
         APP.processEvents()
-        # 예전에는 최소 높이 672px가 강제돼 작은 창에서 잘렸다.
         self.assertEqual(tab.height(), 550)
-        self.assertGreater(tab.scroll.verticalScrollBar().maximum(), 0)
-        self.assertEqual(tab.scroll.horizontalScrollBar().maximum(), 0)
+        self.assertFalse(hasattr(tab, "scroll"))
+        self.assertEqual(tab.findChildren(QScrollArea), [])
+        # 표 자체 스크롤은 살아 있다(유일한 세로 스크롤).
+        self.assertNotEqual(tab.table.verticalScrollBarPolicy(),
+                            Qt.ScrollBarAlwaysOff)
 
     def test_settings_advanced_tab_has_no_huge_horizontal_scroll(self):
         tab = self.track(SettingsTab())
