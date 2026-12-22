@@ -6,7 +6,7 @@ import time
 from typing import Optional
 import chess
 from PySide6.QtCore import QRect, QSize, Qt, Signal
-from PySide6.QtWidgets import QApplication, QComboBox, QDialog, QHBoxLayout, QLabel, QLayout, QLineEdit, QMessageBox, QProgressBar, QPushButton, QScrollArea, QVBoxLayout, QWidget, QWidgetItem
+from PySide6.QtWidgets import QApplication, QComboBox, QDialog, QGridLayout, QHBoxLayout, QLabel, QLayout, QLineEdit, QMessageBox, QProgressBar, QPushButton, QScrollArea, QSizePolicy, QVBoxLayout, QWidget, QWidgetItem
 from core import coach, db, learning, sr as sr_mod
 from core import config as cfg_mod, engine as engine_mod
 from core.explore_compare import compare_moves
@@ -302,6 +302,13 @@ class ExploreDialog(QDialog):
         self.btn_save_record.clicked.connect(self._save_record)
         self.btn_save_problem.clicked.connect(self._save_problem)
 
+        for widget in (self.threat, self.cause, self.confidence,
+                       self.btn_hint, self.btn_next, self.btn_retry,
+                       self.btn_explore, self.btn_context, self.btn_reveal,
+                       self.btn_confidence, self.btn_give_up):
+            widget.setMinimumWidth(0)
+        for widget in (self.threat, self.cause, self.confidence):
+            widget.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
         side = QWidget()
         side_l = QVBoxLayout(side)
         side_l.setContentsMargins(8, 0, 8, 0)
@@ -337,6 +344,8 @@ class ExploreDialog(QDialog):
         scroll = QScrollArea()
         scroll.setWidgetResizable(True)
         scroll.setFrameShape(QScrollArea.NoFrame)
+        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        side.setMinimumWidth(0)
         scroll.setWidget(side)
 
         body = QHBoxLayout(self)
@@ -734,10 +743,17 @@ class ReviewPanel(QWidget):
         navigation.addWidget(self.btn_step)
         replay_layout.addLayout(navigation)
 
+        for widget in (self.threat, self.cause, self.confidence,
+                       self.btn_hint, self.btn_next, self.btn_retry,
+                       self.btn_explore, self.btn_context, self.btn_reveal,
+                       self.btn_confidence, self.btn_give_up):
+            widget.setMinimumWidth(0)
+        for widget in (self.threat, self.cause, self.confidence):
+            widget.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
         side = QWidget()
         side.setObjectName("ReviewSide")
         side_layout = QVBoxLayout(side)
-        side_layout.setContentsMargins(16, 2, 4, 0)
+        side_layout.setContentsMargins(16, 2, 12, 0)
         side_layout.setSpacing(8)
         # 맨 위 한 줄: 어느 대국 몇 수째인지와 지금 단계만.
         meta = QHBoxLayout()
@@ -752,13 +768,15 @@ class ReviewPanel(QWidget):
                        self.btn_candidates, self.lbl_candidates, self.replay,
                        self.btn_retry, self.btn_explore, self.btn_next):
             side_layout.addWidget(widget)
-        # 보조 행동은 박스 더미가 아니라 글자 링크 한 줄로.
-        links = QHBoxLayout()
-        links.setSpacing(14)
-        for widget in (self.btn_context, self.btn_reveal,
-                       self.btn_confidence, self.btn_give_up):
-            links.addWidget(widget)
-        links.addStretch(1)
+        # 보조 행동은 글자 링크로. 한 줄로 늘어놓으면 패널보다 넓어져
+        # 마지막 링크가 잘리므로 두 칸씩 접는다.
+        links = QGridLayout()
+        links.setHorizontalSpacing(14)
+        links.setVerticalSpacing(2)
+        for index, widget in enumerate((self.btn_context, self.btn_reveal,
+                                        self.btn_confidence, self.btn_give_up)):
+            links.addWidget(widget, index // 2, index % 2, Qt.AlignLeft)
+        links.setColumnStretch(2, 1)
         side_layout.addLayout(links)
         for widget in (self.lbl_context, self.lbl_confidence_help,
                        self.confidence):
@@ -767,12 +785,14 @@ class ReviewPanel(QWidget):
         scroll = QScrollArea()
         scroll.setWidgetResizable(True)
         scroll.setFrameShape(QScrollArea.NoFrame)
+        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        side.setMinimumWidth(0)
         scroll.setWidget(side)
         body = QHBoxLayout()
         body.addWidget(self.board, 3)
         body.addWidget(scroll, 2)
         root = QVBoxLayout(self)
-        root.setContentsMargins(20, 18, 20, 18)
+        root.setContentsMargins(16, 12, 16, 12)
         root.addLayout(header)
         root.addWidget(self.progress)
         root.addLayout(body, 1)
@@ -1477,7 +1497,7 @@ class ReviewDialog(QDialog):
     def __init__(self, items, item_type, wrong_due_seconds=600, title="복습", parent=None, practice=False):
         super().__init__(parent)
         self.setWindowTitle(title)
-        _fit_dialog(self, 1000, 720)
+        _fit_dialog(self, 980, 640)
         self.result_stats = {}
         self.panel = ReviewPanel(items, item_type, wrong_due_seconds, title, practice=practice)
         self.panel.finished.connect(self._on_finished)
