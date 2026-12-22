@@ -75,7 +75,7 @@ class HomeTab(QWidget):
         # 주 버튼은 세션이 없을 때 가져오기/분석 CTA로 바뀐다 (#289 UX-09).
         self._primary_action = "session"
         self._setup_pending = 0
-        self.btn_review = QPushButton("오늘 세션 시작")
+        self.btn_review = QPushButton("오늘 복습 시작")
         self.btn_review.setProperty("variant", "primary")
         self.btn_review.setToolTip("복습할 시간이 된 실수와 새 실수를 풉니다.")
         self.btn_import = QPushButton("대국 가져오기")
@@ -102,9 +102,8 @@ class HomeTab(QWidget):
 
         actions = FlowLayout(spacing=8)
         actions.addWidget(self.btn_import)
-        actions.addWidget(self.btn_human)
-        actions.addWidget(self.btn_bot)
         actions.addWidget(self.btn_all)
+        self.btn_human.hide(); self.btn_bot.hide()  # 분석은 전체 분석 하나로 묶음
 
         self.card_due_m = _stat_card("-", "복습할 실수")
         self.card_due_p = _stat_card("-", "복습할 기보 문제")
@@ -137,7 +136,7 @@ class HomeTab(QWidget):
         # 밀어 올려 좁은 창에서 오른쪽이 통째로 잘린다.
         setup_note = theme.label(
             "PGN 파일을 가져오면 기보 연습을 바로 시작할 수 있어요. "
-            "실수 분석까지 마치면 오늘 세션을 만들 수 있어요. 분석 설정은 선택 사항이에요.",
+            "실수 분석까지 마치면 오늘 복습을 만들 수 있어요. 분석 설정은 선택 사항이에요.",
             role="muted",
         )
         setup_note.setWordWrap(True)
@@ -145,7 +144,7 @@ class HomeTab(QWidget):
         setup.addWidget(setup_note)
         self.btn_setup_pgn = QPushButton("PGN 파일 선택")
         self.btn_setup_sf = QPushButton("분석 설정")
-        self.btn_setup_import = QPushButton("세션 시작")
+        self.btn_setup_import = QPushButton("복습 시작")
         for button in (self.btn_setup_pgn, self.btn_setup_sf, self.btn_setup_import):
             button.setProperty("variant", "ghost")
             button.setFixedHeight(34)
@@ -294,7 +293,7 @@ class HomeTab(QWidget):
         self._setup_pending = games["pending"] if games["total"] else 0
         if count:
             self.lbl_now.setText(f"오늘은 {count}문제를 함께 살펴봐요.")
-            self.lbl_reason.setText(" · ".join(session["reasons"]) or "약점·간격 반복·탐색 주제·강점을 섞은 오늘 세션이에요.")
+            self.lbl_reason.setText(" · ".join(session["reasons"]) or "약점·간격 반복·탐색 주제·강점을 섞은 오늘 복습이에요.")
             self.lbl_time.setText(f"예상 약 {session['estimated_minutes']}분 · 문제당 약 {coach.SECONDS_PER_PROBLEM}초 기준")
             theme.set_state(self.lbl_now, "accent")
         elif not games["total"]:
@@ -304,14 +303,14 @@ class HomeTab(QWidget):
             theme.set_state(self.lbl_now, "accent")
         elif games["pending"]:
             self.lbl_now.setText(
-                f"아직 분석하지 않은 대국이 {games['pending']}판 있어요. 분석하면 오늘 세션을 만들 수 있어요.")
+                f"아직 분석하지 않은 대국이 {games['pending']}판 있어요. 분석하면 오늘 복습을 만들 수 있어요.")
             self.lbl_reason.setText("분석이 끝나면 실수 패턴으로 오늘 풀 문제를 준비해드려요.")
             self.lbl_time.setText("분석 뒤 예상 시간을 알려드려요.")
             theme.set_state(self.lbl_now, "accent")
         else:
-            self.lbl_now.setText("오늘 할 복습은 없어요. 새 대국을 가져오면 다음 세션을 준비할 수 있어요.")
-            self.lbl_reason.setText("다음 복습 시간이 되면 오늘 세션을 다시 안내해드려요.")
-            self.lbl_time.setText("지금은 예정된 세션이 없어요.")
+            self.lbl_now.setText("오늘 할 복습은 없어요. 새 대국을 가져오면 다음 복습을 준비할 수 있어요.")
+            self.lbl_reason.setText("다음 복습 시간이 되면 오늘 복습을 다시 안내해드려요.")
+            self.lbl_time.setText("지금은 예정된 복습이 없어요.")
             theme.set_state(self.lbl_now, "muted")
 
         checklist = home_state.setup_checklist(
@@ -331,7 +330,7 @@ class HomeTab(QWidget):
             self.btn_setup_import.setEnabled(True)
         else:
             analysis_row.text_label.setText("대국 분석하고 오늘 학습 시작")
-            self.btn_setup_import.setText("세션 시작")
+            self.btn_setup_import.setText("복습 시작")
             self.btn_setup_import.setEnabled(bool(count))
         for row, key in zip(self._setup_rows, ("pgn", "stockfish", "analysis")):
             is_done = steps[key]
@@ -393,7 +392,7 @@ class HomeTab(QWidget):
         dialog = ReviewDialog(
             list(self._session_items), "mistake",
             wrong_due_seconds=int(cfg_mod.get(cfg, "sr.wrong_due_seconds", 600) or 600),
-            title="오늘 세션", parent=self,
+            title="오늘 복습", parent=self,
         )
         dialog.exec()
         self.refresh()

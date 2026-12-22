@@ -229,7 +229,7 @@ class MistakesTab(QWidget):
         self.table.setSelectionMode(QTableWidget.SingleSelection)
         self.table.verticalHeader().setDefaultSectionSize(34)
         # Review history stays available in row tooltips and the preview caption.
-        for column in (8, 9, 10):
+        for column in (1, 3, 8, 9, 10):  # 기본 컬럼 축소
             self.table.setColumnHidden(column, True)
         for column, tip in enumerate((
             "평가 손실 (폰 단위). 메이트 관련 국면은 M으로 표시합니다.",

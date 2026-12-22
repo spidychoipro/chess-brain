@@ -57,7 +57,7 @@ class PrimaryActionTests(unittest.TestCase):
         self.assertEqual(
             home_state.primary_action(session_count=3, games_total=5,
                                       games_pending=2),
-            ("session", "오늘 세션 시작"))
+            ("session", "오늘 복습 시작"))
 
     def test_no_games_suggests_import(self):
         action, _ = home_state.primary_action(
