@@ -5,12 +5,13 @@ import json
 import time
 from typing import Optional
 import chess
-from PySide6.QtCore import QRect, QSize, Qt, Signal
+from PySide6.QtCore import QRect, QSize, Qt, QTimer, Signal
 from PySide6.QtWidgets import QApplication, QComboBox, QDialog, QGridLayout, QHBoxLayout, QLabel, QLayout, QLineEdit, QMessageBox, QProgressBar, QPushButton, QScrollArea, QSizePolicy, QVBoxLayout, QWidget, QWidgetItem
 from core import coach, db, learning, sr as sr_mod
 from core import config as cfg_mod, engine as engine_mod
 from core.explore_compare import compare_moves
 from core.exploration import ExploreState, save_exploration_record, save_exploration_as_problem
+from core.rules_explain import PIECE_NAMES
 from core.utils import loss_label
 from ui import theme
 from ui.board import ChessBoard
@@ -630,6 +631,11 @@ class ReviewPanel(QWidget):
         self._move_grade = ""
         self._chosen_san = ""
         self._empty = False
+        # 1단계 판정(맞아요/아쉬워요)은 확인용이라 잠깐만 남긴다.
+        self._threat_verdict = ""
+        self._verdict_timer = QTimer(self)
+        self._verdict_timer.setSingleShot(True)
+        self._verdict_timer.timeout.connect(self._expire_threat_verdict)
         # 창 제목과 같은 제목을 본문에 또 쓰지 않는다. 점수만 남긴다.
         header = QHBoxLayout()
         self.lbl_score = theme.label("", role="small")
@@ -834,6 +840,8 @@ class ReviewPanel(QWidget):
         self._pending = None
         self._move_grade = ""
         self._chosen_san = ""
+        self._threat_verdict = ""
+        self._verdict_timer.stop()
         self._item_started_at = time.monotonic()
         self.progress.setRange(0, max(1, self.total))
         self.progress.setValue(self.done)
@@ -1050,6 +1058,18 @@ class ReviewPanel(QWidget):
         self._set_feedback(verdict)
         theme.set_state(self.lbl_feedback, state)
         self._set_reason("")
+        # 정답 판정이 2단계 내내 유지되면 지금 할 일과 섞인다.
+        # 확인한 뒤에는 넘기고, 안전한 수 찾기에 집중하게 한다.
+        self._threat_verdict = verdict
+        self._verdict_timer.start(3500)
+
+    def _expire_threat_verdict(self):
+        verdict, self._threat_verdict = self._threat_verdict, ""
+        # 그 사이 오답 피드백 등 다른 문구가 왔으면 그쪽을 지우지 않는다.
+        if self._feedback or self._pending:
+            return
+        if verdict and self.lbl_feedback.text() == verdict:
+            self._set_feedback("")
 
     def _on_confidence_chosen(self, _index=0):
         if self._feedback or self._pending or not self.queue:
@@ -1197,6 +1217,64 @@ class ReviewPanel(QWidget):
                 pass
         return list(dict.fromkeys(t for t in targets if t))
 
+    def _why_move_is_problem(self, item, san):
+        """오답인 이유를 보드 사실로 말한다.
+
+        엔진 등급(위험/폰 차이)만으로는 왜 문제인지 알 수 없다.
+        상대가 바로 메이트하거나 기물을 공짜로 잡을 수 있으면
+        그 응수를 그대로 말하고, 단정할 수 없으면 빈 문자열을
+        돌려 호출 쪽의 일반 안내로 떨어진다.
+        """
+        try:
+            board = chess.Board(item["fen"])
+            move = board.parse_san(san)
+        except (ValueError, KeyError):
+            return ""
+        side = board.turn
+        board.push(move)
+        for reply in board.legal_moves:
+            if not board.gives_check(reply):
+                continue
+            reply_san = board.san(reply)
+            board.push(reply)
+            mate = board.is_checkmate()
+            board.pop()
+            if mate:
+                return f"이 수를 두면 상대가 {reply_san}로 바로 메이트할 수 있어요."
+        values = {chess.PAWN: 1, chess.KNIGHT: 3, chess.BISHOP: 3,
+                  chess.ROOK: 5, chess.QUEEN: 9}
+        particles = {chess.PAWN: "이", chess.KNIGHT: "가", chess.BISHOP: "이",
+                     chess.ROOK: "이", chess.QUEEN: "이"}
+        losses = []
+        for sq, piece in board.piece_map().items():
+            if piece.color != side or piece.piece_type == chess.KING:
+                continue
+            captures = [m for m in board.legal_moves if m.to_square == sq]
+            if not captures:
+                continue
+            attacker_move = min(
+                captures,
+                key=lambda m: values.get(board.piece_type_at(m.from_square), 9))
+            attacker = board.piece_at(attacker_move.from_square)
+            defended = bool(board.attackers(side, sq))
+            loss = values[piece.piece_type] - (
+                values.get(attacker.piece_type, 9) if defended else 0)
+            if loss <= 0:
+                continue
+            losses.append((loss, sq, piece, attacker_move.from_square, attacker, defended))
+        if not losses:
+            return ""
+        _loss, sq, piece, from_sq, attacker, defended = max(losses, key=lambda x: x[0])
+        color = "백" if attacker.color == chess.WHITE else "흑"
+        name = PIECE_NAMES[piece.piece_type]
+        if defended:
+            return (f"이 수를 두면 {chess.square_name(sq)} {name}{particles[piece.piece_type]} "
+                    f"{color} {PIECE_NAMES[attacker.piece_type]} "
+                    f"{chess.square_name(from_sq)}에게 잡혀요. 되잡아도 더 비싼 기물을 잃어요.")
+        return (f"이 수를 두면 {chess.square_name(sq)} {name}{particles[piece.piece_type]} "
+                f"{color} {PIECE_NAMES[attacker.piece_type]} "
+                f"{chess.square_name(from_sq)}에게 그대로 잡혀요. 위협이 남아 있어요.")
+
     def _on_move(self, san):
         if not self.queue or self._feedback or self._pending:
             return
@@ -1215,15 +1293,19 @@ class ReviewPanel(QWidget):
                 self._set_feedback("후보에 없는 수예요. 다른 수를 찾아보세요.")
                 theme.set_state(self.lbl_feedback, "accent")
                 self._set_reason(
-                    "힌트를 보거나, 모르겠으면 정답 보기를 눌러도 다음 단계로 넘어가요.")
+                    self._why_move_is_problem(item, san)
+                    or "힌트를 보거나, 모르겠으면 정답 보기를 눌러도 다음 단계로 넘어가요.")
                 return
             self._set_feedback("아직 위험해요. 다른 수를 찾아보세요.")
             theme.set_state(self.lbl_feedback, "danger")
             diff = graded.get("diff")
             detail = (f" 최선수와 차이 {diff:.2f}폰이라 위험 등급입니다."
                       if diff is not None else "")
+            why = self._why_move_is_problem(item, san)
             self._set_reason(
-                "위협을 막는 안전한 후보를 다시 찾아보세요." + detail)
+                ((why + " 위협을 막거나 그 기물을 지키는 수를 찾아보세요.")
+                 if why else "위협을 막는 안전한 후보를 다시 찾아보세요.")
+                + detail)
             return
         self._move_grade = graded["grade"]
         self._chosen_san = san

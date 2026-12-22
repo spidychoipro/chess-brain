@@ -105,6 +105,23 @@ class ReviewSimpleUiTest(unittest.TestCase):
         self.assertIn("후보에 없는 수예요", src)
         self.assertIn("정답 보기를 눌러도 다음 단계로 넘어가요", src)
 
+    def test_transient_feedback_and_why_explanations(self):
+        src = read("ui/widgets.py")
+        board = read("ui/board.py")
+        rules = read("core/rules_explain.py")
+        # 1단계 정답 판정은 잠깐 보여준 뒤 넘긴다 (2단계 내내 유지 금지)
+        self.assertIn("self._verdict_timer.start(3500)", src)
+        self.assertIn("def _expire_threat_verdict", src)
+        # 빨간 오답 화살표는 생긴 뒤 스스로 사라진다
+        self.assertIn("self._wrong_timer.start(1600)", board)
+        self.assertIn("def _clear_wrong", board)
+        # 오답인 이유를 상대 응수로 설명한다
+        self.assertIn("def _why_move_is_problem", src)
+        self.assertIn("그대로 잡혀요", src)
+        self.assertIn("바로 메이트할 수 있어요", src)
+        # 규칙 설명도 왜 문제인지까지 말한다
+        self.assertIn("상대가 다음 수에 킹을 잡을 수 있는 자리", rules)
+
     def test_plain_option_labels(self):
         src = read("core/learning.py")
         self.assertIn('("", "골라주세요")', src)

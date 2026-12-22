@@ -11,7 +11,7 @@ import math
 from typing import List, Optional, Tuple
 
 import chess
-from PySide6.QtCore import QPointF, QRectF, Qt, Signal
+from PySide6.QtCore import QPointF, QRectF, Qt, QTimer, Signal
 from PySide6.QtGui import (
     QColor,
     QFont,
@@ -92,6 +92,11 @@ class ChessBoard(QWidget):
         self._legal_targets: List[int] = []
         self._hint: Optional[Tuple[int, int]] = None
         self._wrong: Optional[Tuple[int, int]] = None
+        # 빨간 오답 화살표는 잠깐만 보여준다. 계속 남으면 다음 수를
+        # 찾을 때도 시선이 끌리고, 지나간 시도가 현재 표시처럼 읽힌다.
+        self._wrong_timer = QTimer(self)
+        self._wrong_timer.setSingleShot(True)
+        self._wrong_timer.timeout.connect(self._clear_wrong)
         # 노테이션 훈련용: 규칙 없이 칸만 고르는 모드, 기물 숨기기, 칸 강조.
         self._pick_mode = False
         self._hide_pieces = False
@@ -126,6 +131,7 @@ class ChessBoard(QWidget):
         self._legal_targets = []
         self._hint = None
         self._wrong = None
+        self._wrong_timer.stop()
         self._glow = None; self._last_move = None
         self._drag_square = None; self._drag_pos = None; self._press_pos = None
         self._cursor = self.board.king(self.board.turn); self._picks = []
@@ -215,10 +221,17 @@ class ChessBoard(QWidget):
             return
         self._wrong = (m.from_square, m.to_square)
         self.update()
+        # 생긴 뒤에는 스스로 사라진다 (1.6초).
+        self._wrong_timer.start(1600)
+
+    def _clear_wrong(self) -> None:
+        self._wrong = None
+        self.update()
 
     def clear_marks(self, *, clear_last_move: bool = False) -> None:
         self._hint = None
         self._wrong = None
+        self._wrong_timer.stop()
         if clear_last_move:
             self._last_move = None
             self._sync_accessible()

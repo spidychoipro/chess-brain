@@ -83,12 +83,16 @@ def explain_king_safety(board: chess.Board, move: chess.Move) -> str | None:
     if (board.is_pinned(color, move.from_square)
             and move.to_square not in board.pin(color, move.from_square)):
         piece = _piece_name(board, move.from_square)
-        return f"{piece}은 뒤의 킹 {square}을 가리는 핀에 걸려 있습니다. 움직이면 {attackers}의 체크에 노출됩니다."
+        return (f"{piece}은 뒤의 킹 {square}을 가리는 핀에 걸려 있습니다. 움직이면 {attackers}의 체크에 노출됩니다. "
+                "킹이 체크 상태로 남는 수는 규칙상 둘 수 없어요. 공격선을 막은 채로만 움직일 수 있어요.")
     if board.piece_type_at(move.from_square) == chess.KING:
-        return f"킹이 이동할 {square} 칸은 {attackers}에게 공격받고 있습니다. 킹을 체크에 놓을 수 없습니다."
+        return (f"킹이 이동할 {square} 칸은 {attackers}에게 공격받고 있습니다. 킹을 체크에 놓을 수 없습니다. "
+                "그대로 두면 상대가 다음 수에 킹을 잡을 수 있는 자리라서, 그런 이동 자체가 금지예요. 공격받지 않는 칸으로 피해야 해요.")
     if board.is_check():
-        return f"이 수는 체크를 해소하지 못합니다. 킹 {square}이 {attackers}에게 공격받습니다."
-    return f"이 수를 두면 킹 {square}이 {attackers}의 체크에 노출됩니다."
+        return (f"이 수는 체크를 해소하지 못합니다. 킹 {square}이 {attackers}에게 공격받습니다. "
+                "체크를 받았으면 킹을 옮기거나, 공격을 막거나, 공격 기물을 잡아서 체크부터 없애야 해요.")
+    return (f"이 수를 두면 킹 {square}이 {attackers}의 체크에 노출됩니다. "
+                "킹이 체크 상태로 남는 수는 규칙상 둘 수 없어요.")
 
 
 def explain_en_passant(board: chess.Board, move: chess.Move) -> str | None:
