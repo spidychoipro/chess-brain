@@ -321,7 +321,6 @@ QLabel#LineText {{
 #ReviewSide QPushButton:focus, #ReviewSide QComboBox:focus {{
     padding: 7px 11px;
 }}
-QLabel#ReviewTurn {{ font-size: 17px; font-weight: 700; }}
 QLabel#ReviewNotation {{
     font-family: {FONT_MONO_STACK};
     font-size: 13px;
