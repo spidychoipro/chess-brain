@@ -29,7 +29,7 @@ class NavigationTests(unittest.TestCase):
         self.temp.cleanup()
 
     def test_five_destinations_and_window_titles(self):
-        self.assertEqual([title for title, _ in PAGES], ["오늘", "탐색", "내 대국", "성장", "설정"])
+        self.assertEqual([title for title, _ in PAGES], ["오늘", "복습", "탐색", "성장", "설정"])
         self.assertEqual(self.window.nav.count(), 5)
         for title, key in PAGES:
             self.window._navigate(key)

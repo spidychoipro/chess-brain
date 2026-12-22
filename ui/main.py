@@ -33,8 +33,8 @@ from ui import theme
 
 PAGES = [
     ("오늘", "home"),
+    ("복습", "mistakes"),
     ("탐색", "explore"),
-    ("내 대국", "mistakes"),
     ("성장", "stats"),
     ("설정", "settings"),
 ]

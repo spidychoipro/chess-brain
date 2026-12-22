@@ -34,6 +34,7 @@ class TodayPage(QWidget):
         self.home_scroll.setWidget(self.home)
         self.tabs.addTab(self.home_scroll, "오늘 할 일")
         self.tabs.addTab(self.training, "기보 연습")
+        self.tabs.tabBar().hide()  # 중첩 탭 제거: 목적지 1개=역할 1개
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
         layout.addWidget(self.tabs)
@@ -63,6 +64,7 @@ class GrowthPage(QWidget):
         self.tabs = QTabWidget()
         self.tabs.addTab(self.stats, "대국 지표")
         self.tabs.addTab(self.curriculum, "패턴과 훈련")
+        self.tabs.tabBar().hide()
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
         self.empty_card = theme.card()

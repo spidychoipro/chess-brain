@@ -39,7 +39,7 @@ def primary_action(*, session_count: int, games_total: int,
     행동(가져오기/분석)을 같은 자리에서 제안한다.
     """
     if session_count > 0:
-        return "session", "오늘 세션 시작"
+        return "session", "오늘 복습 시작"
     if games_total <= 0:
         return "import", "대국 가져오기"
     if games_pending > 0:
