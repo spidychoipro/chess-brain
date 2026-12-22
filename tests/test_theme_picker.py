@@ -118,3 +118,30 @@ class ThemeSwitchSpeedTests(unittest.TestCase):
             encoding="utf-8")
         self.assertIn("[theme]", settings_src)
         self.assertIn("paint=", settings_src)
+
+
+class ThemeSwitchColorTests(unittest.TestCase):
+    def test_existing_widget_follows_theme_switch(self):
+        # setPalette만으로는 polish된 위젯 색이 안 바뀐다.
+        # apply가 보이는 위젯을 repolish해야 Dracula 배경이 된다.
+        from PySide6.QtWidgets import QApplication, QWidget
+        from ui import theme
+        app = QApplication.instance() or QApplication([])
+        theme.apply(app, "light")
+        root = QWidget()
+        root.setObjectName("Root")
+        root.resize(120, 80)
+        root.show()
+        app.processEvents()
+        try:
+            self.assertEqual(
+                root.grab().toImage().pixelColor(2, 2).name(),
+                theme.THEMES["light"][1]["BG"])
+            theme.apply(app, "dracula")
+            app.processEvents()
+            self.assertEqual(
+                root.grab().toImage().pixelColor(2, 2).name(),
+                theme.THEMES["dracula"][1]["BG"])
+        finally:
+            root.close()
+            theme.apply(app, "default")

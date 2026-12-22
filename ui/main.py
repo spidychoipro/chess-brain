@@ -651,6 +651,7 @@ class MainWindow(QMainWindow):
         title, key = PAGES[index]
         self.setWindowTitle(f"chess-brain · {title}")
         page = self._page(key)
+        theme.repolish_stale(page)
         self.stack.setCurrentWidget(page)
         self._fade_page(page)
         if hasattr(page, "refresh_async"):
