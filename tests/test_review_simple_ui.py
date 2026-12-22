@@ -1,6 +1,6 @@
 """복습 화면: 한 번에 한 가지만 묻는다.
 
-원인·자신감·이전 기보는 처음부터 펼쳐 두지 않고, 지금 할 일만 크게 보인다.
+자신감·이전 기보는 처음부터 펼쳐 두지 않고, 지금 할 일만 크게 보인다.
 PySide6 없이 소스로 단언한다(실기기 확인은 PR 본문에 명시).
 """
 import unittest
@@ -17,13 +17,16 @@ class ReviewSimpleUiTest(unittest.TestCase):
     def test_one_question_at_a_time(self):
         src = read("ui/widgets.py")
         # 단계 표시와 짧은 질문
-        self.assertIn('"1/3단계"', src)
-        self.assertIn('"2/3단계"', src)
-        self.assertIn('"3/3단계"', src)
+        self.assertIn('"1/2단계"', src)
+        self.assertIn('"2/2단계"', src)
+        self.assertNotIn("3/3단계", src)
         self.assertIn('self.lbl_prompt.setText("상대가 뭘 노릴까요?")', src)
         self.assertIn('self.lbl_prompt.setText("안전한 수를 두세요")', src)
-        # 원인은 답한 뒤에만 보인다
-        self.assertIn("self.cause.setVisible(False)", src)
+        # 원인 고르기는 없다: 저장만 되고 어디에도 안 쓰이는데,
+        # 며칠 뒤 카드에서는 왜 그랬는지 본인도 알 수 없다
+        panel = src.split("class ReviewPanel", 1)[1]
+        self.assertNotIn("self.cause", panel)
+        self.assertNotIn("실전에서는 왜 틀렸을까요", src)
         # 자신감·이전 기보는 접힌 토글 뒤에 있다
         self.assertIn('QPushButton("자신감 기록")', src)
         self.assertIn('QPushButton("이전 기보")', src)
@@ -91,10 +94,10 @@ class ReviewSimpleUiTest(unittest.TestCase):
 
     def test_stage2_says_move_on_board_to_advance(self):
         src = read("ui/widgets.py")
-        # 2단계는 버튼이 아니라 보드에서 두면 3단계로 넘어간다
-        self.assertIn("보드에서 기물을 눌러 두세요. 못 찾으면 아래 버튼으로 넘어가세요", src)
-        # 수를 못 찾아도 다음 단계로 가는 버튼이 대놓고 있다
-        self.assertIn('QPushButton("못 찾겠어요, 다음 단계로")', src)
+        # 2단계는 버튼이 아니라 보드에서 두면 바로 피드백으로 넘어간다
+        self.assertIn("보드에서 기물을 눌러 두세요. 못 찾으면 아래 버튼을 누르세요", src)
+        # 수를 못 찾아도 정답으로 가는 버튼이 대놓고 있다
+        self.assertIn('QPushButton("못 찾겠어요")', src)
         self.assertIn("self.btn_skip_move.clicked.connect(self._reveal)", src)
         self.assertIn("self.btn_skip_move.show()", src)
         # 자신감은 1·2단계에서 숨긴다 (골라도 안 넘어가는 막다른 길)
@@ -103,7 +106,7 @@ class ReviewSimpleUiTest(unittest.TestCase):
         # 후보 밖 수는 위험으로 단정하지 않고 빠져나갈 길을 말한다
         self.assertIn('graded.get("grade") == "unknown"', src)
         self.assertIn("후보에 없는 수예요", src)
-        self.assertIn("정답 보기를 눌러도 다음 단계로 넘어가요", src)
+        self.assertIn("정답 보기를 눌러도 돼요", src)
 
     def test_transient_feedback_and_why_explanations(self):
         src = read("ui/widgets.py")
@@ -121,6 +124,24 @@ class ReviewSimpleUiTest(unittest.TestCase):
         self.assertIn("바로 메이트할 수 있어요", src)
         # 규칙 설명도 왜 문제인지까지 말한다
         self.assertIn("상대가 다음 수에 킹을 잡을 수 있는 자리", rules)
+
+    def test_time_control_shown_from_start(self):
+        # 1분 대국인지 10분 대국인지 처음부터 보인다 (며칠 뒤 카드 맥락)
+        src = read("ui/widgets.py")
+        self.assertIn("def _time_control_label", src)
+        self.assertIn('_time_control_label(item.get("time_control"))', src)
+        namespace = {"re": __import__("re")}
+        start = src.index("def _time_control_label")
+        end = src.index("class FlowLayout")
+        exec(src[start:end], namespace)
+        label = namespace["_time_control_label"]
+        self.assertEqual(label("60"), "1분")
+        self.assertEqual(label("180+2"), "3분+2초")
+        self.assertEqual(label("600"), "10분")
+        self.assertEqual(label("30"), "30초")
+        self.assertEqual(label("1/86400"), "1일")
+        self.assertEqual(label(""), "")
+        self.assertEqual(label("-"), "")
 
     def test_plain_option_labels(self):
         src = read("core/learning.py")
