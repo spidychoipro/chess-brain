@@ -28,7 +28,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from core import config as cfg_mod, db, timing
+from core import config as cfg_mod, timing  # db는 창 표시 뒤 지연 import (시작 속도)
 from ui import theme
 
 PAGES = [
@@ -71,7 +71,7 @@ def _tab_classes():
 
 
 class MainWindow(QMainWindow):
-    def __init__(self):
+    def __init__(self, cfg=None):
         super().__init__()
         self.setWindowTitle("chess-brain")
         self.setWindowIcon(theme.icon("logo", theme.ACCENT))
@@ -100,7 +100,8 @@ class MainWindow(QMainWindow):
         # 하면 백업 회전·마이그레이션·백필만큼 첫 화면이 늦어진다.
         self._db_ready = False
         self._closing = False
-        cfg_mod.load_config()
+        if cfg is None:
+            cfg_mod.load_config()
         self._config_warning=cfg_mod.LAST_LOAD_WARNING
 
         root = QWidget()
@@ -334,6 +335,7 @@ class MainWindow(QMainWindow):
         """
         if getattr(self, "_db_ready", False):
             return
+        from core import db
         db.init_db()
         self._db_ready = True
         timing.log("db-ready")
@@ -644,6 +646,7 @@ class MainWindow(QMainWindow):
             return
         self._ensure_db()
         from ui.worker import PipelineWorker
+        from core import db
         worker = PipelineWorker(lambda on_progress=None: {
             "mc": db.mistake_counts(), "pc": db.problem_counts()})
         self._sub_worker = worker

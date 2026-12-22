@@ -41,6 +41,68 @@ SUCCESS_TEXT = "#06210f"
 DANGER = "#f08a7a"
 WARNING = "#e8b84b"
 
+# -- themes -----------------------------------------------------------------
+# 기본 팔레트 스냅샷. 다른 테마는 이 색들을 1:1로 바꿔 스타일시트를 만든다.
+_DEFAULT_PALETTE = {
+    "BG": BG, "SURFACE": SURFACE, "SURFACE_2": SURFACE_2,
+    "SURFACE_3": SURFACE_3, "BORDER": BORDER,
+    "BORDER_STRONG": BORDER_STRONG, "BORDER_SOFT": BORDER_SOFT,
+    "PRESSED": PRESSED, "DISABLED_TEXT": DISABLED_TEXT,
+    "DISABLED_BG": DISABLED_BG, "TABLE_ALT": TABLE_ALT,
+    "SELECTED_ROW": SELECTED_ROW, "WHITE": WHITE, "TEXT": TEXT,
+    "MUTED": MUTED, "ACCENT": ACCENT, "ACCENT_HI": ACCENT_HI,
+    "ACCENT_STRONG": ACCENT_STRONG,
+    "ACCENT_STRONG_HI": ACCENT_STRONG_HI, "SUCCESS": SUCCESS,
+    "SUCCESS_TEXT": SUCCESS_TEXT, "DANGER": DANGER, "WARNING": WARNING,
+}
+
+def _palette(**kw):
+    pal = dict(_DEFAULT_PALETTE); pal.update(kw); return pal
+
+THEMES = {
+    "default": ("기본 (초록·크림)", _DEFAULT_PALETTE),
+    "dracula": ("Dracula", _palette(
+        BG="#282a36", SURFACE="#343746", SURFACE_2="#44475a",
+        SURFACE_3="#565b75", BORDER="#a8b2d1", BORDER_STRONG="#c3cbe8",
+        BORDER_SOFT="#44475a", PRESSED="#2f3244", DISABLED_TEXT="#9aa3c0",
+        DISABLED_BG="#2b2e3d", TABLE_ALT="#303342", SELECTED_ROW="#4a4e69",
+        TEXT="#f8f8f2", MUTED="#c9cee3", ACCENT="#bd93f9",
+        ACCENT_HI="#d6b8ff", ACCENT_STRONG="#6d4fa1",
+        ACCENT_STRONG_HI="#7e5cb5", SUCCESS="#50fa7b",
+        SUCCESS_TEXT="#10261a", DANGER="#ff8a8a", WARNING="#f1fa8c")),
+    "dark": ("다크", _palette(
+        BG="#121214", SURFACE="#1c1c1f", SURFACE_2="#26262a",
+        SURFACE_3="#333338", BORDER="#9a9aa3", BORDER_STRONG="#b8b8c0",
+        BORDER_SOFT="#2c2c30", PRESSED="#1a1a1c", DISABLED_TEXT="#8e8e96",
+        DISABLED_BG="#171719", TABLE_ALT="#202024", SELECTED_ROW="#34343c",
+        TEXT="#f2f2f0", MUTED="#bdbdc4", ACCENT="#d8b36a",
+        ACCENT_HI="#eccf8f", ACCENT_STRONG="#7a5c22",
+        ACCENT_STRONG_HI="#8f6d2a", SUCCESS="#7fc97f",
+        SUCCESS_TEXT="#0d2110", DANGER="#f09383", WARNING="#e8b84b")),
+    "light": ("라이트", _palette(
+        BG="#f3efe4", SURFACE="#fffdf4", SURFACE_2="#ece5d2",
+        SURFACE_3="#ddd2b8", BORDER="#6b7256", BORDER_STRONG="#59614a",
+        BORDER_SOFT="#d8d0ba", PRESSED="#e2d9c2", DISABLED_TEXT="#7a7d6e",
+        DISABLED_BG="#e8e2d0", TABLE_ALT="#f6f1e0", SELECTED_ROW="#dfe6c8",
+        TEXT="#24281c", MUTED="#565c48", ACCENT="#4d6b2f",
+        ACCENT_HI="#3d5724", ACCENT_STRONG="#4d6b2f",
+        ACCENT_STRONG_HI="#5c7f38", SUCCESS="#3d7a2e",
+        SUCCESS_TEXT="#ffffff", DANGER="#b33a2b", WARNING="#9a6b12")),
+}
+DEFAULT_THEME = "default"
+_current_theme = DEFAULT_THEME
+
+def normalize_theme(name) -> str:
+    return name if name in THEMES else DEFAULT_THEME
+
+def stylesheet(name=None) -> str:
+    pal = THEMES[normalize_theme(name)][1]
+    sheet = STYLESHEET
+    # 긴 색부터 바꿔 부분 겹침을 피한다. 기본 색은 전부 서로 다르다.
+    for key in sorted(_DEFAULT_PALETTE, key=lambda k: -len(_DEFAULT_PALETTE[k])):
+        sheet = sheet.replace(_DEFAULT_PALETTE[key], pal[key])
+    return sheet
+
 # Windows 기본 고정 폰트를 쓴다. Noto Sans KR / Cascadia Mono 는 설치된 게
 # variable font라 Qt DirectWrite에서 획이 뒤섞여 보인다. 정적 폰트로 고정.
 FONT_UI = "Malgun Gothic"
@@ -130,7 +192,7 @@ QFrame#Card[state="primary"] {{
 }}
 
 QLabel[role="h1"] {{ font-size: 26px; font-weight: 700; }}
-QLabel[role="stat"] {{ font-size: 26px; font-weight: 700; font-variant-numeric: tabular-nums; }}
+QLabel[role="stat"] {{ font-size: 26px; font-weight: 700; }}
 QLabel[role="h2"] {{ font-size: 17px; font-weight: 700; }}
 QLabel[role="muted"] {{ color: {MUTED}; }}
 QLabel[role="small"] {{ color: {MUTED}; font-size: 12px; }}
@@ -341,9 +403,16 @@ def ui_font(point_size: int = 10) -> QFont:
     return font
 
 
-def apply(app) -> None:
-    app.setStyleSheet(STYLESHEET)
+def apply(app, name=None) -> str:
+    """테마를 즉시 적용하고 정규화된 테마 이름을 돌려준다."""
+    global _current_theme
+    _current_theme = normalize_theme(name)
+    # 새로 만드는 아이콘도 현재 테마 색을 쓰게 토큰을 맞춘다.
+    for key, value in THEMES[_current_theme][1].items():
+        globals()[key] = value
+    app.setStyleSheet(stylesheet(_current_theme))
     app.setFont(ui_font(10))
+    return _current_theme
 
 
 def card(parent: QWidget | None = None, flat: bool = False) -> QFrame:
@@ -431,12 +500,19 @@ def _device_pixel_ratio() -> float:
     return max(1.0, float(ratio or 1.0))
 
 
-def icon(key: str, color: str = MUTED) -> QIcon:
+_ICON_CACHE: dict = {}
+
+
+def icon(key: str, color: str | None = None) -> QIcon:
     """Build a QIcon from an inline SVG, rendered per size and DPR.
 
     각 논리 크기를 화면 배율(DPR)만큼 큰 픽스맵으로 SVG에서 직접
     렌더링하고 devicePixelRatio를 표시해, 확대 없이 선명하게 보인다.
     """
+    color = color or MUTED
+    cache_key = (key, color, BG, SURFACE, _device_pixel_ratio())
+    if cache_key in _ICON_CACHE:
+        return _ICON_CACHE[cache_key]
     svg = "<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'>" + _ICON_SVG.get(
         key, _ICON_SVG["home"]
     ).format(c=color, BG=BG, SURFACE=SURFACE) + "</svg>"
@@ -452,10 +528,11 @@ def icon(key: str, color: str = MUTED) -> QIcon:
         renderer.render(painter)
         painter.end()
         result.addPixmap(pixmap)
+    _ICON_CACHE[cache_key] = result
     return result
 
 
-def icon_label(key: str, size: int = 44, color: str = MUTED) -> QLabel:
+def icon_label(key: str, size: int = 44, color: str | None = None) -> QLabel:
     """A centered icon for empty states and other decorative spots."""
     label = QLabel()
     label.setPixmap(icon(key, color).pixmap(size, size))

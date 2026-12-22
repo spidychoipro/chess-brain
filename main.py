@@ -109,8 +109,10 @@ def _run_selftest() -> int:
 
     db.init_db()
     app = QApplication(sys.argv)
-    theme.apply(app)
-    window = MainWindow()
+    from core import config as _cfg
+    _loaded = _cfg.load_config()
+    theme.apply(app, _cfg.get(_loaded, "ui.theme", "default"))
+    window = MainWindow(cfg=_loaded)
     window._selftest = True
     window.show()
     if log:
@@ -257,8 +259,10 @@ def _main() -> int:
         log("app-created")
     app.setApplicationName("chess-brain")
     app.setWindowIcon(theme.icon("logo", theme.ACCENT))
-    theme.apply(app)
-    window = MainWindow()
+    from core import config as _cfg
+    _loaded = _cfg.load_config()
+    theme.apply(app, _cfg.get(_loaded, "ui.theme", "default"))
+    window = MainWindow(cfg=_loaded)
     if log:
         log("window-built")
     window.show()
