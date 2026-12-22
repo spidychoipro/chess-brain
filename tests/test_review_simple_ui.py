@@ -75,7 +75,7 @@ class ReviewSimpleUiTest(unittest.TestCase):
         self.assertIn("meta.addWidget(self.lbl_section)", src)
         self.assertIn("meta.addWidget(self.lbl_step)", src)
         # 보조 행동은 글자 링크 한 줄
-        self.assertIn("links.addWidget(widget)", src)
+        self.assertIn("links.addWidget(widget, index // 2, index % 2", src)
         self.assertIn('QPushButton("나중에 풀기")', src)
         # 다른 수 둬보기는 답한 뒤에만 보인다
         self.assertIn("self.btn_explore.setVisible(exposed)", src)
@@ -95,6 +95,22 @@ class ReviewSimpleUiTest(unittest.TestCase):
         self.assertIn('("missed", "못 봤어요")', src)
         self.assertNotIn("1단계 · 상대 위협을 먼저 고르세요", src)
         self.assertNotIn("3단계 · 실전에서 왜 틀렸나요?", src)
+
+
+
+class ReviewMarkerAndFitTest(unittest.TestCase):
+    def test_no_x_marker_on_pieces(self):
+        src = read("ui/widgets.py")
+        board = read("ui/board.py")
+        self.assertNotIn('self._draw_badge(p, sq, "×"', board)
+        self.assertNotIn("빨간 ×", board)
+        self.assertNotIn("lbl_marker_help", src)
+
+    def test_side_panel_fits_without_horizontal_truncation(self):
+        src = read("ui/widgets.py")
+        self.assertIn("links = QGridLayout()", src)
+        self.assertIn("scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)", src)
+        self.assertIn("_fit_dialog(self, 980, 640)", src)
 
 
 if __name__ == "__main__":

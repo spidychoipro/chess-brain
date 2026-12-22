@@ -50,8 +50,8 @@ LEGEND_TEXT = QColor("#d8dcbc")
 FOCUS_RING = QColor("#c4d98d")
 # 보드 아래 범례 줄 높이. 표시가 겹쳐 무슨 뜻인지 모르는 문제를
 # 툴팁이 아니라 항상 보이는 범례로 푼다 (#291).
-LEGEND_HEIGHT = 22
-LEGEND = "빨간 ×는 공격받는데 지켜주는 기물이 없는 기물, 빨간 !는 체크, 파란 테두리는 마지막 수, 점은 갈 수 있는 칸, 점선은 지금 칸입니다."
+LEGEND_HEIGHT = 24
+LEGEND = "빨간 !는 체크, 파란 테두리는 마지막 수입니다."
 # 폰트 폴백 (#291): 고정 폰트 하나만 쓰면 없는 환경에서 글리프가 깨진다.
 PIECE_FONT_FAMILIES = ["Segoe UI Symbol", "Noto Sans Symbols 2", "DejaVu Sans"]
 UI_FONT_FAMILIES = ["Segoe UI", "Malgun Gothic", "Apple SD Gothic Neo", "sans-serif"]
@@ -105,7 +105,7 @@ class ChessBoard(QWidget):
         self._drag_pos: Optional[QPointF] = None
         self._press_pos: Optional[QPointF] = None
         # 너무 크게 잡으면 작은 창/노트북에서 스크롤이 있어도 레이아웃이 밀린다.
-        self.setMinimumSize(240, 240)
+        self.setMinimumSize(200, 224)
         self.setFocusPolicy(Qt.StrongFocus)
         self.setAccessibleName("체스 보드")
         self.setAccessibleDescription(
@@ -402,8 +402,6 @@ class ChessBoard(QWidget):
             ksq = self.board.king(self.board.turn)
             if ksq is not None:
                 self._draw_badge(p, ksq, "!", CHECK_BADGE, s)
-        for sq in self.threat_squares():
-            self._draw_badge(p, sq, "×", THREAT_BADGE, s)
         self._draw_legend(p, s, ox, oy)
         if self.hasFocus():
             pen = QPen(FOCUS_RING)
@@ -413,7 +411,7 @@ class ChessBoard(QWidget):
             p.drawRect(QRectF(ox + 1, oy + 1, s * 8 - 2, s * 8 - 2))
 
     def _draw_badge(self, p, sq, text, color, s) -> None:
-        """칸 오른쪽 위 원형 배지 (체크 !, 위협 ×). 기물·좌표와 안 겹친다."""
+        """칸 오른쪽 위 원형 배지 (체크 !). 기물·좌표와 안 겹친다."""
         rect = self._sq_rect(sq)
         radius = max(7.0, s * 0.16)
         center = QPointF(rect.right() - radius - 1, rect.top() + radius + 1)
@@ -432,8 +430,6 @@ class ChessBoard(QWidget):
         없는 표시까지 적어 두면 범례와 화면이 어긋나 보인다.
         """
         parts = []
-        if self.threat_squares():
-            parts.append("빨간 × 지켜주는 기물 없음")
         if self.board.is_check():
             parts.append("빨간 ! 체크")
         if self._last_move:
@@ -444,7 +440,7 @@ class ChessBoard(QWidget):
 
     def _draw_legend(self, p, s, ox, oy) -> None:
         """보드 아래 범례 줄. 좁으면 말줄임으로 줄인다."""
-        font = _font(UI_FONT_FAMILIES, 11)
+        font = _font(UI_FONT_FAMILIES, 12)
         p.setFont(font)
         p.setPen(QPen(LEGEND_TEXT))
         width = max(0.0, s * 8)
