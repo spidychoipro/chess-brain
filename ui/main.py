@@ -288,10 +288,10 @@ class MainWindow(QMainWindow):
         """헤더 버튼 표시: 좁으면 메뉴로 접고, 공식 다운로드는 필요할 때만."""
         narrow = getattr(self, "_narrow", False)
         recommended = getattr(self, "_history_recommended", False)
-        self.btn_update.setVisible(not narrow)
+        self.btn_update.setVisible(False)  # 유틸리티는 더보기 메뉴로 (평가 2)
         self.btn_refresh.setVisible(not narrow)
         self.btn_history_download.setVisible(recommended and not narrow)
-        self.btn_overflow.setVisible(narrow)
+        self.btn_overflow.setVisible(True)
         self._act_history.setVisible(recommended)
 
     def _apply_responsive(self, width: int) -> None:
@@ -684,14 +684,14 @@ class MainWindow(QMainWindow):
         self.lbl_sync.setToolTip(full)
         self.lbl_sync.setAccessibleDescription(full)
         shown_source = str(text or "")
-        shown = (shown_source if len(shown_source) <= 96
-                 else shown_source[:95] + "…")
+        shown = (shown_source if len(shown_source) <= 48
+                 else shown_source[:47] + "…")
         self.lbl_sync.setText(shown)
         self._sync_full_text = full
         self._sync_is_error = bool(is_error)
         self._sync_retry = retry
         if hasattr(self, "btn_sync_detail"):
-            truncated = len(full) > 96 or len(shown_source) > 96
+            truncated = len(full) > 48 or len(shown_source) > 48
             self.btn_sync_detail.setVisible(bool(is_error or truncated))
             self.btn_sync_detail.setText(
                 "상세·재시도" if is_error and retry else "상세")

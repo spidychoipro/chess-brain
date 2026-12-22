@@ -20,6 +20,9 @@ SURFACE_3 = "#303746"
 BORDER = "#6b768c"
 # SURFACE_3(호버·토스트) 위에서도 3:1을 넘는 강한 테두리/스크롤 손잡이.
 BORDER_STRONG = "#7a8499"
+# 카드·사이드바 같은 면 구분용 연한 테두리. 밝은 BORDER를 모든
+# 박스에 쓰면 와이어프레임처럼 보인다 (2026-12-22 스크린샷 평가).
+BORDER_SOFT = "#2b313d"
 PRESSED = "#1f2431"
 DISABLED_TEXT = "#8a93a6"
 DISABLED_BG = "#1b1e26"
@@ -89,11 +92,11 @@ QWidget {{
 }}
 #Sidebar {{
     background: {SURFACE};
-    border-right: 1px solid {BORDER};
+    border-right: 1px solid {BORDER_SOFT};
 }}
 #Header {{
     background: {SURFACE};
-    border-bottom: 1px solid {BORDER};
+    border-bottom: 1px solid {BORDER_SOFT};
 }}
 #Brand {{
     font-size: 17px;
@@ -111,17 +114,17 @@ QWidget {{
 
 QFrame#Card {{
     background: {SURFACE};
-    border: 1px solid {BORDER};
+    border: 1px solid {BORDER_SOFT};
     border-radius: 12px;
 }}
 QFrame#CardFlat {{
     background: {SURFACE_2};
-    border: 1px solid {BORDER};
+    border: 1px solid {BORDER_SOFT};
     border-radius: 10px;
 }}
 QFrame#Card[state="primary"] {{
     background: {SURFACE_2};
-    border: 1px solid {ACCENT};
+    border: 1px solid {BORDER_SOFT};
 }}
 
 QLabel[role="h1"] {{ font-size: 26px; font-weight: 700; }}
@@ -139,7 +142,7 @@ QLabel[role="empty"] {{
     color: {MUTED};
     font-size: 13px;
     padding: 10px;
-    border: 1px dashed {BORDER};
+    border: 1px dashed {BORDER_SOFT};
     border-radius: 10px;
 }}
 
@@ -148,7 +151,7 @@ QLabel#LineText {{
     font-size: 17px;
     color: {TEXT};
     background: {BG};
-    border: 1px solid {BORDER};
+    border: 1px solid {BORDER_SOFT};
     border-radius: 10px;
     padding: 18px;
 }}
@@ -166,7 +169,8 @@ QListWidget#Nav {{
 }}
 QListWidget#Nav::item {{
     color: {MUTED};
-    padding: 12px 14px;
+    font-size: 15px;
+    padding: 13px 14px;
     border-radius: 10px;
     margin: 2px 6px;
 }}
@@ -179,12 +183,11 @@ QListWidget#Nav::item:selected {{
     color: {WHITE};
     font-weight: 600;
 }}
-QListWidget#Nav:focus {{
-    border: 2px solid {ACCENT_HI};
-}}
-QListWidget#Nav::item:focus {{
-    border: 2px solid {ACCENT_HI};
-}}
+/* 사이드바 전체 파란 테두리 제거 (2026-12-22 평가): 포커스는
+   선택 항목 배경으로만 표시한다. */
+QListWidget#Nav:focus {{ border: none; outline: 0; }}
+QListWidget#Nav::item:focus {{ background: {SURFACE_3}; color: {TEXT}; }}
+QListWidget#Nav::item:selected:focus {{ background: {ACCENT_STRONG}; color: {WHITE}; }}
 
 QPushButton {{
     background: {SURFACE_2};
@@ -257,9 +260,9 @@ QComboBox QAbstractItemView {{
 QTableWidget {{
     background: {SURFACE};
     alternate-background-color: {TABLE_ALT};
-    border: 1px solid {BORDER};
+    border: 1px solid {BORDER_SOFT};
     border-radius: 10px;
-    gridline-color: {BORDER};
+    gridline-color: {BORDER_SOFT};
     outline: 0;
 }}
 QTableWidget:focus {{ border: 2px solid {ACCENT_HI}; }}
@@ -269,7 +272,7 @@ QHeaderView::section {{
     background: {SURFACE_2};
     color: {MUTED};
     border: none;
-    border-bottom: 1px solid {BORDER};
+    border-bottom: 1px solid {BORDER_SOFT};
     padding: 9px 8px;
     font-weight: 600;
 }}
@@ -290,14 +293,14 @@ QProgressBar::chunk {{ background: {ACCENT}; border-radius: 5px; }}
 
 QPlainTextEdit {{
     background: {BG};
-    border: 1px solid {BORDER};
+    border: 1px solid {BORDER_SOFT};
     border-radius: 9px;
     padding: 8px;
     color: {MUTED};
 }}
 
-QTabWidget::pane {{ background: {BG}; border: 1px solid {BORDER}; border-radius: 8px; }}
-QTabBar::tab {{ background: {SURFACE}; color: {MUTED}; padding: 6px 14px; border: 1px solid {BORDER}; }}
+QTabWidget::pane {{ background: {BG}; border: 1px solid {BORDER_SOFT}; border-radius: 8px; }}
+QTabBar::tab {{ background: {SURFACE}; color: {MUTED}; padding: 6px 14px; border: 1px solid {BORDER_SOFT}; }}
 QTabBar::tab:selected {{ background: {SURFACE_2}; color: {TEXT}; border-bottom: 2px solid {ACCENT}; }}
 QTabBar::tab:focus {{ border: 2px solid {ACCENT_HI}; }}
 QScrollArea {{ background: transparent; border: none; }}

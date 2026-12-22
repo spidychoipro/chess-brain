@@ -19,12 +19,12 @@ def _stat_card(big: str, caption: str) -> QWidget:
     card.setMinimumWidth(0)
     card.setSizePolicy(QSizePolicy.Policy.Expanding,
                        QSizePolicy.Policy.Preferred)
-    # 숫자·캡션을 한 줄에 둬 카드 높이를 줄인다. 세로로 쌓으면
-    # 통계 카드만으로 오늘 화면이 스크롤을 요구했다 (2026-12-22).
-    lay = QHBoxLayout(card)
-    lay.setContentsMargins(12, 8, 12, 8)
-    lay.setSpacing(8)
-    number = theme.label(big, role="h2")
+    # 숫자 크게 위, 라벨 작게 아래 (2026-12-22 스크린샷 평가).
+    # 가로 배치+양끝 정렬은 가운데가 텅 비어 보였다.
+    lay = QVBoxLayout(card)
+    lay.setContentsMargins(14, 6, 14, 6)
+    lay.setSpacing(2)
+    number = theme.label(big, role="h1")
     number.setMinimumWidth(0)
     text = theme.label(caption, role="caption")
     text.setWordWrap(True)
@@ -89,6 +89,8 @@ class HomeTab(QWidget):
         # 오늘 화면은 창 모드에서 스크롤 없이 한눈에 들어와야 한다.
         # 버튼 기본 패딩(위아래 10px)으로는 카드들이 세로로 길어진다.
         self.btn_review.setFixedHeight(42)
+        # 카드 전체 폭 버튼은 시선을 과하게 빼앗는다 (평가 5).
+        self.btn_review.setMaximumWidth(340)
         for button in (self.btn_import, self.btn_human,
                        self.btn_bot, self.btn_all):
             button.setFixedHeight(36)
@@ -122,7 +124,7 @@ class HomeTab(QWidget):
         # 가져와도 사라지지 않고, 분석이 선택인 사용자는 숨길 수 있다.
         self.setup_card = theme.card()
         setup = QVBoxLayout(self.setup_card)
-        setup.setContentsMargins(16, 12, 16, 12)
+        setup.setContentsMargins(16, 8, 16, 8)
         setup.setSpacing(5)
         setup_header = QHBoxLayout()
         setup_header.addWidget(theme.label("처음 시작하기", role="h2"))
@@ -168,8 +170,8 @@ class HomeTab(QWidget):
         self.lbl_personal.hide()
 
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(16, 14, 16, 14)
-        layout.setSpacing(8)
+        layout.setContentsMargins(16, 10, 16, 10)
+        layout.setSpacing(6)
         # 제목과 무료 안내는 한 행에 둔다. 각각 한 줄씩 차지하면
         # 그만큼 아래 카드가 창 밖으로 밀린다.
         title_row = QHBoxLayout()
@@ -182,10 +184,12 @@ class HomeTab(QWidget):
         layout.addLayout(title_row)
         self.session_card = theme.card()
         session = QVBoxLayout(self.session_card)
-        session.setContentsMargins(16, 12, 16, 12)
+        session.setContentsMargins(16, 10, 16, 10)
         session.setSpacing(5)
-        for widget in (self.lbl_now, self.lbl_reason, self.lbl_time, self.lbl_personal, self.btn_review):
+        for widget in (self.lbl_now, self.lbl_reason, self.lbl_time, self.lbl_personal):
             session.addWidget(widget)
+        from PySide6.QtCore import Qt as _Qt
+        session.addWidget(self.btn_review, 0, _Qt.AlignmentFlag.AlignLeft)
         layout.addWidget(self.session_card)
         self.status_card = theme.card(flat=True)
         status = QHBoxLayout(self.status_card)
