@@ -144,9 +144,11 @@ class UiFeedbackLayoutTests(unittest.TestCase):
         self.assertFalse(window.lbl_sub.isVisible())
         window.resize(1080, 680)
         APP.processEvents()
-        self.assertEqual(window.nav.width(), 190)
+        # 기본 창 1080px에서는 사이드바를 160px로 줄여 본문을 지킨다
+        # (2026-12-22 실기기 오른쪽 잘림). 글자는 남는다.
+        self.assertEqual(window.nav.width(), 160)
         self.assertEqual(window.nav.item(0).text(), "오늘")
-        self.assertTrue(window.brand.isVisible())
+        self.assertFalse(window.brand.isVisible())
         self.assertFalse(window.btn_overflow.isVisible())
         self.assertTrue(window.btn_refresh.isVisible())
 
@@ -210,7 +212,8 @@ class UiFeedbackLayoutTests(unittest.TestCase):
         tab.show()
         APP.processEvents()
         self.assertEqual(tab.height(), 550)
-        self.assertFalse(hasattr(tab, "scroll"))
+        # QWidget.scroll 메서드와 구분해 인스턴스 속성만 본다.
+        self.assertNotIn("scroll", vars(tab))
         self.assertEqual(tab.findChildren(QScrollArea), [])
         # 표 자체 스크롤은 살아 있다(유일한 세로 스크롤).
         self.assertNotEqual(tab.table.verticalScrollBarPolicy(),
