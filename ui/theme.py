@@ -311,6 +311,34 @@ QLabel#LineText {{
     border-radius: 10px;
     padding: 18px;
 }}
+/* 복습 오른쪽은 카드 더미가 아니라 기보 용지 한 장처럼 (2026-12-22).
+   알약 배지·큰 안내문·동일한 둥근 박스가 AI 템플릿처럼 보였다. */
+#ReviewSide QPushButton, #ReviewSide QComboBox {{
+    border-radius: 2px;
+    text-align: left;
+    padding: 8px 12px;
+}}
+#ReviewSide QPushButton:focus, #ReviewSide QComboBox:focus {{
+    padding: 7px 11px;
+}}
+QLabel#ReviewTurn {{ font-size: 17px; font-weight: 700; }}
+QLabel#ReviewNotation {{
+    font-family: {FONT_MONO_STACK};
+    font-size: 13px;
+    border-top: 1px solid {BORDER_SOFT};
+    border-bottom: 1px solid {BORDER_SOFT};
+    padding: 8px 0px;
+}}
+QProgressBar#ReviewProgress {{
+    border: none;
+    border-radius: 0px;
+    background: {BORDER_SOFT};
+}}
+QProgressBar#ReviewProgress::chunk {{
+    background: {ACCENT};
+    border-radius: 0px;
+}}
+
 QLabel#AnswerText {{
     font-family: {FONT_MONO_STACK};
     font-size: 15px;

@@ -15,6 +15,12 @@ class ThemeFontTests(unittest.TestCase):
         for name in ("Noto Sans KR", "Cascadia Mono", "D2Coding"):
             self.assertNotIn(name, theme.STYLESHEET)
 
+    def test_review_side_is_scoresheet_not_card_kit(self):
+        # 복습 오른쪽: 알약 배지/둥근 카드 대신 기보 용지 (2026-12-22)
+        self.assertIn("#ReviewSide QPushButton", theme.STYLESHEET)
+        self.assertIn("QLabel#ReviewNotation", theme.STYLESHEET)
+        self.assertIn("QProgressBar#ReviewProgress", theme.STYLESHEET)
+
     def test_app_font_uses_static_family(self):
         from PySide6.QtWidgets import QApplication
 
