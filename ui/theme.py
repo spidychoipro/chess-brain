@@ -735,6 +735,36 @@ def icon(key: str, color: str | None = None, bg: str | None = None,
     return result
 
 
+# 작업표시줄·Alt+Tab이 요구하는 물리 크기들. DPR 태그가 붙은 픽스맵만
+# 든 QIcon은 Windows가 HICON으로 바꿀 때 크기를 못 골라 기본 창
+# 아이콘(흰 창 그림)으로 떨어진다 (2026-12-22 run-dev 확인). 그래서
+# 창 아이콘은 DPR 태그 없이 물리 크기 그대로 렌더링해 따로 만든다.
+_WINDOW_ICON_SIZES = (16, 24, 32, 40, 48, 64, 128, 256)
+_WINDOW_ICON_CACHE: dict = {}
+
+
+def window_icon(color: str | None = None) -> QIcon:
+    """제목표시줄·작업표시줄용 로고 아이콘 (테마 색, 물리 크기)."""
+    color = color or ACCENT
+    cache_key = (color, BG, SURFACE)
+    if cache_key in _WINDOW_ICON_CACHE:
+        return _WINDOW_ICON_CACHE[cache_key]
+    svg = ("<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'>"
+           + _ICON_SVG["logo"].format(c=color, BG=BG, SURFACE=SURFACE)
+           + "</svg>")
+    renderer = QSvgRenderer(QByteArray(svg.encode("utf-8")))
+    result = QIcon()
+    for size in _WINDOW_ICON_SIZES:
+        pixmap = QPixmap(size, size)
+        pixmap.fill(Qt.transparent)
+        painter = QPainter(pixmap)
+        renderer.render(painter)
+        painter.end()
+        result.addPixmap(pixmap)
+    _WINDOW_ICON_CACHE[cache_key] = result
+    return result
+
+
 def icon_label(key: str, size: int = 44, color: str | None = None) -> QLabel:
     """A centered icon for empty states and other decorative spots."""
     label = QLabel()

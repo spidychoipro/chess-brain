@@ -160,3 +160,19 @@ class ThemeSwitchColorTests(unittest.TestCase):
         finally:
             root.close()
             theme.apply(app, "default")
+
+
+class WindowIconTests(unittest.TestCase):
+    def test_window_icon_physical_sizes_no_dpr(self):
+        # run-dev 작업표시줄에 기본 창 아이콘이 떴다 (2026-12-22).
+        # 창 아이콘은 DPR 태그 없는 물리 크기 픽스맵이어야 한다.
+        from ui import theme
+        self.assertIn(32, theme._WINDOW_ICON_SIZES)
+        self.assertIn(48, theme._WINDOW_ICON_SIZES)
+        src = (ROOT / "ui/theme.py").read_text(encoding="utf-8")
+        body = src.split("def window_icon", 1)[1].split("def icon_label", 1)[0]
+        self.assertNotIn("setDevicePixelRatio", body)
+        for rel in ("main.py", "ui/main.py"):
+            text = (ROOT / rel).read_text(encoding="utf-8")
+            self.assertIn("theme.window_icon()", text)
+            self.assertNotIn('setWindowIcon(theme.icon("logo"', text)

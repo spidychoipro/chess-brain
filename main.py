@@ -262,11 +262,15 @@ def _main() -> int:
     _loaded = _cfg.load_config()
     theme.apply(app, _cfg.get(_loaded, "ui.theme", "default"))
     # 아이콘은 테마 적용 뒤에 만들어야 제목 아이콘이 테마 색을 따른다.
-    app.setWindowIcon(theme.icon("logo", theme.ACCENT))
+    app.setWindowIcon(theme.window_icon())
     window = MainWindow(cfg=_loaded)
     if log:
         log("window-built")
     window.show()
+    # 작업표시줄 버튼은 창이 뜬 뒤 생긴다. 뜬 뒤 한 번 더 걸어야
+    # python.exe 기본 아이콘이 아니라 앱 아이콘이 붙는다.
+    window.setWindowIcon(theme.window_icon())
+    app.setWindowIcon(theme.window_icon())
     if log:
         log("shown")
     # 터미널에서 실행(run-dev.ps1)했을 때 Ctrl+C로도 종료할 수 있게 한다.

@@ -74,7 +74,7 @@ class MainWindow(QMainWindow):
     def __init__(self, cfg=None):
         super().__init__()
         self.setWindowTitle("chess-brain")
-        self.setWindowIcon(theme.icon("logo", theme.ACCENT))
+        self.setWindowIcon(theme.window_icon())
         # 좁은 창 대응 (#291 UX-16): 예전 최소 920px는 150% 배율·분할
         # 화면(논리 너비 ~640-860px)과 충돌했다. 최소 너비를 720px로
         # 낮추고, 1024px 미만은 사이드바를 아이콘만으로, 860px 미만은
@@ -620,7 +620,7 @@ class MainWindow(QMainWindow):
     def refresh_theme_chrome(self) -> None:
         """테마 전환 시 제목 아이콘·내비 아이콘·창 테두리를 테마 색으로."""
         from PySide6.QtWidgets import QApplication
-        logo = theme.icon("logo", theme.ACCENT)
+        logo = theme.window_icon()
         self.setWindowIcon(logo)
         app = QApplication.instance()
         if app is not None:
