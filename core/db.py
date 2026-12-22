@@ -1873,6 +1873,19 @@ _MISTAKE_JOIN = (
     "LEFT JOIN games g ON g.game_id=m.source_game_id"
 )
 
+# 실수 특정용 식별 정보 (#290 UX-12): 상대 이름·대국 날짜.
+# 상대 이름은 가져오기 때 박제한 provenance를 우선하고, 없으면 실수
+# 국면의 차례(=내 차례)의 반대쪽 선수 이름에서 도출한다. 내 이름 쪽을
+# 상대라고 표시하지 않으려고, 반대쪽 이름이 비면 빈 문자열로 둔다.
+_MISTAKE_IDENTITY = (
+    "COALESCE(NULLIF(NULLIF(p.opponent_name,''),'?'), "
+    "CASE WHEN m.fen LIKE '% w %' "
+    "THEN NULLIF(NULLIF(g.black_name,''),'?') "
+    "WHEN m.fen LIKE '% b %' "
+    "THEN NULLIF(NULLIF(g.white_name,''),'?') END, '') AS opponent_name, "
+    "COALESCE(g.played_at,'') AS played_at"
+)
+
 
 def game_counts(source: Optional[str] = None) -> Dict[str, int]:
     """게임 수 요약. 분석 버튼이 '게임이 없어서 0'인지 '다 분석해서 0'인지
@@ -2087,7 +2100,8 @@ def mistakes_due(
         where.append("m.wrong >= 1")
     clause = ("WHERE " + " AND ".join(where)) if where else ""
     sql = f"""
-        SELECT m.*, p.opponent_type AS opponent_type, g.time_control AS time_control {_MISTAKE_JOIN}
+        SELECT m.*, p.opponent_type AS opponent_type, g.time_control AS time_control,
+               {_MISTAKE_IDENTITY} {_MISTAKE_JOIN}
         {clause}
         ORDER BY
             CASE WHEN m.due_at>0 AND m.due_at<=? THEN 0
@@ -2133,7 +2147,8 @@ def list_mistakes(
     try:
         rows = conn.execute(
             f"""
-            SELECT m.*, p.opponent_type AS opponent_type, g.time_control AS time_control
+            SELECT m.*, p.opponent_type AS opponent_type, g.time_control AS time_control,
+                   {_MISTAKE_IDENTITY}
             {_MISTAKE_JOIN} {clause}
             ORDER BY m.loss DESC, m.last_wrong DESC, m.id DESC
             LIMIT ?

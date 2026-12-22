@@ -250,9 +250,11 @@ class ExploreDialog(QDialog):
         self.btn_flip.setProperty("variant", "ghost")
         self.btn_flip.setToolTip("보드를 반대쪽에서 봅니다. 수를 둘 때는 방향이 저절로 바뀌지 않아요.")
         self.btn_flip.clicked.connect(self._flip_board)
-        self.btn_fen = QPushButton("FEN 보기 ▾")
+        self.btn_fen = QPushButton("국면 코드(FEN) 보기 ▾")
         self.btn_fen.setProperty("variant", "ghost")
         self.btn_fen.setCheckable(True)
+        self.btn_fen.setToolTip(
+            "지금 국면을 다른 프로그램에 붙여넣어 열 수 있는 코드입니다.")
         self.lbl_fen = theme.label("", role="small")
         self.lbl_fen.setWordWrap(True)
         self.lbl_fen.setTextInteractionFlags(Qt.TextSelectableByMouse)
@@ -332,13 +334,13 @@ class ExploreDialog(QDialog):
         self.lbl_status.setText(
             f"수순: {sequence} · {turn} 차례" if sequence
             else f"아직 둔 수 없음 · {turn} 차례")
-        self.lbl_fen.setText(f"FEN: {self.state.fen()}")
+        self.lbl_fen.setText(f"국면 코드: {self.state.fen()}")
         self.btn_undo.setEnabled(self.state.can_undo())
         self.btn_redo.setEnabled(self.state.can_redo())
 
     def _toggle_fen(self, on):
         self.lbl_fen.setVisible(bool(on))
-        self.btn_fen.setText("FEN 접기 ▴" if on else "FEN 보기 ▾")
+        self.btn_fen.setText("국면 코드(FEN) 접기 ▴" if on else "국면 코드(FEN) 보기 ▾")
 
     def _flip_board(self):
         self._flipped = not self._flipped
@@ -514,7 +516,7 @@ class ExploreDialog(QDialog):
         if not self._require_prediction():
             return
         self._lock_prediction()
-        row_id = save_exploration_record(
+        save_exploration_record(
             self.state,
             prediction=self._prediction,
             question=self.input_question.text(),
@@ -522,7 +524,11 @@ class ExploreDialog(QDialog):
             game_id=self.game_id or None,
             decision_id=self._resolved_decision_id(),
         )
-        QMessageBox.information(self, "저장됨", f"탐색 기록을 저장했어요. (id={row_id}, 예측={self._prediction})")
+        prediction_label = {"good": "좋음", "bad": "나쁨",
+                            "unsure": "모르겠음"}.get(self._prediction, "선택 안 함")
+        QMessageBox.information(
+            self, "저장됨",
+            f"탐색 기록을 저장했어요. 내 예측은 '{prediction_label}'으로 남겼습니다.")
 
     def _save_problem(self):
         if not self._require_prediction():
@@ -548,7 +554,7 @@ class ExploreDialog(QDialog):
             game_id=self.game_id or None, decision_id=self._resolved_decision_id(),
         )
         origin = "mistake" if self.mistake_id else "line"
-        pid = save_exploration_as_problem(
+        save_exploration_as_problem(
             fen=fen,
             context_sans=self.context_sans,
             target_san=target,
@@ -559,7 +565,11 @@ class ExploreDialog(QDialog):
             mistake_id=self.mistake_id,
             exploration_id=exploration_id,
         )
-        QMessageBox.information(self, "저장됨", f"훈련 문제로 저장했어요. (problem id={pid}, 출처={origin})")
+        origin_label = ("실수 국면에서 만든 문제" if origin == "mistake"
+                        else "탐색 국면에서 만든 문제")
+        QMessageBox.information(
+            self, "저장됨",
+            f"훈련 문제로 저장했어요. ({origin_label}로 복습에 나옵니다.)")
 
 
 class ReviewPanel(QWidget):
@@ -591,6 +601,7 @@ class ReviewPanel(QWidget):
         self._pending = None
         self._move_grade = ""
         self._chosen_san = ""
+        self._empty = False
         header = QHBoxLayout()
         header.addWidget(theme.label(title, role="h1"))
         self.lbl_score = theme.label("", role="small")
@@ -706,7 +717,10 @@ class ReviewPanel(QWidget):
 
     def _show_current(self):
         if not self.queue:
-            self._finish()
+            if self.total == 0:
+                self._show_empty()
+            else:
+                self._finish()
             return
         item = self.queue[0]
         self._feedback = False
@@ -761,6 +775,7 @@ class ReviewPanel(QWidget):
             self.lbl_prompt.setText("방금 본 수를 보드에서 연습하세요")
             self.lbl_context.setText("정답을 본 뒤의 연습입니다. 복습 성공으로 다시 기록하지 않습니다.")
         self.lbl_feedback.clear()
+        theme.set_state(self.lbl_feedback, "muted")
         self.lbl_reason.clear()
         self.lbl_hint.clear()
         self.lbl_candidates.clear()
@@ -795,7 +810,38 @@ class ReviewPanel(QWidget):
         self.btn_next.hide()
         self.replay.hide()
         if not _uci_of(item["fen"], self._target(item)):
-            self._show_feedback("풀이 정보가 없어 건너뜁니다", "이 문제는 기록을 변경하지 않습니다.")
+            self._show_feedback("풀이 정보가 없어 건너뜁니다",
+                                "이 문제는 기록을 변경하지 않습니다.",
+                                state="muted")
+
+    def _show_empty(self):
+        """빈 복습 큐는 오류가 아니라 이유를 설명한다 (#290 UX-20)."""
+        self._empty = True
+        self._feedback = True
+        self.progress.setRange(0, 1)
+        self.progress.setValue(0)
+        self.lbl_score.setText("복습할 문제 0개")
+        self.board.set_position(chess.STARTING_FEN)
+        self.board.set_interactive(False)
+        self.lbl_section.setText("")
+        self.lbl_turn.setText("")
+        self.lbl_turn.setStyleSheet("")
+        self.lbl_prompt.setText("지금 복습할 문제가 없어요")
+        theme.set_state(self.lbl_feedback, "muted")
+        self.lbl_feedback.setText("")
+        self.lbl_context.setText(
+            "복습 시간이 된 실수가 없거나, 아직 분석한 대국이 없어요. "
+            "대국을 가져와 분석하면 놓친 수가 복습 문제로 쌓입니다.")
+        self.lbl_reason.setText("")
+        self.lbl_hint.setText("")
+        for widget in (self.threat, self.confidence, self.btn_hint,
+                       self.btn_reveal, self.btn_give_up, self.cause,
+                       self.btn_candidates, self.lbl_candidates,
+                       self.replay, self.btn_retry, self.btn_explore):
+            widget.hide()
+        self.btn_next.setText("닫기")
+        self.btn_next.show()
+        self.btn_next.setFocus()
 
     def _is_practice(self, item):
         return self.practice or item.get("practice", False)
@@ -927,13 +973,16 @@ class ReviewPanel(QWidget):
         self.cause.setEnabled(True)
         self.cause.setFocus()
         if pending.get("kind") == "move":
-            grade = learning.GRADE_LABELS.get(self._move_grade, self._move_grade)
+            grade = learning.GRADE_LABELS.get(self._move_grade, '기타')
             self.lbl_feedback.setText(f"통과 · 등급 {grade}")
+            # 성공만 성공색. 포기·정답 공개까지 초록이면 안 된다 (#290 UX-14).
+            theme.set_state(self.lbl_feedback, "success")
         elif pending.get("kind") == "reveal":
             self.lbl_feedback.setText("원인을 먼저 찍어주세요")
+            theme.set_state(self.lbl_feedback, "accent")
         else:
             self.lbl_feedback.setText("포기했어요")
-        theme.set_state(self.lbl_feedback, "success")
+            theme.set_state(self.lbl_feedback, "accent")
         self.lbl_reason.setText(
             "3단계: 실전에서 왜 틀렸는지 한 번 찍으면, 그다음에 "
             "엔진 최선수와 비교해 보여줍니다.")
@@ -960,7 +1009,9 @@ class ReviewPanel(QWidget):
                                 candidate_san=self._candidates[-1] if self._candidates else "")
         note = ("연습 모드라 일정은 변경하지 않습니다." if self._is_practice(item)
                 else f"실패로 기록했어요. {max(1, self.wrong_due_seconds // 60)}분 뒤 다시 복습합니다.")
-        self._show_feedback("포기했어요", note + " 정답은 공개하지 않았습니다. 다음에 다시 만나요.")
+        self._show_feedback("포기했어요",
+                            note + " 정답은 공개하지 않았습니다. 다음에 다시 만나요.",
+                            state="accent")
 
     def _accepted(self, item):
         if self._is_learning_item(item):
@@ -1017,7 +1068,7 @@ class ReviewPanel(QWidget):
             self.correct_first_try += 1
         if pending.get("uci"):
             self._show_played_move(item, pending["uci"])
-        grade = learning.GRADE_LABELS.get(self._move_grade, self._move_grade)
+        grade = learning.GRADE_LABELS.get(self._move_grade, '기타')
         message = ("연습 완료 · 재학습 일정은 유지됩니다" if exposed
                    else f"좋아요! {san} · 등급 {grade}")
         self._show_feedback(message, self._reason_text(item))
@@ -1053,10 +1104,12 @@ class ReviewPanel(QWidget):
         if uci:
             self._show_played_move(item, uci)
         note = "연습 모드라 일정은 변경하지 않습니다." if self._is_practice(item) else f"{max(1, self.wrong_due_seconds // 60)}분 뒤 다시 복습합니다. 따라 두는 연습은 일정을 변경하지 않습니다."
-        self._show_feedback(f"배울 수: {learn_san}", self._reason_text(item) + "\n" + note)
+        self._show_feedback(f"배울 수: {learn_san}",
+                            self._reason_text(item) + "\n" + note,
+                            state="accent")
         self.btn_retry.setVisible(bool(uci))
 
-    def _show_feedback(self, title, reason):
+    def _show_feedback(self, title, reason, state="success"):
         self._feedback = True
         self.board.set_interactive(False)
         self.btn_reveal.hide()
@@ -1077,13 +1130,17 @@ class ReviewPanel(QWidget):
             self.btn_candidates.hide()
             self.lbl_candidates.hide()
         self.lbl_feedback.setText(title)
-        theme.set_state(self.lbl_feedback, "success")
+        # 상태별 색상: 성공=success, 포기·정답공개=accent, 오답=danger,
+        # 그 외 안내=muted. theme에 있는 상태만 쓴다 (#290 UX-14).
+        theme.set_state(self.lbl_feedback, state)
         extras = [x for x in (self._move_warning, self._save_error) if x]
         if extras:
             reason = reason + chr(10) + chr(10).join(extras)
         self.lbl_reason.setText(reason)
         self.btn_next.setText("세션 결과 보기" if len(self.queue) == 1 else "다음 문제 →")
         self.btn_next.show()
+        # 키보드만으로도 이어서 풀 수 있게 포커스를 다음 문제로 옮긴다.
+        self.btn_next.setFocus()
         # 피드백이 나온 뒤에야 탐색(엔진 비교)을 연다 (#286 UX-02).
         self.btn_explore.setEnabled(True)
         self.btn_explore.setToolTip("이 국면에서 다른 수를 두어보고 엔진과 비교합니다.")
@@ -1100,7 +1157,7 @@ class ReviewPanel(QWidget):
         text = f"실전에서 둔 수 {item.get('my_san') or '?'}"
         if self._chosen_san:
             graded = self._grade_for(item, self._chosen_san)
-            grade = learning.GRADE_LABELS.get(graded["grade"], graded["grade"])
+            grade = learning.GRADE_LABELS.get(graded["grade"], "기타")
             text += f"\n내가 고른 수 {self._chosen_san} · 등급 {grade}"
             if graded.get("diff") is not None:
                 text += f" (엔진 최선수와 차이 {graded['diff']:.2f}폰)"
@@ -1115,18 +1172,18 @@ class ReviewPanel(QWidget):
         chosen_threat = self.threat.currentData()
         if chosen_threat:
             text += (f"\n위협 찾기: 내가 고른 답 "
-                     f"'{learning.THREAT_LABELS.get(chosen_threat, chosen_threat)}' · "
-                     f"국면 판정 '{learning.THREAT_LABELS.get(threat, threat)}'")
+                     f"'{learning.THREAT_LABELS.get(chosen_threat, '기타')}' · "
+                     f"국면 판정 '{learning.THREAT_LABELS.get(threat, '기타')}'")
         cause = self.cause.currentData()
         if cause:
-            text += f"\n원인: {learning.CAUSE_LABELS.get(cause, cause)}"
+            text += f"\n원인: {learning.CAUSE_LABELS.get(cause, '기타')}"
         if item.get("loss") is not None:
             text += f"\n[엔진] 저장된 평가 손실: {loss_label(item)}"
         from core import curriculum
 
         theme_key = item.get("theme") or ""
         if theme_key:
-            text += f"\n[해석] 테마: {curriculum.THEMES.get(theme_key, theme_key)}"
+            text += f"\n[해석] 테마: {curriculum.THEMES.get(theme_key, '기타')}"
         # Regenerate old unlabelled templates without modifying learner history.
         text += "\n" + curriculum.explain(item, theme_key or None)
         reply = item.get("reply_san")
@@ -1209,6 +1266,9 @@ class ReviewPanel(QWidget):
 
     def _after_feedback(self):
         if not self._feedback:
+            return
+        if self._empty:
+            self._finish()
             return
         self.done += 1
         self.queue.pop(0)
@@ -1296,14 +1356,22 @@ class ReviewDialog(QDialog):
     def _on_finished(self, stats):
         self.result_stats = stats
         self.panel.hide()
-        summary = theme.label(f"{stats['done']}문제 완료\n첫 시도 성공 {stats['correct_first_try']}개\n정답 확인 {stats['revealed']}개", role="h1")
+        if not stats.get("total"):
+            summary = theme.label("지금 복습할 문제가 없어요", role="h1")
+        else:
+            summary = theme.label(f"{stats['done']}문제 완료\n첫 시도 성공 {stats['correct_first_try']}개\n정답 확인 {stats['revealed']}개", role="h1")
         summary.setWordWrap(True)
         self.layout().addWidget(summary)
         feedback = stats.get("feedback") or {}
         checklist = "\n".join(f"□ {x}" for x in feedback.get("checklist", []))
-        note = theme.label((feedback.get("summary", "") + "\n다음 대국 체크리스트\n" + checklist + "\n" +
-            ("연습 모드에서는 기존 복습 일정을 유지합니다." if self.panel.practice else
-             "정답을 확인한 문제는 재학습 시간이 되면 다시 만납니다.")), role="muted")
+        if not stats.get("total"):
+            note_text = ("복습 시간이 된 실수가 없거나 아직 분석한 대국이 없어요. "
+                         "대국을 가져와 분석하면 놓친 수가 복습 문제로 쌓입니다.")
+        else:
+            note_text = (feedback.get("summary", "") + "\n다음 대국 체크리스트\n" + checklist + "\n" +
+                ("연습 모드에서는 기존 복습 일정을 유지합니다." if self.panel.practice else
+                 "정답을 확인한 문제는 재학습 시간이 되면 다시 만납니다."))
+        note = theme.label(note_text, role="muted")
         note.setWordWrap(True)
         self.layout().addWidget(note)
         close = QPushButton("학습 마치기")

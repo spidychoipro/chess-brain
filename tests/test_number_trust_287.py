@@ -159,7 +159,9 @@ class NumberTrust287Test(unittest.TestCase):
     def test_coach_label_and_filter_in_mistakes_tab(self):
         src = read("ui/tabs/mistakes.py")
         self.assertIn('addItem("코치", "coach")', src)
-        self.assertIn('"코치" if r.get("opponent_type") == "coach"', src)
+        # #290: 상대 이름 열로 바뀌어도 코치 유형 판정은 그대로다.
+        self.assertIn('row.get("opponent_type") == "coach"', src)
+        self.assertIn('return "코치"', src)
 
     def test_source_defaults_unified_to_both(self):
         self.assertEqual(
