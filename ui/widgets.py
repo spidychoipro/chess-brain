@@ -13,7 +13,6 @@ from core import config as cfg_mod, engine as engine_mod
 from core.explore_compare import compare_moves
 from core.exploration import ExploreState, save_exploration_record, save_exploration_as_problem
 from core.rules_explain import PIECE_NAMES
-from core.utils import loss_label
 from ui import theme
 from ui.board import ChessBoard
 
@@ -760,10 +759,10 @@ class ReviewPanel(QWidget):
         self.replay = QWidget()
         replay_layout = QVBoxLayout(self.replay)
         replay_layout.setContentsMargins(0, 0, 0, 0)
-        self.btn_my_line = QPushButton("내 수와 상대 응수")
-        self.btn_my_line.setProperty("variant", "ghost")
-        self.btn_best_line = QPushButton("추천 수 살펴보기")
-        self.btn_best_line.setProperty("variant", "ghost")
+        self.btn_my_line = QPushButton("실전 수순 보기")
+        self.btn_my_line.setProperty("variant", "quiet")
+        self.btn_best_line = QPushButton("배울 수순 보기")
+        self.btn_best_line.setProperty("variant", "quiet")
         self.btn_my_line.clicked.connect(lambda: self._start_replay(False))
         self.btn_best_line.clicked.connect(lambda: self._start_replay(True))
         replay_layout.addWidget(self.btn_my_line)
@@ -1321,9 +1320,9 @@ class ReviewPanel(QWidget):
         uci = _uci_of(item["fen"], learn_san)
         if uci:
             self._show_played_move(item, uci)
-        note = "연습 모드라 일정은 변경하지 않습니다." if self._is_practice(item) else f"{max(1, self.wrong_due_seconds // 60)}분 뒤 다시 복습합니다. 따라 두는 연습은 일정을 변경하지 않습니다."
+        note = "" if self._is_practice(item) else f"{max(1, self.wrong_due_seconds // 60)}분 뒤에 다시 나와요."
         self._show_feedback(f"배울 수: {learn_san}",
-                            self._reason_text(item) + "\n" + note,
+                            "\n".join(x for x in (self._reason_text(item), note) if x),
                             state="accent")
         self.btn_retry.setVisible(bool(uci))
 
@@ -1374,50 +1373,39 @@ class ReviewPanel(QWidget):
         self.replay.setVisible(self._type(self.queue[0]) == "mistake" and bool(self._target(self.queue[0])))
         self.btn_previous.setEnabled(False)
         self.btn_step.setEnabled(False)
-        self.lbl_replay.setText("변형을 선택하면 한 수씩 비교할 수 있습니다.")
+        self.lbl_replay.setText("")
+        self.btn_previous.hide()
+        self.btn_step.hide()
 
     def _reason_text(self, item):
+        # 피드백은 세 가지만: 실전에서 뭘 뒀고, 상대가 어떻게 응수했고,
+        # 다음에 뭘 먼저 볼지. 엔진 수치·테마·후보 목록은 여기서 빼고
+        # 궁금한 사람만 "다른 후보 보기"에서 본다.
         if self._type(item) == "problem" and item.get("exploration_id"):
             return "탐색에서 직접 지정한 해법입니다. 엔진 최선수로 검증된 수는 아닙니다."
         if not self._is_learning_item(item):
             return "실제 기보의 지정 수를 재현하는 연습입니다." if item.get("origin") == "line" else "실수 분석에서 찾은 추천 수입니다."
-        text = f"실전에서 둔 수 {item.get('my_san') or '?'}"
-        if self._chosen_san:
-            graded = self._grade_for(item, self._chosen_san)
-            grade = learning.GRADE_LABELS.get(graded["grade"], "기타")
-            text += f"\n내가 고른 수 {self._chosen_san} ({grade})"
-            if graded.get("diff") is not None:
-                text += f" (엔진 최선수와 차이 {graded['diff']:.2f}폰)"
-        learn_san = self._learn_san(item)
-        best_san = item.get("best_san") or "?"
-        if learn_san and learn_san != best_san:
-            text += (f"\n배울 수 {learn_san}, 엔진 최선수 {best_san} "
-                     "(최선수는 비교용입니다)")
-        else:
-            text += f"\n엔진 최선수 {best_san}"
-        threat = learning.detect_threat(item["fen"], item.get("reply_san") or "")
-        chosen_threat = self.threat.currentData()
-        if chosen_threat:
-            text += (f"\n위협 찾기: 내가 고른 답 "
-                     f"'{learning.THREAT_LABELS.get(chosen_threat, '기타')}', "
-                     f"국면 판정 '{learning.THREAT_LABELS.get(threat, '기타')}'")
-        if item.get("loss") is not None:
-            text += f"\n[엔진] 저장된 평가 손실: {loss_label(item)}"
-        from core import curriculum
-
-        theme_key = item.get("theme") or ""
-        if theme_key:
-            text += f"\n[해석] 테마: {curriculum.THEMES.get(theme_key, '기타')}"
-        # Regenerate old unlabelled templates without modifying learner history.
-        text += "\n" + curriculum.explain(item, theme_key or None)
+        lines = []
+        my_san = item.get("my_san")
         reply = item.get("reply_san")
-        if reply and reply != "-":
-            text += f"\n[엔진] 저장된 상대 응수: {reply}. 아래에서 변형을 확인하세요."
-        else:
-            text += "\n[엔진] 저장된 상대 응수가 없습니다."
-        if len(self._accepted(item)) > 1:
-            text += "\n[엔진] 안전 등급 이상으로 인정되는 수: " + ", ".join(self._accepted(item))
-        return text
+        if my_san:
+            line = f"실전에서는 {my_san}를 뒀어요."
+            if reply and reply != "-":
+                line += f" 상대 응수는 {reply}였어요."
+            lines.append(line)
+        learn_san = self._learn_san(item)
+        best_san = item.get("best_san")
+        if learn_san and best_san and learn_san != best_san and not self._chosen_san:
+            lines.append(f"배울 수는 {learn_san}예요. 엔진 최선 {best_san}가 아니어도 안전해요.")
+        threat = learning.detect_threat(item["fen"], reply or "")
+        tip = {
+            "capture": "다음에는 두기 전에 잡힐 기물이 있는지 먼저 보세요.",
+            "check": "다음에는 체크부터 벗어나는 수를 먼저 보세요.",
+            "mate": "다음에는 상대의 메이트 위협부터 막으세요.",
+        }.get(threat)
+        if tip:
+            lines.append(tip)
+        return "\n".join(lines)
 
     def _open_explore(self):
         if not self.queue:
@@ -1465,6 +1453,8 @@ class ReviewPanel(QWidget):
                 break
             self._replay_moves.append(uci)
         self._replay_index = 0
+        self.btn_previous.show()
+        self.btn_step.show()
         self._render_replay()
 
     def _step_replay(self, direction):
