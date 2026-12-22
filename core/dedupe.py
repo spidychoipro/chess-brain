@@ -6,8 +6,9 @@
 표기나 상대 이름이 달라져 모름 중복본이 남는 실기기 사례 때문이다.
 수순이 없는 행은 헤더 Link의 ID나 선수/날짜/결과 완전 일치로 본다.
 대표 레코드에 분석·카드·학습 기록을 보존하고 중복본만 제거한다.
-실행 전에 DB 파일을 백업하므로 되돌릴 수 있다. 자동 실행하지 않고
-사용자가 버튼으로 실행한다.
+실행 전에 DB 파일을 백업하므로 되돌릴 수 있다. 가져오기 뒤와
+앱 시작 자동 동기화에서 중복이 있을 때만 자동으로 실행하고,
+설정 버튼으로도 직접 실행할 수 있다.
 
 같은 실행에서 다운로드 폴더(data/chesscom-downloads와 imported/)의
 중복 PGN/ZIP 파일도 정리한다. 크기와 SHA-256 해시가 완전히 같은
@@ -404,3 +405,22 @@ def merge_duplicate_games(on_progress=None, is_cancelled=None) -> Dict[str, Any]
             "duplicate_files_removed": file_result["removed"],
             "duplicate_files_bytes": file_result["bytes_removed"],
             "backup": backup, "counts": counts}
+
+
+def auto_merge_if_needed(on_progress=None, is_cancelled=None) -> Dict[str, Any]:
+    """중복이 있을 때만 백업 후 자동 정리한다.
+
+    중복이 없으면 백업도 만들지 않고 조용히 끝낸다. 자동 동기화마다
+    DB 백업이 쌓이는 것을 막기 위해서다.
+    """
+    db.init_db()
+    conn = db.connect()
+    groups = duplicate_groups(conn)
+    if not groups:
+        return {"groups": 0, "removed": 0, "skipped": True}
+    if on_progress:
+        on_progress(f"중복 대국 {sum(len(g) - 1 for g in groups)}판 자동 정리 중…")
+    result = merge_duplicate_games(
+        on_progress=on_progress, is_cancelled=is_cancelled)
+    result["skipped"] = False
+    return result
