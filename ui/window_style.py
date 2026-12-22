@@ -7,7 +7,20 @@ Qt가 그리는 클라이언트 영역은 그대로 두고, OS가 그리는 제�
 from __future__ import annotations
 
 
-def apply_modern_window(window) -> None:
+def _colorref(hex_color: str) -> int:
+    """#rrggbb -> Windows COLORREF(0x00bbggrr)."""
+    h = hex_color.lstrip("#")
+    r, g, b = int(h[0:2], 16), int(h[2:4], 16), int(h[4:6], 16)
+    return (b << 16) | (g << 8) | r
+
+
+def _is_dark(hex_color: str) -> bool:
+    h = hex_color.lstrip("#")
+    r, g, b = (int(h[i:i + 2], 16) for i in (0, 2, 4))
+    return (0.299 * r + 0.587 * g + 0.114 * b) < 128
+
+
+def apply_modern_window(window, palette=None) -> None:
     import sys
 
     if sys.platform != "win32":
@@ -33,16 +46,20 @@ def apply_modern_window(window) -> None:
             )
             return rc == 0
 
-        # 어두운 제목표시줄. 구버전 빌드는 속성 번호가 19였다.
+        if palette is None:
+            from ui import theme
+            palette = theme.THEMES[theme._current_theme][1]
+        # 제목표시줄 명암은 테마 배경을 따른다 (라이트 테마는 밝게).
+        # 구버전 빌드는 속성 번호가 19였다.
         for attr in (20, 19):
-            if set_attr(attr, 1):
+            if set_attr(attr, 1 if _is_dark(palette["BG"]) else 0):
                 break
-
-        # 창 전체 외곽 테두리 (Windows 11 DWMWA_BORDER_COLOR).
-        # 밝은 BORDER로 칠했더니 파란 테두리가 창 전체를
-        # 둘러 기괴해 보였다 (2026-12-22 스크린샷). 카드 면 구분용
-        # BORDER_SOFT로 연하게 해 배경에 묻히게 한다.
-        set_attr(34, 0x00283A2E)  # theme.BORDER_SOFT #2e3a28 -> COLORREF
+        # 창 외곽 테두리·제목표시줄·제목 글자를 현재 테마 색으로 맞춘다
+        # (Windows 11 DWMWA_BORDER/CAPTION/TEXT_COLOR = 34/35/36).
+        # 밝은 색으로 칠하면 창 전체를 둘러 기괴해 보여 BORDER_SOFT 사용.
+        set_attr(34, _colorref(palette["BORDER_SOFT"]))
+        set_attr(35, _colorref(palette["SURFACE"]))
+        set_attr(36, _colorref(palette["TEXT"]))
 
         # Mica 배경은 지원되는 빌드에서만 적용된다.
         set_attr(38, 2)

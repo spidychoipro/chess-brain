@@ -40,6 +40,10 @@ SUCCESS = "#8fce62"
 SUCCESS_TEXT = "#06210f"
 DANGER = "#f08a7a"
 WARNING = "#e8b84b"
+# 진행바: 채운 부분(ACCENT_STRONG)과 빈 부분 모두에서 글자가 보여야 한다.
+# 옛 ACCENT(연두) 채움 + 크림 글자는 100%에서 안 보였다.
+PROGRESS_BG = "#20291d"
+PROGRESS_TEXT = "#fefefe"
 
 # -- themes -----------------------------------------------------------------
 # 기본 팔레트 스냅샷. 다른 테마는 이 색들을 1:1로 바꿔 스타일시트를 만든다.
@@ -54,6 +58,7 @@ _DEFAULT_PALETTE = {
     "ACCENT_STRONG": ACCENT_STRONG,
     "ACCENT_STRONG_HI": ACCENT_STRONG_HI, "SUCCESS": SUCCESS,
     "SUCCESS_TEXT": SUCCESS_TEXT, "DANGER": DANGER, "WARNING": WARNING,
+    "PROGRESS_BG": PROGRESS_BG, "PROGRESS_TEXT": PROGRESS_TEXT,
 }
 
 def _palette(**kw):
@@ -69,7 +74,8 @@ THEMES = {
         TEXT="#f8f8f2", MUTED="#c9cee3", ACCENT="#bd93f9",
         ACCENT_HI="#d6b8ff", ACCENT_STRONG="#6d4fa1",
         ACCENT_STRONG_HI="#7e5cb5", SUCCESS="#50fa7b",
-        SUCCESS_TEXT="#10261a", DANGER="#ff8a8a", WARNING="#f1fa8c")),
+        SUCCESS_TEXT="#10261a", DANGER="#ff8a8a", WARNING="#f1fa8c",
+        PROGRESS_BG="#343746")),
     "dark": ("다크", _palette(
         BG="#121214", SURFACE="#1c1c1f", SURFACE_2="#26262a",
         SURFACE_3="#333338", BORDER="#9a9aa3", BORDER_STRONG="#b8b8c0",
@@ -78,7 +84,8 @@ THEMES = {
         TEXT="#f2f2f0", MUTED="#bdbdc4", ACCENT="#d8b36a",
         ACCENT_HI="#eccf8f", ACCENT_STRONG="#7a5c22",
         ACCENT_STRONG_HI="#8f6d2a", SUCCESS="#7fc97f",
-        SUCCESS_TEXT="#0d2110", DANGER="#f09383", WARNING="#e8b84b")),
+        SUCCESS_TEXT="#0d2110", DANGER="#f09383", WARNING="#e8b84b",
+        PROGRESS_BG="#26262a")),
     "light": ("라이트", _palette(
         BG="#f3efe4", SURFACE="#fffdf4", SURFACE_2="#ece5d2",
         SURFACE_3="#ddd2b8", BORDER="#6b7256", BORDER_STRONG="#59614a",
@@ -87,7 +94,8 @@ THEMES = {
         TEXT="#24281c", MUTED="#565c48", ACCENT="#4d6b2f",
         ACCENT_HI="#3d5724", ACCENT_STRONG="#4d6b2f",
         ACCENT_STRONG_HI="#5c7f38", SUCCESS="#3d7a2e",
-        SUCCESS_TEXT="#ffffff", DANGER="#b33a2b", WARNING="#9a6b12")),
+        SUCCESS_TEXT="#ffffff", DANGER="#b33a2b", WARNING="#9a6b12",
+        PROGRESS_BG="#6b7256")),
 }
 DEFAULT_THEME = "default"
 _current_theme = DEFAULT_THEME
@@ -95,12 +103,18 @@ _current_theme = DEFAULT_THEME
 def normalize_theme(name) -> str:
     return name if name in THEMES else DEFAULT_THEME
 
+_SHEET_CACHE: dict = {}
+
 def stylesheet(name=None) -> str:
-    pal = THEMES[normalize_theme(name)][1]
+    name = normalize_theme(name)
+    if name in _SHEET_CACHE:
+        return _SHEET_CACHE[name]
+    pal = THEMES[name][1]
     sheet = STYLESHEET
     # 긴 색부터 바꿔 부분 겹침을 피한다. 기본 색은 전부 서로 다르다.
     for key in sorted(_DEFAULT_PALETTE, key=lambda k: -len(_DEFAULT_PALETTE[k])):
         sheet = sheet.replace(_DEFAULT_PALETTE[key], pal[key])
+    _SHEET_CACHE[name] = sheet
     return sheet
 
 # Windows 기본 고정 폰트를 쓴다. Noto Sans KR / Cascadia Mono 는 설치된 게
@@ -346,15 +360,15 @@ QSplitter::handle {{ background: transparent; }}
 QSplitter::handle:hover {{ background: {SURFACE_2}; border-radius: 4px; }}
 
 QProgressBar {{
-    background: {SURFACE_2};
+    background: {PROGRESS_BG};
     border: 1px solid {BORDER_STRONG};
     border-radius: 6px;
     height: 18px;
     text-align: center;
-    color: {TEXT};
-    font-size: 11px;
+    color: {PROGRESS_TEXT};
+    font-size: 11px; font-weight: 700;
 }}
-QProgressBar::chunk {{ background: {ACCENT}; border-radius: 5px; }}
+QProgressBar::chunk {{ background: {ACCENT_STRONG}; border-radius: 5px; }}
 
 QPlainTextEdit {{
     background: {BG};
@@ -411,7 +425,11 @@ def apply(app, name=None) -> str:
     for key, value in THEMES[_current_theme][1].items():
         globals()[key] = value
     app.setStyleSheet(stylesheet(_current_theme))
-    app.setFont(ui_font(10))
+    # 폰트 재설정은 전 위젯 재배치를 부른다. 테마 전환 딜레이의 한 축이라
+    # 처음 한 번만 건다.
+    if not getattr(app, "_cb_font_set", False):
+        app.setFont(ui_font(10))
+        app._cb_font_set = True
     return _current_theme
 
 

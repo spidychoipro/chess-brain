@@ -614,6 +614,24 @@ class MainWindow(QMainWindow):
         self._page_animation = animation
         animation.start()
 
+    def refresh_theme_chrome(self) -> None:
+        """테마 전환 시 제목 아이콘·내비 아이콘·창 테두리를 테마 색으로."""
+        from PySide6.QtWidgets import QApplication
+        logo = theme.icon("logo", theme.ACCENT)
+        self.setWindowIcon(logo)
+        app = QApplication.instance()
+        if app is not None:
+            app.setWindowIcon(logo)
+        current = getattr(self, "_nav_index", 0)
+        for i, (_title, key) in enumerate(PAGES):
+            color = "#ffffff" if i == current else theme.MUTED
+            self.nav.item(i).setIcon(theme.icon(ICON_KEYS[key], color))
+        try:
+            from ui.window_style import apply_modern_window
+            apply_modern_window(self)
+        except Exception:
+            pass
+
     def _on_nav(self, index: int) -> None:
         if not 0 <= index < len(PAGES):
             return
