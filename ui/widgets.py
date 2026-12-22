@@ -675,6 +675,12 @@ class ReviewPanel(QWidget):
         self.btn_hint = QPushButton("힌트 보기")
         self.btn_hint.setProperty("variant", "primary")
         self.btn_hint.clicked.connect(self._show_hint)
+        # 2단계에서 수를 못 찾아도 막히지 않게, 다음 단계로 가는
+        # 버튼을 대놓고 둔다. 안내문만으로는 멈추는 사례가 반복됐다.
+        self.btn_skip_move = QPushButton("못 찾겠어요, 다음 단계로")
+        self.btn_skip_move.setProperty("variant", "ghost")
+        self.btn_skip_move.clicked.connect(self._reveal)
+        self.btn_skip_move.hide()
         self.lbl_hint = theme.label("", role="small")
         self.lbl_hint.setWordWrap(True)
         self.lbl_threat_help = theme.label(
@@ -764,7 +770,7 @@ class ReviewPanel(QWidget):
         for widget in (self.lbl_prompt, self.lbl_turn,
                        self.lbl_threat_help, self.threat,
                        self.lbl_feedback, self.cause,
-                       self.btn_hint, self.lbl_hint, self.lbl_reason,
+                       self.btn_hint, self.btn_skip_move, self.lbl_hint, self.lbl_reason,
                        self.btn_candidates, self.lbl_candidates, self.replay,
                        self.btn_retry, self.btn_explore, self.btn_next):
             side_layout.addWidget(widget)
@@ -901,7 +907,10 @@ class ReviewPanel(QWidget):
         self.confidence.hide()
         self.lbl_confidence_help.hide()
         self.btn_confidence.setChecked(False)
-        self.btn_confidence.setVisible(not exposed)
+        # 자신감은 단계 진행과 무관한데 1·2단계에 보이면 골라도
+        # 다음으로 안 넘어가는 막다른 길로 읽힌다. 학습 흐름에서는 숨긴다.
+        self.btn_confidence.setVisible(not exposed and not threat_gate)
+        self.btn_skip_move.hide()
         if threat_gate:
             self.board.set_interactive(False)
         self.lbl_confidence_help.setVisible(False)
@@ -944,7 +953,7 @@ class ReviewPanel(QWidget):
         self._set_reason("")
         self._set_hint("")
         self.lbl_context.show()
-        for widget in (self.lbl_threat_help, self.threat, self.btn_context,
+        for widget in (self.lbl_threat_help, self.threat, self.btn_context, self.btn_skip_move,
                        self.lbl_confidence_help, self.confidence, self.btn_hint,
                        self.btn_reveal, self.btn_give_up, self.cause,
                        self.btn_candidates, self.lbl_candidates,
@@ -1030,7 +1039,8 @@ class ReviewPanel(QWidget):
         # 다음 버튼이 있는 단계가 아니다. 보드에서 직접 두면 3단계로
         # 넘어간다는 것을 여기서 분명히 말한다 (안내가 없어 멈춘 사례).
         self.lbl_turn.setText(
-            "보드에서 기물을 눌러 안전한 수를 두면 다음 단계로 넘어가요.")
+            "보드에서 기물을 눌러 두세요. 못 찾으면 아래 버튼으로 넘어가세요.")
+        self.btn_skip_move.show()
         if chosen == actual:
             verdict, state = f"✓ 맞아요! {actual_label}", "success"
         elif chosen == "unsure":
@@ -1116,6 +1126,7 @@ class ReviewPanel(QWidget):
         self._pending = pending
         self.board.set_interactive(False)
         self.btn_hint.hide()
+        self.btn_skip_move.hide()
         self.btn_reveal.hide()
         self.btn_give_up.hide()
         self.confidence.hide()
@@ -1278,6 +1289,7 @@ class ReviewPanel(QWidget):
         self.board.set_interactive(False)
         self.btn_reveal.hide()
         self.btn_hint.hide()
+        self.btn_skip_move.hide()
         self.btn_give_up.hide()
         self.confidence.hide()
         self.lbl_confidence_help.hide()
