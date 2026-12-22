@@ -24,7 +24,9 @@ Push-Location (Split-Path -Parent $MyInvocation.MyCommand.Path)
 try {
     $prev = $ErrorActionPreference
     $ErrorActionPreference = "Continue"
-    & $py -c "import chess, PySide6" 2>$null
+    # import로 확인하면 PySide6를 두 번 로딩해 시작이 그만큼 늦어진다.
+    # find_spec은 모듈을 실행하지 않고 존재만 확인한다.
+    & $py -c "import importlib.util,sys; sys.exit(0 if importlib.util.find_spec('chess') and importlib.util.find_spec('PySide6') else 1)" 2>$null
     $importsOk = ($LASTEXITCODE -eq 0)
     $ErrorActionPreference = $prev
     if (-not $importsOk) {

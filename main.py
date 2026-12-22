@@ -276,14 +276,20 @@ def _main() -> int:
     # 터미널에서 실행(run-dev.ps1)했을 때 Ctrl+C로도 종료할 수 있게 한다.
     _ctrl_c_timer = _install_ctrl_c_handler(window)  # noqa: F841 - 참조 유지
 
-    from ui.window_style import apply_modern_window, apply_taskbar_identity
+    # 작업표시줄 등록·DWM 스타일은 첫 paint 뒤로 미룬다. exec() 전에
+    # 동기 실행하면 그만큼 창이 늦게 뜬다 (2026-12-22 시작 느림).
+    def _style_window():
+        from ui.window_style import apply_modern_window, apply_taskbar_identity
 
-    # AUMID만으로는 작업표시줄 아이콘이 기본값으로 떨어진다.
-    # Relaunch 아이콘 리소스를 창에 직접 등록한다.
-    apply_taskbar_identity(window)
-    apply_modern_window(window)
-    if log:
-        log("window-styled")
+        # AUMID만으로는 작업표시줄 아이콘이 기본값으로 떨어진다.
+        # Relaunch 아이콘 리소스를 창에 직접 등록한다.
+        apply_taskbar_identity(window)
+        apply_modern_window(window)
+        if log:
+            log("window-styled")
+
+    from PySide6.QtCore import QTimer
+    QTimer.singleShot(0, _style_window)
     rc = app.exec()
     if log:
         log("exec-done")
