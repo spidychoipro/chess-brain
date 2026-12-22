@@ -31,7 +31,6 @@ from PySide6.QtWidgets import (
     QMessageBox,
     QProgressBar,
     QPushButton,
-    QScrollArea,
     QStackedWidget,
     QSizePolicy,
     QVBoxLayout,
@@ -172,18 +171,15 @@ def read_ladder() -> List[Dict[str, Any]]:
 
 
 def _two_col(board: QWidget, side: QVBoxLayout) -> QHBoxLayout:
+    # 스크롤 없이 한눈에: 옆칸을 넓혀 설명이 덜 접히게 하고, 보드가 줄어든다.
     body = QHBoxLayout()
-    body.setSpacing(18)
+    body.setSpacing(14)
     board.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
     body.addWidget(board, 3)
     wrap = QWidget()
     wrap.setLayout(side)
-    scroll = QScrollArea()
-    scroll.setWidgetResizable(True)
-    scroll.setFrameShape(QFrame.NoFrame)
-    scroll.setWidget(wrap)
-    scroll.setMinimumWidth(220)
-    body.addWidget(scroll, 2)
+    wrap.setMinimumWidth(400)
+    body.addWidget(wrap, 2)
     return body
 
 
@@ -219,8 +215,7 @@ class MasteryBar(QWidget):
             )
         else:
             self.lbl.setText(
-                f"통과 기준 정답 {rec.goal}개 · 정답률 "
-                f"{int(rec.accuracy_goal * 100)}% 이상   "
+                f"통과 기준 정답 {rec.goal}개 · {int(rec.accuracy_goal * 100)}% 이상 "
                 f"(지금 {rec.correct}개 · {acc:.0f}%)"
             )
         self.bar.setValue(min(rec.correct, rec.goal))
@@ -286,11 +281,11 @@ class _Stage(QWidget):
     def _lesson_card(self, heading: str, lines: List[str]) -> QWidget:
         card = theme.card(flat=True)
         lay = QVBoxLayout(card)
-        lay.setContentsMargins(14, 12, 14, 12)
-        lay.setSpacing(6)
-        lay.addWidget(theme.label(heading, role="h2"))
+        lay.setContentsMargins(10, 8, 10, 8)
+        lay.setSpacing(3)
+        lay.addWidget(theme.label(heading, role="caption"))
         for line in lines:
-            lbl = theme.label(line, role="muted")
+            lbl = theme.label(line, role="small")
             lbl.setWordWrap(True)
             lay.addWidget(lbl)
         return card
@@ -344,10 +339,10 @@ class Stage1Pieces(_Stage):
         self.board.set_pick_mode(False)
 
         side = QVBoxLayout()
-        side.setSpacing(10)
+        side.setSpacing(8)
         self.mastery = MasteryBar(self.prog)
         self.lbl_level = theme.label("", role="caption")
-        self.lbl_q = theme.label("", role="h1")
+        self.lbl_q = theme.label("", role="h2")
         self.lbl_q.setWordWrap(True)
         self.prompt = QVBoxLayout()
         self.prompt.setAlignment(Qt.AlignCenter)
@@ -380,10 +375,11 @@ class Stage1Pieces(_Stage):
         left = QWidget()
         left.setLayout(board_col)
         body = QHBoxLayout()
-        body.setSpacing(18)
+        body.setSpacing(14)
         body.addWidget(left, 3)
         right = QWidget()
         right.setLayout(side)
+        right.setMinimumWidth(400)
         body.addWidget(right, 2)
 
         root = QVBoxLayout(self)
@@ -413,19 +409,17 @@ class Stage1Pieces(_Stage):
     def _goal_card(self) -> QWidget:
         card = theme.card(flat=True)
         lay = QVBoxLayout(card)
-        lay.setContentsMargins(14, 10, 14, 10)
-        lay.setSpacing(6)
-        lay.addWidget(theme.label("이 단계 목표", role="h2"))
+        lay.setContentsMargins(10, 8, 10, 8)
+        lay.setSpacing(4)
         goal = theme.label(
-            "기보 글자만 보고 '어떤 기물이 어디로 가는지'가 바로 떠오르게 만들기. "
-            "여기서 기물 글자를 끝내면, 다음 단계부터 기보를 읽을 수 있게 된다.",
-            role="muted",
+            "이 단계 목표: 기보 글자만 보고 어떤 기물인지 바로 떠오르게 하기.",
+            role="small",
         )
         goal.setWordWrap(True)
         lay.addWidget(goal)
 
         strip = QHBoxLayout()
-        strip.setSpacing(16)
+        strip.setSpacing(18)
         rows = [
             (chess.KING, "K", "킹"),
             (chess.QUEEN, "Q", "퀸"),
@@ -437,9 +431,8 @@ class Stage1Pieces(_Stage):
         for pt, letter, name in rows:
             cell = QVBoxLayout()
             cell.setSpacing(0)
-            cell.addWidget(glyph_label(pt, 30), 0, Qt.AlignHCenter)
-            cell.addWidget(theme.label(letter, role="h2"), 0, Qt.AlignHCenter)
-            cell.addWidget(theme.label(name, role="muted"), 0, Qt.AlignHCenter)
+            cell.addWidget(glyph_label(pt, 22), 0, Qt.AlignHCenter)
+            cell.addWidget(theme.label(f"{letter} {name}", role="caption"), 0, Qt.AlignHCenter)
             strip.addLayout(cell)
         strip.addStretch(1)
         lay.addLayout(strip)
@@ -533,7 +526,7 @@ class Stage1Pieces(_Stage):
         if self._kind == "letter2glyph":
             letter = "(없음)" if self._piece == chess.PAWN else _LETTER[self._piece]
             self.lbl_q.setText(f"'{letter}' 는 어느 기물? 보드의 점(움직임)을 보고 고르세요.")
-            self.prompt.addWidget(big_text_label(letter, 72))
+            self.prompt.addWidget(big_text_label(letter, 44))
             # 정답 전에는 기물을 숨겨서 '움직임만' 보고 고르게 한다.
             self.board.set_hide_pieces(True)
             self.lbl_board.setText(
@@ -541,8 +534,8 @@ class Stage1Pieces(_Stage):
             )
             for i, pt in enumerate(self._pieces()):
                 btn = QPushButton(_GLYPH[pt])
-                btn.setStyleSheet('font-family: "Segoe UI Symbol"; font-size: 30px;')
-                btn.setMinimumWidth(66)
+                btn.setStyleSheet('font-family: "Segoe UI Symbol"; font-size: 24px;')
+                btn.setMinimumWidth(56)
                 btn.clicked.connect(lambda _=False, p=pt: self._answer_piece(p))
                 self.answers.addWidget(btn, i // 3, i % 3)
         else:
@@ -620,7 +613,7 @@ class Stage2Squares(_Stage):
         self.board.squarePicked.connect(self._on_pick)
 
         side = QVBoxLayout()
-        side.setSpacing(12)
+        side.setSpacing(8)
         self.lesson = self._lesson_card(
             "칸 이름 읽는 법",
             [
@@ -652,8 +645,11 @@ class Stage2Squares(_Stage):
         side.addWidget(self.lbl_q)
         side.addLayout(self.answers)
         side.addWidget(self.hint)
-        side.addWidget(self.btn_hint)
-        side.addWidget(self.btn_next)
+        btn_row = QHBoxLayout()
+        btn_row.setSpacing(8)
+        btn_row.addWidget(self.btn_hint)
+        btn_row.addWidget(self.btn_next)
+        side.addLayout(btn_row)
         side.addWidget(self.lbl_fb)
         side.addStretch(1)
 
@@ -814,7 +810,7 @@ class Stage3Read(_Stage):
         self.board.movePlayedUci.connect(self._on_uci)
 
         side = QVBoxLayout()
-        side.setSpacing(12)
+        side.setSpacing(8)
         self.lesson = self._lesson_card(
             "수 읽는 법",
             [
@@ -832,7 +828,7 @@ class Stage3Read(_Stage):
         self.cb_explain = QCheckBox("읽는 법 보면서 하기 (끄면 스스로 풀기)")
         self.cb_explain.setChecked(True)
         self.cb_explain.stateChanged.connect(self._toggle_explain)
-        self.lbl_q = theme.label("", role="h1")
+        self.lbl_q = theme.label("", role="h2")
         self.lbl_q.setWordWrap(True)
         self.lbl_decode = theme.label("", role="small")
         self.lbl_decode.setWordWrap(True)
@@ -1006,7 +1002,7 @@ class Stage4Blind(_Stage):
         self.board.picked.connect(self._on_picked)
 
         side = QVBoxLayout()
-        side.setSpacing(12)
+        side.setSpacing(8)
         self.lesson = self._lesson_card(
             "머릿속 보드",
             [
@@ -1021,7 +1017,7 @@ class Stage4Blind(_Stage):
         self.cb_show.setChecked(False)
         self.cb_show.stateChanged.connect(self._toggle_show)
         self.lbl_line = theme.label("", role="h2")
-        self.lbl_moves = theme.label("", role="h1")
+        self.lbl_moves = theme.label("", role="h2")
         self.lbl_moves.setWordWrap(True)
         self.lbl_q = theme.label("", role="h2")
         self.lbl_q.setWordWrap(True)
@@ -1044,8 +1040,11 @@ class Stage4Blind(_Stage):
         side.addWidget(self.lbl_moves)
         side.addWidget(self.lbl_q)
         side.addWidget(self.cb_show)
-        side.addWidget(self.btn_hint)
-        side.addWidget(self.btn_reveal)
+        btn_row = QHBoxLayout()
+        btn_row.setSpacing(8)
+        btn_row.addWidget(self.btn_hint)
+        btn_row.addWidget(self.btn_reveal)
+        side.addLayout(btn_row)
         side.addWidget(self.lbl_fb)
         side.addWidget(self.btn_next)
         side.addStretch(1)
@@ -1206,10 +1205,7 @@ class NotationDialog(QDialog):
     def __init__(self, parent=None):
         super().__init__(parent)
         self.setWindowTitle("기보 읽기 배우기")
-        # 레이아웃 최소 크기가 화면보다 클 수 있어서, 창이 줄어들 수 있게 바닥을 낮춘다.
-        # (넘치는 단계 내용은 아래 스크롤 영역이 처리)
-        # 화면보다 큰 레이아웃이 스크롤로 자연스럽게 접히게 한다.
-        self.setMinimumSize(560, 360)
+        self.setMinimumSize(880, 600)
 
         self.stack = _FittingStack()
         self.pages: List[_Stage] = []
@@ -1232,39 +1228,23 @@ class NotationDialog(QDialog):
         self.btn_restart.clicked.connect(lambda: self.pages[self.stack.currentIndex()].start())
         nav.addWidget(self.btn_restart)
 
-        intro = theme.label(
-            "체스 기보를 하나도 몰라도 된다. 1단계부터 순서대로 하면 마지막엔 "
-            "기보만 보고 머릿속으로 보드를 그릴 수 있게 된다. 진행 상황은 저장되고, "
-            "틀린 문제는 더 자주 나온다.",
-            role="muted",
-        )
-        intro.setWordWrap(True)
-
+        # 제목은 창 제목줄에 있으니 본문에 또 쓰지 않는다. 스크롤 없이
+        # 단계 내용이 한눈에 들어오게 헤더는 단계 버튼 한 줄만 둔다.
         root = QVBoxLayout(self)
-        root.setContentsMargins(20, 18, 20, 18)
-        root.setSpacing(12)
-        root.addWidget(theme.label("기보 읽기 배우기", role="h1"))
-        root.addWidget(intro)
+        root.setContentsMargins(16, 12, 16, 12)
+        root.setSpacing(8)
         root.addLayout(nav)
-        # 단계 내용이 세로로 길어 창이 화면 밖으로 나갈 수 있으므로 스크롤로 감싼다.
-        scroll = QScrollArea()
-        scroll.setWidgetResizable(True)
-        scroll.setFrameShape(QFrame.NoFrame)
-        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAsNeeded)
-        scroll.setVerticalScrollBarPolicy(Qt.ScrollBarAsNeeded)
-        scroll.viewport().setAutoFillBackground(False)
-        scroll.setWidget(self.stack)
-        root.addWidget(scroll, 1)
+        root.addWidget(self.stack, 1)
 
-        self.resize(1040, 820)
+        self.resize(1040, 760)
         self._refresh_buttons()
         self.goto(self._first_unpassed(), force=True)
 
     def sizeHint(self):
-        # 내용 전체를 밀어붙이지 말고, 화면에 맞춰 스크롤되게 한다.
+        # 스크롤 없이 한 화면에 들어가는 크기.
         from PySide6.QtCore import QSize
 
-        return QSize(980, 720)
+        return QSize(1040, 760)
 
     def showEvent(self, event) -> None:
         super().showEvent(event)
