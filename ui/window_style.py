@@ -26,6 +26,34 @@ def _is_dark(hex_color: str) -> bool:
 
 
 _taskbar_hicons: list = []
+_taskbar_theme_applied = None
+
+
+def _themed_ico():
+    """현재 테마 색 로고를 .ico 파일로 만들어 경로를 돌려준다.
+
+    assets/chess-brain.ico는 옛 파란 테마 색이라, 기본(초록) 테마인데
+    작업표시줄만 파랗게 보였다 (2026-12-22). 창 아이콘과 같은
+    theme.window_icon()을 파일로 저장해 쓰면 테마 색을 그대로 따른다.
+    파일명에 테마·색을 넣어 Windows 아이콘 캐시가 옛 색을 붙잡지
+    않게 한다. 실패하면 None (호출부가 assets .ico로 폴백).
+    """
+    try:
+        import tempfile
+        from pathlib import Path
+
+        from ui import theme
+
+        accent = theme.ACCENT.lstrip("#")
+        path = (Path(tempfile.gettempdir())
+                / f"chess-brain-{theme._current_theme}-{accent}.ico")
+        if not path.exists():
+            pixmap = theme.window_icon().pixmap(256, 256)
+            if pixmap.isNull() or not pixmap.save(str(path), "ICO"):
+                return None
+        return path
+    except Exception:
+        return None
 
 
 def apply_taskbar_identity(window) -> None:
@@ -42,6 +70,12 @@ def apply_taskbar_identity(window) -> None:
 
     if sys.platform != "win32":
         return
+    global _taskbar_theme_applied
+    try:
+        from ui import theme as _theme
+        _taskbar_theme_applied = _theme._current_theme
+    except Exception:
+        pass
     try:
         import ctypes
         from ctypes import wintypes
@@ -52,9 +86,11 @@ def apply_taskbar_identity(window) -> None:
             return
 
         root = Path(__file__).resolve().parent.parent
-        ico = root / "assets" / "chess-brain.ico"
+        # 테마 색 .ico가 있으면 그걸, 없으면 assets .ico를 쓴다.
+        # frozen 빌드도 exe 내장 아이콘(옛 파란색) 대신 테마 색을 쓴다.
+        ico = _themed_ico() or (root / "assets" / "chess-brain.ico")
         frozen = bool(getattr(sys, "frozen", False))
-        if frozen or not ico.exists():
+        if not ico.exists():
             icon_resource = f"{sys.executable},0"
         else:
             icon_resource = f"{ico},0"
@@ -192,5 +228,12 @@ def apply_modern_window(window, palette=None) -> None:
         if hwnd not in _mica_applied:
             _mica_applied.add(hwnd)
             set_attr(38, 2)
+
+        # 테마가 바뀌면 작업표시줄 아이콘도 새 테마 색으로 다시 건다.
+        global _taskbar_theme_applied
+        from ui import theme as _theme
+        if _taskbar_theme_applied != _theme._current_theme:
+            _taskbar_theme_applied = _theme._current_theme
+            apply_taskbar_identity(window)
     except Exception:
         pass
