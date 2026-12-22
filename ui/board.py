@@ -15,6 +15,7 @@ from PySide6.QtCore import QPointF, QRectF, Qt, Signal
 from PySide6.QtGui import (
     QColor,
     QFont,
+    QFontMetrics,
     QPainter,
     QPen,
     QPolygonF,
@@ -37,8 +38,24 @@ _GLYPH = {
 LIGHT = QColor("#ebecd0")
 DARK = QColor("#779556")
 SELECTED = QColor(255, 236, 120, 170)
-LEGAL = QColor(20, 20, 20, 55)
-LEGAL_CAP = QColor(20, 20, 20, 80)
+# 이동 가능 표시는 밝은 칸·어두운 칸 모두에서 보여야 한다 (#291 UX-18).
+# 어두운 점에 밝은 테두리를 둘러 어느 칸에서도 대비가 남게 한다.
+LEGAL = QColor(20, 20, 20, 110)
+LEGAL_EDGE = QColor(255, 255, 255, 190)
+LEGAL_CAP = QColor(20, 20, 20, 150)
+THREAT_BADGE = QColor(160, 40, 40)
+CHECK_BADGE = QColor(200, 40, 40)
+LAST_MOVE = QColor(40, 90, 200)
+LEGEND_TEXT = QColor("#c9d1e0")
+FOCUS_RING = QColor("#6f9bff")
+# 보드 아래 범례 줄 높이. 표시가 겹쳐 무슨 뜻인지 모르는 문제를
+# 툴팁이 아니라 항상 보이는 범례로 푼다 (#291).
+LEGEND_HEIGHT = 22
+LEGEND = "× 방어 안 된 기물 · ! 체크 · 파란 테두리 마지막 수 · 점 이동 가능"
+# 폰트 폴백 (#291): 고정 폰트 하나만 쓰면 없는 환경에서 글리프가 깨진다.
+PIECE_FONT_FAMILIES = ["Segoe UI Symbol", "Noto Sans Symbols 2", "DejaVu Sans"]
+UI_FONT_FAMILIES = ["Segoe UI", "Malgun Gothic", "Apple SD Gothic Neo", "sans-serif"]
+
 HINT = QColor(80, 200, 120, 120)
 WRONG = QColor(230, 90, 90, 120)
 GLOW = QColor(91, 140, 255, 165)
@@ -46,6 +63,14 @@ WHITE_FILL = QColor("#fbfbfb")
 WHITE_LINE = QColor("#2f2f2f")
 BLACK_FILL = QColor("#2a2a2a")
 BLACK_LINE = QColor("#ededed")
+
+
+def _font(families, pixel_size, bold=False):
+    font = QFont()
+    font.setFamilies(families)
+    font.setPixelSize(max(7, int(pixel_size)))
+    font.setBold(bold)
+    return font
 
 
 class ChessBoard(QWidget):
@@ -74,11 +99,20 @@ class ChessBoard(QWidget):
         self._glow: Optional[int] = None
         self._last_move: Optional[Tuple[int,int]] = None
         self._cursor: Optional[int] = None
+        # 드래그 이동 (#291 UX-18): 클릭 이동을 깨지 않게, 누른 칸의
+        # 기물이 선택된 상태에서 일정 거리 이상 움직일 때만 시작한다.
+        self._drag_square: Optional[int] = None
+        self._drag_pos: Optional[QPointF] = None
+        self._press_pos: Optional[QPointF] = None
         # 너무 크게 잡으면 작은 창/노트북에서 스크롤이 있어도 레이아웃이 밀린다.
         self.setMinimumSize(240, 240)
         self.setFocusPolicy(Qt.StrongFocus)
         self.setAccessibleName("체스 보드")
-        self.setAccessibleDescription("방향키로 칸을 이동하고 Enter 또는 Space로 기물을 선택하거나 이동합니다.")
+        self.setAccessibleDescription(
+            "방향키로 칸을 이동하고 Enter 또는 Space로 기물을 선택하거나 "
+            "이동합니다. Esc로 선택을 취소하고, 기물을 끌어다 놓거나 "
+            "킹을 고른 뒤 룩을 눌러 캐슬링할 수도 있어요. " + LEGEND)
+        self.setToolTip(LEGEND)
 
     # -- api ---------------------------------------------------------------
 
@@ -93,6 +127,7 @@ class ChessBoard(QWidget):
         self._hint = None
         self._wrong = None
         self._glow = None; self._last_move = None
+        self._drag_square = None; self._drag_pos = None; self._press_pos = None
         self._cursor = self.board.king(self.board.turn); self._picks = []
         if last_move_uci:
             try:
@@ -113,6 +148,8 @@ class ChessBoard(QWidget):
         if not on:
             self._selected = None
             self._legal_targets = []
+            self._drag_square = None
+            self._drag_pos = None
         self.update()
 
     def is_interactive(self) -> bool:
@@ -161,7 +198,8 @@ class ChessBoard(QWidget):
                   + ", ".join(chess.square_name(sq) for sq in hanging) + ".") if hanging else ""
         self.setAccessibleDescription(
             f"{turn} 차례입니다.{state}{last}{cursor}{threat} "
-            "방향키로 칸을 이동하고 Enter 또는 Space로 선택합니다.")
+            "방향키로 칸을 이동하고 Enter 또는 Space로 선택합니다. "
+            "Esc로 선택을 취소합니다. " + LEGEND)
     def show_hint(self, uci: str) -> None:
         try:
             m = chess.Move.from_uci(uci)
@@ -212,10 +250,49 @@ class ChessBoard(QWidget):
         기물 숨기기와 같이 쓰면 '움직임만' 보고 어떤 기물인지 맞히는 문제가 된다.
         """
         self._selected = sq
-        self._legal_targets = [
+        self._legal_targets = self._legal_targets_for(sq)
+        self.update()
+
+    def _legal_targets_for(self, sq: int) -> List[int]:
+        targets = [
             m.to_square for m in self.board.legal_moves if m.from_square == sq
         ]
-        self.update()
+        # 킹을 고르면 캐슬링할 룩 칸도 표시한다 (룩 클릭 캐슬링, #291).
+        for rook in self._castling_rooks_for(sq):
+            if rook not in targets:
+                targets.append(rook)
+        return targets
+
+    def _castling_rooks_for(self, king_sq: int) -> List[int]:
+        """king_sq에서 캐슬링이 합법한 쪽의 룩 칸들 (양쪽 가능하면 둘 다)."""
+        piece = self.board.piece_at(king_sq)
+        if piece is None or piece.piece_type != chess.KING:
+            return []
+        rooks = []
+        for move in self.board.legal_moves:
+            if move.from_square != king_sq or not self.board.is_castling(move):
+                continue
+            rook_file = 7 if chess.square_file(move.to_square) == 6 else 0
+            rooks.append(chess.square(rook_file, chess.square_rank(king_sq)))
+        return rooks
+
+    def _castling_move_for_rook_click(
+            self, selected: int, clicked: int) -> Optional[chess.Move]:
+        """킹 선택 후 룩 클릭(또는 그 반대)을 캐슬링 수로 바꾼다."""
+        for king_sq, rook_sq in ((selected, clicked), (clicked, selected)):
+            king = self.board.piece_at(king_sq)
+            rook = self.board.piece_at(rook_sq)
+            if (king is None or king.piece_type != chess.KING
+                    or rook is None or rook.piece_type != chess.ROOK
+                    or king.color != rook.color
+                    or king.color != self.board.turn):
+                continue
+            for move in self.board.legal_moves:
+                if (move.from_square == king_sq
+                        and self.board.is_castling(move)
+                        and rook_sq in self._castling_rooks_for(king_sq)):
+                    return move
+        return None
 
     def clear_picks(self) -> None:
         self._picks = []
@@ -224,11 +301,13 @@ class ChessBoard(QWidget):
     # -- geometry ----------------------------------------------------------
 
     def _square_size(self) -> float:
-        return min(self.width(), self.height()) / 8.0
+        # 아래 범례 줄(LEGEND_HEIGHT)을 빼고 정사각 보드를 맞춘다.
+        return min(self.width(), max(0, self.height() - LEGEND_HEIGHT)) / 8.0
 
     def _origin(self) -> Tuple[float, float]:
         s = self._square_size()
-        return (self.width() - s * 8) / 2.0, (self.height() - s * 8) / 2.0
+        return ((self.width() - s * 8) / 2.0,
+                (self.height() - LEGEND_HEIGHT - s * 8) / 2.0)
 
     def _sq_rect(self, sq: int) -> QRectF:
         s = self._square_size()
@@ -280,9 +359,19 @@ class ChessBoard(QWidget):
                 p.setBrush(Qt.NoBrush)
                 p.drawEllipse(rect.adjusted(s * 0.05, s * 0.05, -s * 0.05, -s * 0.05))
             else:
-                p.setPen(Qt.NoPen)
+                edge = QPen(LEGAL_EDGE)
+                edge.setWidthF(max(1.5, s * 0.03))
+                p.setPen(edge)
                 p.setBrush(LEGAL)
                 p.drawEllipse(rect.center(), s * 0.14, s * 0.14)
+        if self._drag_square is not None and self._drag_pos is not None:
+            target = self._point_square(self._drag_pos)
+            if target is not None and target != self._drag_square:
+                pen = QPen(FOCUS_RING)
+                pen.setWidthF(max(2.0, s * 0.05))
+                p.setPen(pen)
+                p.setBrush(Qt.NoBrush)
+                p.drawRect(self._sq_rect(target).adjusted(2, 2, -2, -2))
 
         for mark, color in ((self._hint, HINT), (self._wrong, WRONG)):
             if mark:
@@ -290,16 +379,13 @@ class ChessBoard(QWidget):
                     p.fillRect(self._sq_rect(sq), color)
 
         if self._last_move:
-            pen=QPen(QColor(40,90,200)); pen.setWidthF(max(2.0,s*0.05)); p.setPen(pen); p.setBrush(Qt.NoBrush)
+            pen=QPen(LAST_MOVE); pen.setWidthF(max(2.0,s*0.05)); p.setPen(pen); p.setBrush(Qt.NoBrush)
             for sq in self._last_move: p.drawRect(self._sq_rect(sq).adjusted(2,2,-2,-2))
         if self.board.is_check():
             ksq=self.board.king(self.board.turn)
             if ksq is not None:
-                pen=QPen(QColor(200,40,40)); pen.setWidthF(max(3.0,s*0.07)); p.setPen(pen); p.setBrush(Qt.NoBrush)
+                pen=QPen(CHECK_BADGE); pen.setWidthF(max(3.0,s*0.07)); p.setPen(pen); p.setBrush(Qt.NoBrush)
                 p.drawEllipse(self._sq_rect(ksq).adjusted(s*0.04,s*0.04,-s*0.04,-s*0.04))
-                p.setFont(QFont("Segoe UI",max(10,int(s*0.28)))); p.drawText(self._sq_rect(ksq),Qt.AlignRight|Qt.AlignTop,"!")
-        p.setPen(QPen(QColor(160,40,40))); p.setFont(QFont("Segoe UI",max(10,int(s*0.30))))
-        for sq in self.threat_squares(): p.drawText(self._sq_rect(sq),Qt.AlignLeft|Qt.AlignTop,"×")
         if self._cursor is not None and self.hasFocus():
             pen=QPen(QColor(20,20,20)); pen.setStyle(Qt.DashLine); pen.setWidthF(max(2.0,s*0.05)); p.setPen(pen); p.setBrush(Qt.NoBrush)
             p.drawRect(self._sq_rect(self._cursor).adjusted(3,3,-3,-3))
@@ -311,9 +397,48 @@ class ChessBoard(QWidget):
             self._draw_arrow(p, self._wrong[0], self._wrong[1], QColor(200, 60, 60))
 
         self._draw_pieces(p, s)
+        # 배지는 기물 위에, 좌표 숫자(왼쪽 위)와 겹치지 않는 오른쪽 위에.
+        if self.board.is_check():
+            ksq = self.board.king(self.board.turn)
+            if ksq is not None:
+                self._draw_badge(p, ksq, "!", CHECK_BADGE, s)
+        for sq in self.threat_squares():
+            self._draw_badge(p, sq, "×", THREAT_BADGE, s)
+        self._draw_legend(p, s, ox, oy)
+        if self.hasFocus():
+            pen = QPen(FOCUS_RING)
+            pen.setWidthF(2.0)
+            p.setPen(pen)
+            p.setBrush(Qt.NoBrush)
+            p.drawRect(QRectF(ox + 1, oy + 1, s * 8 - 2, s * 8 - 2))
+
+    def _draw_badge(self, p, sq, text, color, s) -> None:
+        """칸 오른쪽 위 원형 배지 (체크 !, 위협 ×). 기물·좌표와 안 겹친다."""
+        rect = self._sq_rect(sq)
+        radius = max(7.0, s * 0.16)
+        center = QPointF(rect.right() - radius - 1, rect.top() + radius + 1)
+        p.setPen(QPen(QColor(255, 255, 255, 220)))
+        p.setBrush(color)
+        p.drawEllipse(center, radius, radius)
+        p.setPen(QPen(QColor("#ffffff")))
+        p.setFont(_font(UI_FONT_FAMILIES, radius * 1.5, bold=True))
+        p.drawText(QRectF(center.x() - radius, center.y() - radius,
+                          radius * 2, radius * 2),
+                   Qt.AlignCenter, text)
+
+    def _draw_legend(self, p, s, ox, oy) -> None:
+        """보드 아래 범례 줄. 좁으면 말줄임으로 줄인다."""
+        font = _font(UI_FONT_FAMILIES, 11)
+        p.setFont(font)
+        p.setPen(QPen(LEGEND_TEXT))
+        width = max(0.0, s * 8)
+        text = QFontMetrics(font).elidedText(
+            LEGEND, Qt.TextElideMode.ElideRight, int(width))
+        p.drawText(QRectF(ox, oy + s * 8 + 2, width, LEGEND_HEIGHT - 2),
+                   Qt.AlignLeft | Qt.AlignVCenter, text)
 
     def _draw_coords(self, p: QPainter, s: float, ox: float, oy: float) -> None:
-        p.setFont(QFont("Segoe UI", max(7, int(s * 0.17))))
+        p.setFont(_font(UI_FONT_FAMILIES, max(7, int(s * 0.17))))
         for col in range(8):
             f = 7 - col if self.flipped else col
             rect = QRectF(ox + col * s, oy + 7 * s, s, s)
@@ -338,29 +463,37 @@ class ChessBoard(QWidget):
             return
         # 주의: Segoe UI Symbol 같은 'symbol' 폰트는 QPainterPath.addText 로는
         # 글리프가 안 나온다(빈 path). 그래서 일반 텍스트 경로(drawText)로 그린다.
-        font = QFont("Segoe UI Symbol")
-        font.setPixelSize(max(10, int(s * 0.78)))
-        p.setFont(font)
+        p.setFont(_font(PIECE_FONT_FAMILIES, max(10, int(s * 0.78))))
         w = max(1.0, s * 0.035)
         offsets = [
             (-w, 0), (w, 0), (0, -w), (0, w),
             (-w, -w), (w, w), (-w, w), (w, -w),
         ]
         for sq in chess.SQUARES:
+            if sq == self._drag_square:
+                continue  # 끄는 기물은 커서 위치에 따로 그린다
             piece = self.board.piece_at(sq)
             if piece is None:
                 continue
-            rect = self._sq_rect(sq)
-            ch = _GLYPH[piece.piece_type]
-            if piece.color == chess.WHITE:
-                fill, line = WHITE_FILL, WHITE_LINE
-            else:
-                fill, line = BLACK_FILL, BLACK_LINE
-            p.setPen(QPen(line))
-            for dx, dy in offsets:
-                p.drawText(rect.translated(dx, dy), Qt.AlignCenter, ch)
-            p.setPen(QPen(fill))
-            p.drawText(rect, Qt.AlignCenter, ch)
+            self._draw_piece(p, piece, self._sq_rect(sq), offsets)
+        if self._drag_square is not None and self._drag_pos is not None:
+            piece = self.board.piece_at(self._drag_square)
+            if piece is not None:
+                rect = QRectF(self._drag_pos.x() - s / 2,
+                              self._drag_pos.y() - s / 2, s, s)
+                self._draw_piece(p, piece, rect, offsets)
+
+    def _draw_piece(self, p, piece, rect, offsets) -> None:
+        ch = _GLYPH[piece.piece_type]
+        if piece.color == chess.WHITE:
+            fill, line = WHITE_FILL, WHITE_LINE
+        else:
+            fill, line = BLACK_FILL, BLACK_LINE
+        p.setPen(QPen(line))
+        for dx, dy in offsets:
+            p.drawText(rect.translated(dx, dy), Qt.AlignCenter, ch)
+        p.setPen(QPen(fill))
+        p.drawText(rect, Qt.AlignCenter, ch)
 
     def _draw_arrow(self, p: QPainter, frm: int, to: int, color: QColor) -> None:
         s = self._square_size()
@@ -396,7 +529,28 @@ class ChessBoard(QWidget):
 
     # -- input -------------------------------------------------------------
 
+    def _cancel_selection(self) -> bool:
+        """Esc: 드래그 → 선택 → 칸 고르기 순으로 취소한다 (#291)."""
+        if self._drag_square is not None:
+            self._drag_square = None
+            self._drag_pos = None
+            self.update()
+            return True
+        if self._selected is not None:
+            self._selected = None
+            self._legal_targets = []
+            self.update()
+            return True
+        if self._picks:
+            self._picks = []
+            self.update()
+            return True
+        return False
+
     def keyPressEvent(self, event) -> None:
+        if event.key() == Qt.Key_Escape and self._cancel_selection():
+            event.accept()
+            return
         if not self._interactive: return super().keyPressEvent(event)
         if self._cursor is None: self._cursor = self.board.king(self.board.turn) or chess.E4
         f,r=chess.square_file(self._cursor),chess.square_rank(self._cursor); step=-1 if self.flipped else 1
@@ -410,7 +564,51 @@ class ChessBoard(QWidget):
         if not self._interactive or event.button() != Qt.LeftButton: return
         sq=self._point_square(event.position())
         if sq is None: return
-        self.setFocus(); self._cursor=sq; self._sync_accessible(); self._activate_square(sq)
+        self.setFocus(); self._cursor=sq; self._sync_accessible()
+        self._press_pos = event.position()
+        self._activate_square(sq)
+        # 클릭으로 기물이 선택된 경우에만 드래그 후보가 된다. 클릭으로
+        # 수가 완성됐으면 선택이 비어 있어 드래그가 시작되지 않는다.
+        if (not self._pick_mode and self._selected == sq
+                and self.board.piece_at(sq) is not None
+                and self.board.piece_at(sq).color == self.board.turn):
+            self._drag_square = sq
+            self._drag_pos = None  # 임계 거리 전에는 아직 드래그 아님
+
+    def mouseMoveEvent(self, event) -> None:
+        if self._drag_square is None or self._press_pos is None:
+            return super().mouseMoveEvent(event)
+        if not (event.buttons() & Qt.LeftButton):
+            return super().mouseMoveEvent(event)
+        pos = event.position()
+        if self._drag_pos is None:
+            threshold = max(6.0, self._square_size() * 0.25)
+            if math.hypot(pos.x() - self._press_pos.x(),
+                          pos.y() - self._press_pos.y()) < threshold:
+                return
+        self._drag_pos = pos
+        self.update()
+
+    def mouseReleaseEvent(self, event) -> None:
+        if event.button() != Qt.LeftButton or self._drag_square is None:
+            return super().mouseReleaseEvent(event)
+        dragging = self._drag_pos is not None
+        origin = self._drag_square
+        self._drag_square = None
+        self._drag_pos = None
+        self._press_pos = None
+        if not dragging:
+            self.update()
+            return  # 그냥 클릭: 선택 상태 그대로 (기존 클릭 이동 유지)
+        target = self._point_square(event.position())
+        if target is None or target == origin:
+            self.update()
+            return  # 보드 밖/제자리 놓기: 취소하고 선택은 유지
+        self._cursor = target
+        self._sync_accessible()
+        # 선택은 origin에 남아 있어 클릭 이동과 같은 경로를 탄다
+        # (합법/불법 설명/룩 캐슬링/재선택 모두 동일).
+        self._activate_square(target)
     def _activate_square(self, sq: int) -> None:
         if self._pick_mode:
             self._on_pick(sq)
@@ -421,6 +619,10 @@ class ChessBoard(QWidget):
                 self._selected = None
                 self._legal_targets = []
                 self.update()
+                return
+            castling = self._castling_move_for_rook_click(self._selected, sq)
+            if castling is not None:
+                self._try_move(castling.from_square, castling.to_square)
                 return
             selected_piece = self.board.piece_at(self._selected)
             castling_attempt = (selected_piece is not None and selected_piece.piece_type == chess.KING
@@ -436,9 +638,7 @@ class ChessBoard(QWidget):
                 return
         if piece is not None and piece.color == self.board.turn:
             self._selected = sq
-            self._legal_targets = [
-                m.to_square for m in self.board.legal_moves if m.from_square == sq
-            ]
+            self._legal_targets = self._legal_targets_for(sq)
         else:
             self._selected = None
             self._legal_targets = []

@@ -7,15 +7,19 @@ from __future__ import annotations
 import os
 import time
 
-from PySide6.QtCore import QPropertyAnimation, QTimer
+from PySide6.QtCore import QPropertyAnimation, QRect, Qt, QTimer
+from PySide6.QtGui import QKeySequence, QShortcut
 
 from PySide6.QtWidgets import (
+    QFrame,
     QGraphicsOpacityEffect,
     QHBoxLayout,
     QLabel,
     QListWidget,
     QListWidgetItem,
     QMainWindow,
+    QMenu,
+    QMessageBox,
     QProgressBar,
     QPushButton,
     QStackedWidget,
@@ -70,11 +74,23 @@ class MainWindow(QMainWindow):
         super().__init__()
         self.setWindowTitle("chess-brain")
         self.setWindowIcon(theme.icon("logo", theme.ACCENT))
-        # 이보다 좁으면 헤더 버튼·보드·표가 겹치거나 잘린다. 좁은 구간
-        # (1024 미만)에서는 사이드바를 아이콘만으로 접어 본문을 지킨다.
-        self.setMinimumSize(920, 620)
+        # 좁은 창 대응 (#291 UX-16): 예전 최소 920px는 150% 배율·분할
+        # 화면(논리 너비 ~640-860px)과 충돌했다. 최소 너비를 720px로
+        # 낮추고, 1024px 미만은 사이드바를 아이콘만으로, 860px 미만은
+        # 헤더 버튼을 '더보기' 메뉴로 접어 본문과 버튼을 지킨다.
+        # (150% 배율 실기기 확인은 PR의 Windows 확인 항목.)
+        self.setMinimumSize(720, 560)
         self.resize(1080, 680)
         self._compact = None
+        self._narrow = False
+        self._history_recommended = False
+        self._sync_full_text = ""
+        self._sync_is_error = False
+        self._sync_retry = None
+        self._toast_queue = []
+        self._toast_widget = None
+        self._toast_timer = None
+        self._shortcuts = []
         self._pages = {}
         # 탐색·내 대국이 공유하는 '미리 본 실수' 집합 (#286 UX-02).
         self._previewed_mistakes = set()
@@ -96,8 +112,15 @@ class MainWindow(QMainWindow):
         self.nav = QListWidget()
         self.nav.setObjectName("Nav")
         self.nav.setFixedWidth(190)
+        self.nav.setAccessibleName("주요 화면")
+        self.nav.setAccessibleDescription(
+            "방향키로 화면을 고릅니다. Ctrl+1부터 Ctrl+5로도 이동할 수 있어요.")
         for title, key in PAGES:
-            self.nav.addItem(QListWidgetItem(theme.icon(ICON_KEYS[key]), title))
+            item = QListWidgetItem(theme.icon(ICON_KEYS[key]), title)
+            # 좁은 창에서 글자가 접혀도 스크린 리더 이름은 남는다 (#291).
+            item.setData(Qt.ItemDataRole.AccessibleTextRole, title)
+            item.setToolTip(title)
+            self.nav.addItem(item)
 
         # -- right column ---------------------------------------------------
         right = QWidget()
@@ -111,6 +134,7 @@ class MainWindow(QMainWindow):
         header_layout.setContentsMargins(20, 12, 20, 12)
         glyph = QLabel("♞")
         glyph.setObjectName("BrandGlyph")
+        glyph.setAccessibleName("")  # 장식용 글리프
         self.brand = QLabel("chess-brain")
         self.brand.setObjectName("Brand")
         brand = self.brand
@@ -123,16 +147,28 @@ class MainWindow(QMainWindow):
         self.lbl_sync.setWordWrap(False)
         self.lbl_sync.setMaximumWidth(520)
         self.lbl_sync.setMinimumWidth(0)
+        self.lbl_sync.setAccessibleName("동기화 상태")
+        # 잘린 문구는 툴팁만이 아니라 '상세' 버튼으로도 볼 수 있어야
+        # 한다 (키보드·터치에서는 툴팁이 닿지 않는다, #291 UX-08).
+        self.btn_sync_detail = QPushButton("상세")
+        self.btn_sync_detail.setProperty("variant", "ghost")
+        self.btn_sync_detail.setAccessibleName("동기화 상태 상세 보기")
+        self.btn_sync_detail.setToolTip("동기화 상태 전체 문구와 재시도를 봅니다")
+        self.btn_sync_detail.setVisible(False)
+        self.btn_sync_detail.clicked.connect(self._show_sync_detail)
         self.progress = QProgressBar()
         self.progress.setObjectName("HeaderProgress")
         self.progress.setFixedWidth(150)
         self.progress.setRange(0, 0)
         self.progress.setVisible(False)
+        self.progress.setAccessibleName("동기화 진행")
         self.btn_update = QPushButton("업데이트 확인")
         self.btn_update.setProperty("variant", "ghost")
+        self.btn_update.setAccessibleName("업데이트 확인")
         self.btn_update.clicked.connect(self._check_updates)
         self.btn_cancel = QPushButton("취소")
         self.btn_cancel.setProperty("variant", "ghost")
+        self.btn_cancel.setAccessibleName("동기화 취소")
         self.btn_cancel.setVisible(False)
         self.btn_cancel.clicked.connect(self._cancel_auto)
         self.btn_history_download = QPushButton("공식 전체 다운로드")
@@ -140,26 +176,48 @@ class MainWindow(QMainWindow):
         self.btn_history_download.setToolTip(
             "봇 목록 조회가 막혔을 때 Chess.com Game History 전체를 공식 다운로드로 가져옵니다.")
         self.btn_history_download.setVisible(False)
+        self.btn_history_download.setAccessibleName("공식 전체 다운로드")
         self.btn_history_download.clicked.connect(self._open_history_download)
         self.btn_refresh = QPushButton("새로고침")
         self.btn_refresh.setProperty("variant", "ghost")
+        self.btn_refresh.setAccessibleName("새로고침")
+        self.btn_refresh.setToolTip("새로고침 (Ctrl+R)")
         # clicked(bool)의 checked가 header_prefix로 들어가 헤더 앞에
         # "False"가 붙었다 (실기기 2026-12-21). 인자를 버리고 연결한다.
         self.btn_refresh.clicked.connect(lambda _checked=False: self._refresh_all())
+        # 좁은 창에서 헤더 버튼을 접어 넣는 메뉴 (#291 UX-16).
+        # 취소 버튼은 진행 중 조작이라 접지 않고 항상 보인다.
+        self.btn_overflow = QPushButton("더보기")
+        self.btn_overflow.setProperty("variant", "ghost")
+        self.btn_overflow.setAccessibleName("헤더 더보기 메뉴")
+        self.btn_overflow.setToolTip("업데이트 확인·새로고침 등 헤더 동작")
+        overflow_menu = QMenu(self.btn_overflow)
+        self._act_history = overflow_menu.addAction(
+            "공식 전체 다운로드", self._open_history_download)
+        self._act_history.setVisible(False)
+        overflow_menu.addAction("업데이트 확인", self._check_updates)
+        overflow_menu.addAction(
+            "새로고침", lambda: self._refresh_all())
+        self.btn_overflow.setMenu(overflow_menu)
+        self.btn_overflow.setVisible(False)
+        self._header_layout = header_layout
         header_layout.addWidget(glyph)
         header_layout.addWidget(brand)
         header_layout.addSpacing(12)
         header_layout.addWidget(self.lbl_sub, 1)
         header_layout.addWidget(self.lbl_sync)
+        header_layout.addWidget(self.btn_sync_detail)
         header_layout.addWidget(self.progress)
         header_layout.addWidget(self.btn_cancel)
         header_layout.addWidget(self.btn_history_download)
         header_layout.addWidget(self.btn_update)
         header_layout.addWidget(self.btn_refresh)
+        header_layout.addWidget(self.btn_overflow)
 
         self.stack = QStackedWidget()
         # 창이 먼저 뜨도록 홈 페이지는 이벤트 루프가 돈 뒤에 만든다 (#219).
         self._loading = theme.label("오늘 할 일을 준비하고 있어요…", role="muted")
+        self._loading.setAccessibleName("오늘 할 일을 준비하고 있어요")
         self.stack.addWidget(self._loading)
 
         right_layout.addWidget(header)
@@ -177,6 +235,7 @@ class MainWindow(QMainWindow):
         self.nav.blockSignals(False)
         self.setWindowTitle("chess-brain · 오늘")
         self._nav_index = 0
+        self._install_shortcuts()
         self._prewarm_queue = []
         self._sub_worker = None
         self._sub_pending = False
@@ -195,23 +254,59 @@ class MainWindow(QMainWindow):
         super().resizeEvent(event)
         self._apply_responsive(event.size().width())
 
+    def _install_shortcuts(self) -> None:
+        """주요 단축키 (#291 UX-07): 화면 이동·새로고침·설정."""
+        def add(sequence, slot):
+            shortcut = QShortcut(QKeySequence(sequence), self)
+            shortcut.activated.connect(slot)
+            self._shortcuts.append(shortcut)
+
+        for index, (title, _key) in enumerate(PAGES):
+            add(f"Ctrl+{index + 1}",
+                lambda row=index: self.nav.setCurrentRow(row))
+        add("Ctrl+R", lambda: self._refresh_all())
+        add("F5", lambda: self._refresh_all())
+        add("Ctrl+,", lambda: self._navigate("settings"))
+
+    def _sync_header_actions(self) -> None:
+        """헤더 버튼 표시: 좁으면 메뉴로 접고, 공식 다운로드는 필요할 때만."""
+        narrow = getattr(self, "_narrow", False)
+        recommended = getattr(self, "_history_recommended", False)
+        self.btn_update.setVisible(not narrow)
+        self.btn_refresh.setVisible(not narrow)
+        self.btn_history_download.setVisible(recommended and not narrow)
+        self.btn_overflow.setVisible(narrow)
+        self._act_history.setVisible(recommended)
+
     def _apply_responsive(self, width: int) -> None:
-        """좁은 창에서는 사이드바·헤더를 접어 본문과 버튼을 지킨다."""
-        if not hasattr(self, "nav"):  # 생성자 안 resize()가 먼저 온다
+        """좁은 창에서는 사이드바·헤더를 접어 본문과 버튼을 지킨다.
+
+        1024px 미만: 사이드바 아이콘만 + 브랜드/부제 숨김.
+        860px 미만: 헤더 버튼을 '더보기' 메뉴로 접고 동기화 문구를
+        더 줄인다 (150% 배율·분할 화면, #291 UX-16).
+        """
+        if not hasattr(self, "btn_overflow"):  # 생성자 안 resize()가 먼저 온다
             return
         compact = width < 1024
-        if compact == getattr(self, "_compact", None):
+        narrow = width < 860
+        if (compact, narrow) == (getattr(self, "_compact", None),
+                                  getattr(self, "_narrow", None)):
             return
         self._compact = compact
+        self._narrow = narrow
         self.nav.setFixedWidth(72 if compact else 190)
         for i, (title, _key) in enumerate(PAGES):
             item = self.nav.item(i)
             item.setText("" if compact else title)
-            item.setToolTip(title if compact else "")
+            item.setToolTip(title)
         self.brand.setVisible(not compact)
         self.lbl_sub.setVisible(not compact)
-        self.lbl_sync.setMaximumWidth(260 if compact else 520)
-        self.progress.setFixedWidth(80 if compact else 150)
+        self.lbl_sync.setMaximumWidth(
+            170 if narrow else 260 if compact else 520)
+        self.progress.setFixedWidth(60 if narrow else 80 if compact else 150)
+        self._header_layout.setContentsMargins(
+            12 if narrow else 20, 12, 12 if narrow else 20, 12)
+        self._sync_header_actions()
 
     def _ensure_db(self) -> None:
         """DB 초기화를 한 번만, 필요해지는 첫 순간에 한다.
@@ -370,21 +465,83 @@ class MainWindow(QMainWindow):
 
     def _on_update_checked(self, result: dict) -> None:
         if not result.get("ok"):
-            self.show_toast("업데이트 확인 실패 — 네트워크를 확인해보세요.")
+            self.show_toast(
+                "업데이트 확인 실패 — 네트워크를 확인해보세요.",
+                kind="error", action_label="다시 확인",
+                action=self._check_updates)
             return
         latest = result.get("latest") or "?"
         if result.get("available"):
-            self.show_toast(f"새 버전 v{latest} 있어요. 아래 링크에서 받을 수 있어요.")
+            self.show_toast(
+                f"새 버전 v{latest} 있어요. 설정에서 받을 수 있어요.",
+                action_label="설정 열기",
+                action=lambda: self._navigate("settings"))
         else:
             self.show_toast(f"현재 v{result['current']} — 최신 버전이에요.")
 
-    def show_toast(self, text: str) -> None:
+    def show_toast(self, text: str, kind: str = "info",
+                   action_label: str | None = None, action=None,
+                   duration_ms: int | None = None) -> None:
+        """토스트 큐 (#291 UX-15).
+
+        예전에는 고정 높이 44px·3.2초·겹침이라 긴 문구가 잘리고
+        오류도 그냥 사라졌다. 이제 높이는 문구에 맞추고, 한 번에
+        하나씩 큐로 보여주며, 오류는 닫을 때까지 남고 재시도 같은
+        액션 버튼을 붙일 수 있다.
+        """
+        entry = {"text": str(text), "kind": kind,
+                 "action_label": action_label, "action": action,
+                 "duration_ms": duration_ms}
+        if kind == "error":
+            self._toast_queue.insert(0, entry)  # 오류가 대기열 앞쪽으로
+        else:
+            self._toast_queue.append(entry)
+        if self._toast_widget is None:
+            self._show_next_toast()
+
+    def _show_next_toast(self) -> None:
+        if not self._toast_queue:
+            self._toast_widget = None
+            return
+        entry = self._toast_queue.pop(0)
         parent = self.centralWidget()
-        toast = QLabel(text, parent)
+        toast = QFrame(parent)
         toast.setObjectName("Toast")
-        toast.setWordWrap(True)
-        width = min(520, max(280, parent.width() - 120))
-        toast.setGeometry(60, 66, width, 44)
+        toast.setProperty("state", entry["kind"])
+        toast.setAccessibleName(
+            ("오류: " if entry["kind"] == "error" else "") + entry["text"])
+        layout = QHBoxLayout(toast)
+        layout.setContentsMargins(16, 12, 16, 12)
+        layout.setSpacing(10)
+        label = QLabel(entry["text"], toast)
+        label.setWordWrap(True)
+        label.setAccessibleName(entry["text"])
+        layout.addWidget(label, 1)
+        buttons_width = 0
+        if entry["action_label"] and callable(entry["action"]):
+            btn_action = QPushButton(entry["action_label"], toast)
+            btn_action.setAccessibleName(entry["action_label"])
+            btn_action.clicked.connect(
+                lambda _=False, a=entry["action"], t=toast:
+                (self._dismiss_toast(t), a()))
+            layout.addWidget(btn_action)
+            buttons_width += btn_action.sizeHint().width() + 10
+        btn_close = QPushButton("닫기", toast)
+        btn_close.setAccessibleName("알림 닫기")
+        btn_close.clicked.connect(
+            lambda _=False, t=toast: self._dismiss_toast(t))
+        layout.addWidget(btn_close)
+        buttons_width += btn_close.sizeHint().width()
+        # 높이는 고정하지 않고 문구 길이에 맞춘다.
+        width = min(560, max(240, parent.width() - 32))
+        text_width = max(120, width - 32 - buttons_width)
+        text_height = label.fontMetrics().boundingRect(
+            QRect(0, 0, text_width, 10000),
+            Qt.TextFlag.TextWordWrap, entry["text"]).height()
+        height = max(text_height, btn_close.sizeHint().height()) + 24
+        x = 16 if parent.width() < 860 else 60
+        x = min(x, max(0, parent.width() - width - 8))
+        toast.setGeometry(x, 66, width, height)
         effect = QGraphicsOpacityEffect(toast)
         toast.setGraphicsEffect(effect)
         animation = QPropertyAnimation(effect, b"opacity")
@@ -393,8 +550,29 @@ class MainWindow(QMainWindow):
         animation.setEndValue(1.0)
         animation.start()
         self._toast_animation = animation  # keep it alive until it finishes
+        self._toast_widget = toast
         toast.show()
-        QTimer.singleShot(3200, toast.deleteLater)
+        toast.raise_()
+        duration = entry["duration_ms"]
+        if duration is None and entry["kind"] != "error":
+            duration = min(9000, 3600 + len(entry["text"]) * 45)
+        if duration:  # 오류는 duration 없이 닫을 때까지 남는다
+            timer = QTimer(self)
+            timer.setSingleShot(True)
+            timer.timeout.connect(
+                lambda t=toast: self._dismiss_toast(t))
+            timer.start(int(duration))
+            self._toast_timer = timer
+
+    def _dismiss_toast(self, toast) -> None:
+        if toast is not self._toast_widget:
+            return
+        if self._toast_timer is not None:
+            self._toast_timer.stop()
+            self._toast_timer = None
+        self._toast_widget = None
+        toast.deleteLater()
+        self._show_next_toast()
 
     def _fade_page(self, page: QWidget) -> None:
         effect = QGraphicsOpacityEffect(page)
@@ -478,11 +656,45 @@ class MainWindow(QMainWindow):
             "snapshot": snapshot,
         }
 
-    def _set_sync_text(self, text: str) -> None:
-        full = str(text or "")
+    def _set_sync_text(self, text: str, detail: str | None = None,
+                       is_error: bool = False,
+                       retry: str | None = None) -> None:
+        """헤더 동기화 문구. 잘리거나 오류면 '상세' 버튼으로 전체와
+        재시도 경로를 연다 — 툴팁 전용이면 키보드·터치로 닿지
+        않는다 (#291 UX-08)."""
+        full = str(detail if detail is not None else text or "")
         self.lbl_sync.setToolTip(full)
-        shown = full if len(full) <= 96 else full[:95] + "…"
+        self.lbl_sync.setAccessibleDescription(full)
+        shown_source = str(text or "")
+        shown = (shown_source if len(shown_source) <= 96
+                 else shown_source[:95] + "…")
         self.lbl_sync.setText(shown)
+        self._sync_full_text = full
+        self._sync_is_error = bool(is_error)
+        self._sync_retry = retry
+        if hasattr(self, "btn_sync_detail"):
+            truncated = len(full) > 96 or len(shown_source) > 96
+            self.btn_sync_detail.setVisible(bool(is_error or truncated))
+            self.btn_sync_detail.setText(
+                "상세·재시도" if is_error and retry else "상세")
+
+    def _show_sync_detail(self) -> None:
+        box = QMessageBox(self)
+        box.setWindowTitle(
+            "동기화 오류" if self._sync_is_error else "동기화 상태")
+        box.setText(self._sync_full_text or self.lbl_sync.text())
+        box.setAccessibleName(box.windowTitle())
+        retry_button = None
+        if self._sync_retry:
+            retry_button = box.addButton(
+                "다시 시도", QMessageBox.ButtonRole.AcceptRole)
+        box.addButton("닫기", QMessageBox.ButtonRole.RejectRole)
+        box.exec()
+        if retry_button is not None and box.clickedButton() is retry_button:
+            if self._sync_retry == "header":
+                self._refresh_header(force=True)
+            elif self._sync_retry == "auto":
+                self._start_auto_sync()
 
     def _refresh_header(self, prefix: str = "", suffix: str = "",
                         force: bool = False) -> None:
@@ -514,7 +726,9 @@ class MainWindow(QMainWindow):
         self._header_worker = worker
         worker.done.connect(self._apply_header)
         worker.failed.connect(
-            lambda msg: self._set_sync_text(f"확보 현황 확인 실패: {msg}"))
+            lambda msg: self._set_sync_text(
+                f"확보 현황 확인 실패: {msg}",
+                is_error=True, retry="header"))
         worker.ended.connect(self._on_header_ended)
         worker.start()
 
@@ -523,8 +737,8 @@ class MainWindow(QMainWindow):
         suffix = getattr(self, "_header_suffix", "")
         text = f"{prefix}{data.get('text', '')}{suffix}"
         self._set_sync_text(text)
-        self.lbl_sync.setToolTip(text)
-        self.btn_history_download.setVisible(bool(data.get("recommended")))
+        self._history_recommended = bool(data.get("recommended"))
+        self._sync_header_actions()
 
     def _on_header_ended(self, _state: str) -> None:
         self._header_worker = None
@@ -588,7 +802,7 @@ class MainWindow(QMainWindow):
         line = text[-1]
         if len(line) > 70:
             line = line[:67] + "…"
-        self._set_sync_text(line)
+        self._set_sync_text(line, detail=str(message).strip())
 
     def _on_auto_progress(self, done: int, total: int, message: str) -> None:
         elapsed = int(time.monotonic() - getattr(self, "_auto_start", time.monotonic()))
@@ -599,10 +813,14 @@ class MainWindow(QMainWindow):
         if total > 0:
             self.progress.setRange(0, total)
             self.progress.setValue(min(int(done), total))
-            self._set_sync_text(f"대국 확인 {done}/{total} · {elapsed}초 · {text}")
+            self._set_sync_text(
+                f"대국 확인 {done}/{total} · {elapsed}초 · {text}",
+                detail=str(message).strip())
         else:
             self.progress.setRange(0, 0)
-            self._set_sync_text(f"대국 확인 중 · {elapsed}초 · {text}")
+            self._set_sync_text(
+                f"대국 확인 중 · {elapsed}초 · {text}",
+                detail=str(message).strip())
 
     def _cancel_auto(self) -> None:
         worker = getattr(self, "_auto_worker", None)
@@ -627,7 +845,12 @@ class MainWindow(QMainWindow):
         self.progress.setVisible(False)
         self.btn_cancel.setVisible(False)
         self._auto_failure = str(message)
-        self._set_sync_text(f"대국 확인 실패: {message}")
+        self._set_sync_text(f"대국 확인 실패: {message}",
+                            is_error=True, retry="auto")
+        # 오류 토스트는 닫을 때까지 남고 바로 재시도할 수 있다.
+        self.show_toast(f"대국 확인 실패: {message}", kind="error",
+                        action_label="다시 확인",
+                        action=self._start_auto_sync)
         self._header_pending = True
 
     def _on_auto_caught_up(self, result: dict) -> None:
