@@ -19,6 +19,31 @@ from ui import theme
 from ui.widgets import ReviewDialog
 
 
+def recommended_label() -> str:
+    """추천 훈련 버튼 문구. 문제 수는 훈련 시간 설정과 같은 기준 (#289)."""
+    limit = cfg_mod.session_problem_limit(cfg_mod.load_config())
+    return f"추천 훈련 시작 (최대 {limit}문제)"
+
+
+def start_recommended_training(parent, source=None, focus=None) -> bool:
+    """추천 훈련을 시작한다. 성장 지표(stats)와 패턴 탭이 공유한다 (#289 UX-10)."""
+    cfg = cfg_mod.load_config()
+    items = curriculum.recommend(
+        limit=cfg_mod.session_problem_limit(cfg), source=source, focus=focus)
+    if not items:
+        QMessageBox.information(
+            parent, "훈련 커리큘럼",
+            "아직 복습할 실수가 없습니다. 먼저 실수 분석을 돌려주세요.",
+        )
+        return False
+    ReviewDialog(
+        items, "mistake",
+        wrong_due_seconds=int(cfg_mod.get(cfg, "sr.wrong_due_seconds", 600) or 600),
+        title="커리큘럼 훈련" if focus else "추천 훈련", parent=parent,
+    ).exec()
+    return True
+
+
 class CurriculumTab(QWidget):
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -34,7 +59,7 @@ class CurriculumTab(QWidget):
         self.lbl_note = theme.label("", role="small")
         self.lbl_note.setWordWrap(True)
 
-        self.btn_recommend = QPushButton("오늘의 추천 10문제")
+        self.btn_recommend = QPushButton(recommended_label())
         self.btn_recommend.setProperty("variant", "primary")
         self.btn_recommend.clicked.connect(lambda: self._start())
 
@@ -106,6 +131,22 @@ class CurriculumTab(QWidget):
     def set_loading(self) -> None:
         self.lbl_summary.setText("패턴을 불러오는 중…")
         self.lbl_note.setText("대국 기록을 집계하고 있어요. 창은 그대로 쓸 수 있어요.")
+        # 로딩 중 옛 표·재발 기록이 남아 현재 값처럼 보이지 않게 비운다.
+        self._opportunity_rows = []
+        self.table.setRowCount(0)
+        self.lbl_report.setText("")
+        self.btn_recommend.setEnabled(False)
+        self.btn_theme.setEnabled(False)
+
+    def set_load_failed(self, msg: str) -> None:
+        self.lbl_summary.setText("패턴을 불러오지 못했어요")
+        self.lbl_note.setText(f"패턴을 불러오지 못했어요: {msg}")
+        self._opportunity_rows = []
+        self.table.setRowCount(0)
+        self.lbl_report.setText("")
+        # 집계가 실패해도 추천 훈련 자체는 시도할 수 있게 열어 둔다.
+        self.btn_recommend.setEnabled(True)
+        self.btn_theme.setEnabled(False)
 
     @staticmethod
     def compute(source, result=None) -> dict:
@@ -123,8 +164,7 @@ class CurriculumTab(QWidget):
         worker = PipelineWorker(lambda on_progress=None: self.compute(source))
         self._refresh_worker = worker
         worker.done.connect(self.apply_data)
-        worker.failed.connect(
-            lambda msg: self.lbl_note.setText(f"패턴을 불러오지 못했어요: {msg}"))
+        worker.failed.connect(self.set_load_failed)
         worker.ended.connect(self._on_refresh_ended)
         worker.start()
 
@@ -146,6 +186,8 @@ class CurriculumTab(QWidget):
 
     def apply_data(self, data: dict) -> None:
         result = data["result"]
+        self.btn_recommend.setText(recommended_label())
+        self.btn_recommend.setEnabled(True)
         self._opportunity_rows = result.get("patterns", [])
         self.table.setRowCount(0)
         for p in self._opportunity_rows:
@@ -167,7 +209,15 @@ class CurriculumTab(QWidget):
             self._update_buttons()
             return
 
-        self.lbl_summary.setText(curriculum.opportunity_summary_line(result))
+        # 요약 문구는 성장 지표 탭에만 둔다 (#289 UX-10). 여기는 훈련
+        # 초점만 보여줘 같은 요약을 두 번 읽지 않게 한다.
+        weak = result.get("weak", [])
+        if weak:
+            self.lbl_summary.setText(f"훈련 초점: {weak[0]['label']} 패턴")
+        else:
+            focus = self._opportunity_rows[0]
+            self.lbl_summary.setText(
+                f"{focus['label']} 패턴 관찰 중 · 표본이 쌓이면 훈련 초점을 정해요")
         recent = sum(p.get("recent", 0) for p in self._opportunity_rows)
         prior = sum(p.get("prior", 0) for p in self._opportunity_rows)
         self.lbl_note.setText(
@@ -195,17 +245,5 @@ class CurriculumTab(QWidget):
             if 0 <= row < len(getattr(self, "_opportunity_rows", [])):
                 key = self._opportunity_rows[row]["pattern"]
                 selected = curriculum.OPPORTUNITY_TO_THEME.get(key)
-        items = curriculum.recommend(limit=10, source=source, focus=selected)
-        if not items:
-            QMessageBox.information(
-                self, "훈련 커리큘럼",
-                "아직 복습할 실수가 없습니다. 먼저 실수 분석을 돌려주세요.",
-            )
-            return
-        cfg = cfg_mod.load_config()
-        ReviewDialog(
-            items, "mistake",
-            wrong_due_seconds=int(cfg_mod.get(cfg, "sr.wrong_due_seconds", 600) or 600),
-            title="커리큘럼 훈련", parent=self,
-        ).exec()
-        self._refresh_requested()
+        if start_recommended_training(self, source=source, focus=selected):
+            self._refresh_requested()

@@ -94,8 +94,15 @@ DEFAULTS: Dict[str, Any] = {
     },
     "ui": {
         "last_tab": "mistakes",
+        # 첫 실행 체크리스트를 사용자가 숨겼는지 (#289 UX-09).
+        "setup_checklist_dismissed": False,
     },
 }
+
+# 문제 1개 예상 시간의 단일 기준 (#289 UX-09). 훈련 시간 설정으로 문제
+# 수를 정할 때와 오늘 화면 예상 시간을 표시할 때 모두 이 값을 쓴다.
+# 예전에는 설정 쪽이 40초, 오늘 화면이 72초·12분 고정이라 어긋났다.
+SECONDS_PER_PROBLEM = 72
 
 
 def config_path() -> Path:
@@ -103,10 +110,14 @@ def config_path() -> Path:
     return config_dir() / "config.json"
 
 
+def session_minutes(cfg: Dict[str, Any]) -> int:
+    """설정한 오늘 훈련 시간(분). 문제 수·예상 시간 계산이 공유한다."""
+    return max(1, int(get(cfg, "training.session_minutes", 7) or 7))
+
+
 def session_problem_limit(cfg: Dict[str, Any]) -> int:
-    """Small sessions use the same forty-second estimate as the Today screen."""
-    minutes = max(1, int(get(cfg, "training.session_minutes", 7) or 7))
-    return max(1, min(10, minutes * 60 // 40))
+    """훈련 시간 안에 들어가는 문제 수. 오늘 화면 예상 시간과 같은 기준."""
+    return max(1, min(10, session_minutes(cfg) * 60 // SECONDS_PER_PROBLEM))
 
 
 LAST_LOAD_WARNING = ""

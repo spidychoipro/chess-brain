@@ -3,10 +3,12 @@ from __future__ import annotations
 from collections import Counter, defaultdict
 from typing import Any, Dict, Iterable, List, Optional
 import chess
+from core import config as cfg_mod
 from core import curriculum, db
 from core.utils import now_ts
 BIG_LOSS = curriculum.BIG_LOSS_THRESHOLD
-SECONDS_PER_PROBLEM = 72  # 10문제 ≈ 12분 (#122 의도). 홈 표시도 이 값을 쓴다.
+# 단일 기준은 core.config에 있다 (#289 UX-09). 여기서는 재노출만 한다.
+SECONDS_PER_PROBLEM = cfg_mod.SECONDS_PER_PROBLEM
 CHECKLISTS = {
  "hanging":"수를 두기 전, 내 기물이 공짜로 잡히는지 확인하기",
  "fork":"상대 나이트·퀸이 두 기물을 동시에 노리는지 확인하기",
@@ -22,8 +24,9 @@ CHECKLISTS = {
 
 def _label(k): return curriculum.THEMES.get(k, curriculum.OPPORTUNITY_LABELS.get(k,k or "전술"))
 
-def compose_today_session(limit=10, minutes=12, source=None):
-    cap=min(max(1,int(limit or 10)),max(1,int(minutes or 12)*60//SECONDS_PER_PROBLEM))
+def compose_today_session(limit=10, minutes=7, source=None):
+    # minutes 기본값은 설정 기본 훈련 시간(7분)과 같다. 호출자는 설정값을 넘긴다.
+    cap=min(max(1,int(limit or 10)),max(1,int(minutes or 7)*60//SECONDS_PER_PROBLEM))
     topics=exploration_topics(limit=3); strengths=strength_training_plan(limit=2,source=source)
     picked=[]; seen=set()
     def add(rows,kind,reason):

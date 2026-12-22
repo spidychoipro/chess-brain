@@ -127,8 +127,9 @@ class GrowthPage(QWidget):
             self.refresh_async()
 
     def _apply_failed(self, msg: str) -> None:
-        self.stats.lbl_tip.setText(f"성장 지표를 불러오지 못했어요: {msg}")
-        self.curriculum.lbl_note.setText(f"패턴을 불러오지 못했어요: {msg}")
+        # 실패해도 옛 표·문구가 현재 값처럼 남지 않게 각 탭이 정리한다.
+        self.stats.set_load_failed(msg)
+        self.curriculum.set_load_failed(msg)
         if self._games_total is None:
             # 한 번도 조회에 성공하지 못했으면 다시 확인할 길을 연다.
             self.empty_card.setVisible(True)

@@ -39,10 +39,13 @@ class TodayActionTests(unittest.TestCase):
         home = self.home()
         primary = [b for b in home.findChildren(QPushButton) if b.property("variant") == "primary"]
         self.assertEqual(primary, [home.btn_review])
-        self.assertEqual(home.btn_review.text(), "오늘 세션 시작")
+        # 세션이 없으면 비활성 버튼 대신 대안 CTA를 제안한다 (#289 UX-09).
+        self.assertEqual(home.btn_review.text(), "대국 가져오기")
         self.assertIs(home.btn_review.parentWidget(), home.session_card)
         self.assertIs(home.btn_import.parentWidget(), home.status_card)
-        self.assertFalse(home.btn_review.isEnabled())
+        self.assertTrue(home.btn_review.isEnabled())
+        # 대국이 없어도 체크리스트는 분석 완료까지 유지된다.
+        self.assertFalse(home.setup_card.isHidden())
         self.assertTrue(home.lbl_reason.text())
         chosen = []
         home.openImport.connect(lambda: chosen.append(True))
