@@ -6,15 +6,13 @@ from PySide6.QtWidgets import (
     QComboBox,
     QHBoxLayout,
     QPushButton,
-    QTableWidget,
-    QTableWidgetItem,
     QVBoxLayout,
     QWidget,
 )
 
-from core import coach, curriculum, db, learning
-from core.utils import loss_label
+from core import coach, curriculum, learning
 from ui import theme
+from ui.tabs.curriculum import recommended_label, start_recommended_training
 
 
 class StatsTab(QWidget):
@@ -48,15 +46,12 @@ class StatsTab(QWidget):
         toolbar.addStretch(1)
         toolbar.addWidget(self.btn_refresh)
 
-        self.table = QTableWidget(0, 5)
-        self.table.setHorizontalHeaderLabels(
-            ["패턴", "기회 수", "큰 손실 비율", "평균 손실", "표본 상태"]
-        )
-        self.table.setAlternatingRowColors(True)
-        self.table.setEditTriggers(QTableWidget.NoEditTriggers)
-        self.table.setShowGrid(False)
-        self.table.horizontalHeader().setStretchLastSection(True)
-        self.table.verticalHeader().setVisible(False)
+        # 패턴별 5열 표는 '패턴과 훈련' 탭에만 둔다 (#289 UX-10).
+        # 여기서는 요약·추세를 보고 바로 훈련으로 이어지게 한다.
+        self.btn_recommend = QPushButton(recommended_label())
+        self.btn_recommend.setProperty("variant", "primary")
+        self.btn_recommend.setToolTip("약한 패턴 위주로 추천 문제를 풉니다.")
+        self.btn_recommend.clicked.connect(self._start_recommend)
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(24, 20, 24, 20)
@@ -64,14 +59,14 @@ class StatsTab(QWidget):
         layout.addWidget(theme.label("성장", role="h1"))
         layout.addLayout(toolbar)
         layout.addWidget(summary)
-        layout.addWidget(theme.label("패턴별 기회 대비 결과", role="h2"))
+        layout.addWidget(self.btn_recommend)
         self.lbl_tip = theme.label("", role="small"); self.lbl_tip.setWordWrap(True)
         layout.addWidget(self.lbl_tip)
         self.lbl_next = theme.label("", role="small"); self.lbl_next.setWordWrap(True)
         layout.addWidget(self.lbl_next)
         self.lbl_time_pressure = theme.label("", role="small"); self.lbl_time_pressure.setWordWrap(True)
         layout.addWidget(self.lbl_time_pressure)
-        layout.addWidget(self.table, 1)
+        layout.addStretch(1)
 
         self._refresh_worker = None
         self._refresh_pending = False
@@ -93,6 +88,22 @@ class StatsTab(QWidget):
     def set_loading(self) -> None:
         self.lbl_acc.setText("성장 지표를 불러오는 중…")
         self.lbl_tip.setText("대국 기록을 집계하고 있어요. 창은 그대로 쓸 수 있어요.")
+        # 로딩 중 옛 추세·시간 압박 문구가 현재 값처럼 남지 않게 비운다.
+        self.lbl_next.setText("")
+        self.lbl_time_pressure.setText("")
+        self.btn_recommend.setEnabled(False)
+
+    def set_load_failed(self, msg: str) -> None:
+        self.lbl_acc.setText("성장 지표를 불러오지 못했어요")
+        self.lbl_tip.setText(f"성장 지표를 불러오지 못했어요: {msg}")
+        self.lbl_next.setText("")
+        self.lbl_time_pressure.setText("")
+        # 집계가 실패해도 추천 훈련 자체는 시도할 수 있게 열어 둔다.
+        self.btn_recommend.setEnabled(True)
+
+    def _start_recommend(self) -> None:
+        if start_recommended_training(self, source=self._src()):
+            self._refresh_requested()
 
     @staticmethod
     def compute(src, result=None) -> dict:
@@ -115,8 +126,7 @@ class StatsTab(QWidget):
         worker = PipelineWorker(lambda on_progress=None: self.compute(src))
         self._refresh_worker = worker
         worker.done.connect(self.apply_data)
-        worker.failed.connect(
-            lambda msg: self.lbl_tip.setText(f"성장 지표를 불러오지 못했어요: {msg}"))
+        worker.failed.connect(self.set_load_failed)
         worker.ended.connect(self._on_refresh_ended)
         worker.start()
 
@@ -141,19 +151,13 @@ class StatsTab(QWidget):
             + ("\n".join(coach.growth_card_line(c) for c in cards) if cards else "아직 추세를 판단할 표본이 없습니다.")
             + f"\n다음 행동: {trends.get('next_action','')}\n{trends.get('rating_note','')}")
         self.lbl_time_pressure.setText(data["time_pressure"])
-        rows = curriculum.opportunity_rows(result)
-        self.table.setRowCount(0)
-        for vals in rows:
-            i = self.table.rowCount()
-            self.table.insertRow(i)
-            for c, v in enumerate(vals):
-                self.table.setItem(i, c, QTableWidgetItem(v))
-        self.table.resizeColumnsToContents()
-        if rows:
+        self.btn_recommend.setText(recommended_label())
+        self.btn_recommend.setEnabled(True)
+        if result.get("patterns"):
             self.lbl_tip.setText(
                 "큰 손실 비율은 '기회가 있었던 판' 중 크게 틀린 비율입니다. "
-                "표본이 적으면 판단 보류로 표시합니다."
-                "\n" + curriculum.opportunity_strength_line(result)
+                "표본이 적으면 판단 보류로 표시합니다. "
+                "패턴별 표와 테마 훈련은 '패턴과 훈련' 탭에 있어요."
             )
         else:
             self.lbl_tip.setText(

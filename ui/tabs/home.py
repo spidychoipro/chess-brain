@@ -6,7 +6,7 @@ from PySide6.QtCore import Signal
 from PySide6.QtWidgets import QGridLayout, QHBoxLayout, QPushButton, QVBoxLayout, QWidget
 
 from core import config as cfg_mod
-from core import coach, db
+from core import coach, db, home_state
 from core.product import FREE_CORE_NOTICE
 from ui import theme
 
@@ -58,6 +58,9 @@ class HomeTab(QWidget):
         self.lbl_personal = theme.label("", role="small")
         self.lbl_personal.setWordWrap(True)
         self._session_items = []
+        # 주 버튼은 세션이 없을 때 가져오기/분석 CTA로 바뀐다 (#289 UX-09).
+        self._primary_action = "session"
+        self._setup_pending = 0
         self.btn_review = QPushButton("오늘 세션 시작")
         self.btn_review.setProperty("variant", "primary")
         self.btn_review.setToolTip("복습할 시간이 된 실수와 새 실수를 풉니다.")
@@ -94,15 +97,24 @@ class HomeTab(QWidget):
             grid.addWidget(card, 0, column)
             grid.setColumnStretch(column, 1)
 
-        # 첫 실행 때만 보이는 안내. 설정이 채워지면 저절로 사라진다.
+        # 분석이 끝날 때까지 유지되는 안내 (#289 UX-09). 대국 1판만
+        # 가져와도 사라지지 않고, 분석이 선택인 사용자는 숨길 수 있다.
         self.setup_card = theme.card()
         setup = QVBoxLayout(self.setup_card)
         setup.setContentsMargins(18, 16, 18, 16)
         setup.setSpacing(10)
-        setup.addWidget(theme.label("처음 시작하기", role="h2"))
+        setup_header = QHBoxLayout()
+        setup_header.addWidget(theme.label("처음 시작하기", role="h2"))
+        setup_header.addStretch(1)
+        self.btn_setup_dismiss = QPushButton("안내 숨기기")
+        self.btn_setup_dismiss.setProperty("variant", "ghost")
+        self.btn_setup_dismiss.setToolTip("이 안내를 다시 보지 않습니다.")
+        setup_header.addWidget(self.btn_setup_dismiss)
+        setup.addLayout(setup_header)
         setup.addWidget(
             theme.label(
-                "PGN 파일을 가져오면 기보 연습을 바로 시작할 수 있어요. 실수 분석 설정은 선택 사항이에요.",
+                "PGN 파일을 가져오면 기보 연습을 바로 시작할 수 있어요. "
+                "실수 분석까지 마치면 오늘 세션을 만들 수 있어요. 분석 설정은 선택 사항이에요.",
                 role="muted",
             )
         )
@@ -152,14 +164,15 @@ class HomeTab(QWidget):
         self.lbl_now.setText("오늘 할 일을 준비하고 있어요…")
         self.lbl_reason.setText("대국 기록을 읽는 중입니다. 창은 그대로 쓸 수 있어요.")
         self.btn_review.setEnabled(False)
-        self.btn_review.clicked.connect(self._start_session)
+        self.btn_review.clicked.connect(self._primary_clicked)
         self.btn_import.clicked.connect(self.openImport.emit)
         self.btn_human.clicked.connect(lambda: self.analyze.emit("human"))
         self.btn_bot.clicked.connect(lambda: self.analyze.emit("bot"))
         self.btn_all.clicked.connect(lambda: self.analyze.emit("both"))
         self.btn_setup_pgn.clicked.connect(self.openImport.emit)
         self.btn_setup_sf.clicked.connect(lambda: self.openSetup.emit("stockfish"))
-        self.btn_setup_import.clicked.connect(self._start_session)
+        self.btn_setup_import.clicked.connect(self._setup_clicked)
+        self.btn_setup_dismiss.clicked.connect(self._dismiss_setup)
 
     def _compute_refresh(self) -> dict:
         """무거운 집계를 UI 스레드 밖에서 계산한다 (#219)."""
@@ -171,7 +184,9 @@ class HomeTab(QWidget):
             "pc": db.problem_counts(),
             "today": db.today_review_counts(),
             "games": db.game_counts(),
-            "session": coach.compose_today_session(limit=limit, minutes=12),
+            # 12분 고정이 아니라 설정한 훈련 시간을 그대로 쓴다 (#289 UX-09).
+            "session": coach.compose_today_session(
+                limit=limit, minutes=cfg_mod.session_minutes(cfg)),
             "personal": coach.personalization_summary(),
         }
 
@@ -218,8 +233,18 @@ class HomeTab(QWidget):
         personal = data["personal"]
         self.lbl_personal.setText("\n".join(personal))
         self.lbl_personal.setVisible(bool(personal))
-        self.btn_review.setEnabled(bool(count))
-        self.btn_setup_import.setEnabled(bool(count))
+        # 세션이 없어도 주 버튼은 지금 할 수 있는 행동을 제안한다.
+        self._primary_action, primary_label = home_state.primary_action(
+            session_count=count, games_total=games["total"],
+            games_pending=games["pending"])
+        self.btn_review.setText(primary_label)
+        self.btn_review.setEnabled(True)
+        self.btn_review.setToolTip({
+            "session": "복습할 시간이 된 실수와 새 실수를 풉니다.",
+            "import": "PGN 대국 파일을 가져옵니다.",
+            "analyze": "아직 분석하지 않은 대국을 모두 분석합니다.",
+        }[self._primary_action])
+        self._setup_pending = games["pending"] if games["total"] else 0
         if count:
             self.lbl_now.setText(f"오늘은 {count}문제를 함께 살펴봐요.")
             self.lbl_reason.setText(" · ".join(session["reasons"]) or "약점·간격 반복·탐색 주제·강점을 섞은 오늘 세션이에요.")
@@ -230,24 +255,44 @@ class HomeTab(QWidget):
             self.lbl_reason.setText("보유한 PGN 대국을 가져오면 오늘 풀 문제를 준비할 수 있어요.")
             self.lbl_time.setText("대국을 가져온 뒤 예상 시간을 알려드려요.")
             theme.set_state(self.lbl_now, "accent")
+        elif games["pending"]:
+            self.lbl_now.setText(
+                f"아직 분석하지 않은 대국이 {games['pending']}판 있어요. 분석하면 오늘 세션을 만들 수 있어요.")
+            self.lbl_reason.setText("분석이 끝나면 실수 패턴으로 오늘 풀 문제를 준비해드려요.")
+            self.lbl_time.setText("분석 뒤 예상 시간을 알려드려요.")
+            theme.set_state(self.lbl_now, "accent")
         else:
-            self.lbl_now.setText("오늘 할 복습은 없어요. 새 대국을 가져오거나 분석해 보세요.")
+            self.lbl_now.setText("오늘 할 복습은 없어요. 새 대국을 가져오면 다음 세션을 준비할 수 있어요.")
             self.lbl_reason.setText("다음 복습 시간이 되면 오늘 세션을 다시 안내해드려요.")
             self.lbl_time.setText("지금은 예정된 세션이 없어요.")
             theme.set_state(self.lbl_now, "muted")
 
-        steps = {
-            "pgn": games["total"] > 0,
-            "stockfish": bool(cfg_mod.get(cfg, "stockfish.path", "") or ""),
-            "import": games["total"] > 0,
-        }
-        for row, key in zip(self._setup_rows, ("pgn", "stockfish", "import")):
+        checklist = home_state.setup_checklist(
+            games_total=games["total"], games_analyzed=games["analyzed"],
+            games_pending=games["pending"],
+            stockfish_configured=bool(cfg_mod.get(cfg, "stockfish.path", "") or ""),
+            dismissed=bool(cfg_mod.get(cfg, "ui.setup_checklist_dismissed", False)),
+        )
+        steps = checklist["steps"]
+        # 3단계는 분석 완료가 기준이다. 남은 대국이 있으면 그 자리에서
+        # 바로 분석을 시작할 수 있게 버튼 문구를 바꾼다.
+        analysis_row = self._setup_rows[2]
+        if games["total"] and games["pending"]:
+            analysis_row.text_label.setText(
+                f"남은 대국 {games['pending']}판 분석해 실수 찾기")
+            self.btn_setup_import.setText("전체 분석")
+            self.btn_setup_import.setEnabled(True)
+        else:
+            analysis_row.text_label.setText("대국 분석하고 오늘 학습 시작")
+            self.btn_setup_import.setText("세션 시작")
+            self.btn_setup_import.setEnabled(bool(count))
+        for row, key in zip(self._setup_rows, ("pgn", "stockfish", "analysis")):
             is_done = steps[key]
             row.mark.setText("✓" if is_done else row.number)
             theme.set_state(row.mark, "success" if is_done else "")
             theme.set_state(row.text_label, "success" if is_done else "")
             row.button.setVisible(not is_done)
-        self.setup_card.setVisible(not games["total"])
+        self.setup_card.setVisible(checklist["visible"])
 
         if not games["total"]:
             self.lbl_empty.setText(
@@ -271,6 +316,26 @@ class HomeTab(QWidget):
             if child.property("role") == "h2":
                 child.setText(value)
                 return
+
+    def _primary_clicked(self) -> None:
+        if self._primary_action == "import":
+            self.openImport.emit()
+        elif self._primary_action == "analyze":
+            self.analyze.emit("both")
+        else:
+            self._start_session()
+
+    def _setup_clicked(self) -> None:
+        if self._setup_pending:
+            self.analyze.emit("both")
+        else:
+            self._start_session()
+
+    def _dismiss_setup(self) -> None:
+        cfg = cfg_mod.load_config()
+        cfg_mod.set_(cfg, "ui.setup_checklist_dismissed", True)
+        cfg_mod.save_config(cfg)
+        self.setup_card.setVisible(False)
 
     def _start_session(self) -> None:
         if not self._session_items:
