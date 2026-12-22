@@ -44,6 +44,12 @@ class NavigationTests(unittest.TestCase):
         self.window._navigate("home")
         self.assertIs(self.window._page("home").tabs.currentWidget(), self.window._page("home").home_scroll)
 
+    def test_today_has_visible_entry_to_training(self):
+        home = self.window._page("home").home
+        home.btn_training.click()
+        self.assertIs(self.window._page("home").tabs.currentWidget(),
+                      self.window._page("training"))
+
     def test_today_and_basic_settings_fit_a_notebook_window(self):
         self.window.resize(1080, 720)
         self.window.show()

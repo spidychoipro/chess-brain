@@ -456,7 +456,6 @@ class MainWindow(QMainWindow):
         page.cb_mode.setCurrentIndex(page.cb_mode.findData(mode))
         page.cb_source.setCurrentIndex(page.cb_source.findData("both"))
         page.cb_only_wrong.setChecked(False)
-        page._start()
 
     def _goto_import(self) -> None:
         self._navigate("settings")

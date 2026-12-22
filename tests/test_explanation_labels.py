@@ -39,8 +39,11 @@ class ExplanationLabelTests(unittest.TestCase):
                     theme="opening", explanation="무조건 패배하는 수입니다.", loss=2)
         panel = ReviewPanel([item], "mistake", practice=True)
         text = panel._reason_text(item)
-        self.assertIn("[엔진]", text)
-        self.assertIn("[해석]", text)
+        # 피드백은 짧게: 실전 수만 말하고 엔진/해석 라벨 덤프는 하지 않는다.
+        self.assertIn("실전에서는 a3를 뒀어요.", text)
+        self.assertNotIn("[엔진]", text)
+        self.assertNotIn("[해석]", text)
+        self.assertLessEqual(len(text.splitlines()), 3)
         self.assertNotIn("무조건", text)
         self.assertEqual(item["explanation"], "무조건 패배하는 수입니다.")
         panel.close()
