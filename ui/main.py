@@ -877,6 +877,9 @@ class MainWindow(QMainWindow):
         new = int(result.get("new_games", 0) or 0)
         if new:
             self.show_toast(f"방치한 사이 대국 {new}개를 가져왔어요.")
+        deduped = int(result.get("dedupe_removed", 0) or 0)
+        if deduped:
+            self.show_toast(f"중복 대국 {deduped}판을 자동으로 정리했어요.")
         # 확보 현황은 헤더 조회가 DB에서 다시 읽는다. 새 대국/경고만
         # 앞뒤에 붙여 잃지 않는다.
         prefix = f"새 대국 {new}개 · " if new else ""

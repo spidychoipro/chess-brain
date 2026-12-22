@@ -2192,10 +2192,43 @@ def _analyze_mistakes_impl(
     }
 
 
-def auto_catch_up(*args, **kwargs):
+_auto_dedupe_checked = False
+
+
+def _auto_dedupe(result, on_progress=None, is_cancelled=None):
+    """가져오기 뒤 중복을 자동 정리한다.
+
+    앱 시작 뒤 첫 자동 동기화에서는 기존 중복도 확인하고, 이후에는
+    새 대국이 들어왔을 때만 확인해 매번 전체를 훑지 않는다.
+    정리 실패가 가져오기 성공을 뒤집지 않게 경고로만 남긴다.
+    """
+    global _auto_dedupe_checked
+    first = not _auto_dedupe_checked
+    _auto_dedupe_checked = True
+    if not first and not int(result.get("new_games", 0) or 0):
+        return result
+    try:
+        from core import dedupe
+        cleaned = dedupe.auto_merge_if_needed(
+            on_progress=on_progress, is_cancelled=is_cancelled)
+        if cleaned.get("removed"):
+            result["dedupe_removed"] = cleaned["removed"]
+            _note(on_progress,
+                  f"중복 대국 {cleaned['removed']}판 자동 정리 완료")
+    except InterruptedError:
+        raise
+    except Exception as exc:  # noqa: BLE001
+        result.setdefault("warnings", []).append(
+            f"중복 자동 정리 실패: {exc}")
+    return result
+
+
+def auto_catch_up(cfg=None, on_progress=None, is_cancelled=None, **kwargs):
     # 동기화 잠금만 잡는다: 백그라운드 전체 확인 중에도 분석 가능 (#211).
     with jobs.named_job("sync", "가져오기"):
-        return _auto_catch_up_impl(*args, **kwargs)
+        result = _auto_catch_up_impl(
+            cfg, on_progress=on_progress, is_cancelled=is_cancelled, **kwargs)
+        return _auto_dedupe(result, on_progress, is_cancelled)
 
 
 def download_all_history(cfg, on_progress=None, is_cancelled=None):
@@ -2209,6 +2242,7 @@ def download_all_history(cfg, on_progress=None, is_cancelled=None):
         result = history_download.download_all_history(
             cfg, on_progress=on_progress, is_cancelled=is_cancelled,
             force_bot_tab=True)
+        result = _auto_dedupe(result, on_progress, is_cancelled)
     from core import chesscom as chesscom_mod
     if result.get("complete"):
         if result.get("expected_total") is not None:

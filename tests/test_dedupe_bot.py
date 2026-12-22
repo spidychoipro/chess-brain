@@ -116,7 +116,7 @@ class DedupeBotTests(unittest.TestCase):
             {}, {'expected_total': 450, 'full_complete': True})
         self.assertFalse(snap['complete'])
         self.assertEqual(snap['duplicate_excess'], 306)
-        self.assertIn('중복 대국 정리', snap['incomplete_reason'])
+        self.assertIn('자동 동기화에서 정리', snap['incomplete_reason'])
         text = sync_status.format_snapshot(snap)
         self.assertIn('모름은', text)
 

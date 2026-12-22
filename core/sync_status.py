@@ -150,7 +150,7 @@ def build_snapshot(
         incomplete_reason = (
             f"확보 {total}판이 전체 {expected_total}판보다 "
             f"{duplicate_excess}판 많아 중복 대국이 있습니다. "
-            "설정의 '중복 대국 정리'를 실행하세요.")
+            "다음 자동 동기화에서 정리됩니다.")
     # 중복 정리 뒤 확보가 전체보다 적어졌는데도 옛 완료 기록만으로
     # 완료라고 표시하면 안 된다 (실기기: 정리 후 377/450).
     missing_games = 0
