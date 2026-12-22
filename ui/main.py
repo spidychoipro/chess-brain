@@ -7,7 +7,7 @@ from __future__ import annotations
 import os
 import time
 
-from PySide6.QtCore import QPropertyAnimation, QRect, Qt, QTimer
+from PySide6.QtCore import QPropertyAnimation, QRect, QSize, Qt, QTimer
 from PySide6.QtGui import QKeySequence, QShortcut
 
 from PySide6.QtWidgets import (
@@ -113,6 +113,7 @@ class MainWindow(QMainWindow):
         # -- sidebar --------------------------------------------------------
         self.nav = QListWidget()
         self.nav.setObjectName("Nav")
+        self.nav.setIconSize(QSize(20, 20))
         self.nav.setFixedWidth(190)
         self.nav.setAccessibleName("주요 화면")
         self.nav.setAccessibleDescription(
@@ -417,6 +418,8 @@ class MainWindow(QMainWindow):
         # 시작 직후 탭 미리 만들기가 홈 집계와 경쟁하면 창이
         # 늦게 뜨는 것처럼 느껴진다. 조금 늦춘다.
         QTimer.singleShot(3000, self._prewarm_next)
+        # 테마 전환이 즉시 끝나게 유휴 시간에 전 테마를 미리 준비한다.
+        QTimer.singleShot(1200, theme.prewarm)
 
     def _prewarm_next(self) -> None:
         if self._closing or not self._prewarm_queue:
@@ -622,6 +625,8 @@ class MainWindow(QMainWindow):
         app = QApplication.instance()
         if app is not None:
             app.setWindowIcon(logo)
+            for w in app.topLevelWidgets():
+                w.setWindowIcon(logo)
         current = getattr(self, "_nav_index", 0)
         for i, (_title, key) in enumerate(PAGES):
             color = "#ffffff" if i == current else theme.MUTED

@@ -76,3 +76,23 @@ class ProgressContrastTests(unittest.TestCase):
         self.assertIn("refresh_theme_chrome", src)
         main_src = (ROOT / "ui/main.py").read_text(encoding="utf-8")
         self.assertIn("def refresh_theme_chrome", main_src)
+
+
+class ThemeSwitchSpeedTests(unittest.TestCase):
+    def test_icon_sizes_only_what_is_used(self):
+        from ui import theme
+        # 내비 아이콘은 20px 한 장만 렌더링한다 (전환 딜레이 방지).
+        self.assertEqual(theme._ICON_SIZES_DEFAULT, (20,))
+        self.assertIn(32, theme._ICON_SIZES["logo"])
+
+    def test_prewarm_fills_caches_without_changing_theme(self):
+        from ui import theme
+        before = theme._current_theme
+        theme.prewarm()
+        self.assertEqual(theme._current_theme, before)
+        for name in theme.THEMES:
+            self.assertIn(name, theme._SHEET_CACHE)
+
+    def test_no_universal_selector(self):
+        from ui import theme
+        self.assertNotIn("\n* {", theme.stylesheet("default"))

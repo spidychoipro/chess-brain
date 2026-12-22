@@ -5,7 +5,7 @@ from __future__ import annotations
 import os
 from pathlib import Path
 
-from PySide6.QtCore import Qt, QUrl, Signal
+from PySide6.QtCore import Qt, QTimer, QUrl, Signal
 from PySide6.QtGui import QDesktopServices
 from PySide6.QtWidgets import (
     QApplication,
@@ -889,15 +889,17 @@ class SettingsTab(QWidget):
         app = QApplication.instance()
         if app is not None:
             theme.apply(app, name)
-        # 테마는 고르는 즉시 적용·저장한다. config_saved를 쏘면 전 화면
-        # 새로고침(_refresh_all)이 돌아 전환이 굼떠지므로 쏘지 않는다.
-        self._persist_fields({"ui.theme": name},
-                             f"테마를 '{theme.THEMES[name][0]}'로 바꿨어요.",
-                             emit_saved=False)
         window = self.window()
         refresh = getattr(window, "refresh_theme_chrome", None)
         if callable(refresh):
             refresh()
+        # 저장은 화면이 먼저 바뀐 뒤로 미룬다. 파일 읽고 쓰기가 전환
+        # 딜레이로 느껴지지 않게. config_saved를 쏘면 전 화면
+        # 새로고침(_refresh_all)이 돌아 굼떠지므로 쏘지 않는다.
+        QTimer.singleShot(0, lambda: self._persist_fields(
+            {"ui.theme": name},
+            f"테마를 '{theme.THEMES[name][0]}'로 바꿨어요.",
+            emit_saved=False))
 
     def _sync_quality(self, depth):
         index = self.cb_quality.findData(depth)
