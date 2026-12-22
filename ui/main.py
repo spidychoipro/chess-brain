@@ -132,7 +132,7 @@ class MainWindow(QMainWindow):
         header = QWidget()
         header.setObjectName("Header")
         header_layout = QHBoxLayout(header)
-        header_layout.setContentsMargins(20, 12, 20, 12)
+        header_layout.setContentsMargins(20, 8, 20, 8)
         glyph = QLabel("♞")
         glyph.setObjectName("BrandGlyph")
         glyph.setAccessibleName("")  # 장식용 글리프
@@ -323,7 +323,7 @@ class MainWindow(QMainWindow):
             150 if narrow else 240 if compact else 360)
         self.progress.setMaximumWidth(64 if narrow else 96 if compact else 150)
         self._header_layout.setContentsMargins(
-            12 if narrow else 20, 12, 12 if narrow else 20, 12)
+            12 if narrow else 20, 8, 12 if narrow else 20, 8)
         self._sync_header_actions()
 
     def _ensure_db(self) -> None:

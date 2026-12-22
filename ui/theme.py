@@ -138,7 +138,7 @@ QLabel[state="muted"] {{ color: {MUTED}; }}
 QLabel[role="empty"] {{
     color: {MUTED};
     font-size: 13px;
-    padding: 16px;
+    padding: 10px;
     border: 1px dashed {BORDER};
     border-radius: 10px;
 }}
@@ -191,7 +191,7 @@ QPushButton {{
     color: {TEXT};
     border: 1px solid {BORDER_STRONG};
     border-radius: 10px;
-    padding: 10px 18px;
+    padding: 8px 16px;
 }}
 QPushButton:hover {{ background: {SURFACE_3}; }}
 QPushButton:pressed {{ background: {PRESSED}; }}
@@ -200,7 +200,7 @@ QPushButton:disabled {{ color: {DISABLED_TEXT}; background: {DISABLED_BG}; borde
    2px 밝은 테두리 + 패딩 보정으로 레이아웃이 밀리지 않게 한다. */
 QPushButton:focus {{
     border: 2px solid {ACCENT_HI};
-    padding: 9px 17px;
+    padding: 7px 15px;
 }}
 QPushButton[variant="primary"] {{
     background: {ACCENT_STRONG};
@@ -219,9 +219,9 @@ QPushButton[variant="ghost"] {{
     color: {MUTED};
 }}
 QPushButton[variant="ghost"]:hover {{ color: {TEXT}; border-color: {ACCENT}; }}
-QPushButton[variant="ghost"]:focus {{ border: 2px solid {ACCENT_HI}; padding: 9px 17px; }}
-QPushButton[variant="primary"]:focus {{ border: 2px solid {WHITE}; padding: 9px 17px; }}
-QPushButton[variant="success"]:focus {{ border: 2px solid {WHITE}; padding: 9px 17px; }}
+QPushButton[variant="ghost"]:focus {{ border: 2px solid {ACCENT_HI}; padding: 7px 15px; }}
+QPushButton[variant="primary"]:focus {{ border: 2px solid {WHITE}; padding: 7px 15px; }}
+QPushButton[variant="success"]:focus {{ border: 2px solid {WHITE}; padding: 7px 15px; }}
 
 QLineEdit, QComboBox, QSpinBox, QDoubleSpinBox {{
     background: {SURFACE_2};
@@ -297,7 +297,7 @@ QPlainTextEdit {{
 }}
 
 QTabWidget::pane {{ background: {BG}; border: 1px solid {BORDER}; border-radius: 8px; }}
-QTabBar::tab {{ background: {SURFACE}; color: {MUTED}; padding: 8px 14px; border: 1px solid {BORDER}; }}
+QTabBar::tab {{ background: {SURFACE}; color: {MUTED}; padding: 6px 14px; border: 1px solid {BORDER}; }}
 QTabBar::tab:selected {{ background: {SURFACE_2}; color: {TEXT}; border-bottom: 2px solid {ACCENT}; }}
 QTabBar::tab:focus {{ border: 2px solid {ACCENT_HI}; }}
 QScrollArea {{ background: transparent; border: none; }}
