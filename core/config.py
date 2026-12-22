@@ -96,6 +96,7 @@ DEFAULTS: Dict[str, Any] = {
         "last_tab": "mistakes",
         # 첫 실행 체크리스트를 사용자가 숨겼는지 (#289 UX-09).
         "setup_checklist_dismissed": False,
+        "theme": "default",  # default|dracula|dark|light
     },
 }
 

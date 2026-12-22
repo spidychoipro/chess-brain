@@ -8,6 +8,7 @@ from pathlib import Path
 from PySide6.QtCore import Qt, QUrl, Signal
 from PySide6.QtGui import QDesktopServices
 from PySide6.QtWidgets import (
+    QApplication,
     QCheckBox,
     QComboBox,
     QDoubleSpinBox,
@@ -373,6 +374,10 @@ class SettingsTab(QWidget):
             self.cb_quality.addItem(title, depth)
         self.cb_quality.currentIndexChanged.connect(self._quality_changed)
         self.sp_depth.valueChanged.connect(self._sync_quality)
+        self.cb_theme = QComboBox()
+        for key, (title, _pal) in theme.THEMES.items():
+            self.cb_theme.addItem(title, key)
+        self.cb_theme.currentIndexChanged.connect(self._theme_changed)
         self.sp_minutes = QSpinBox()
         self.sp_minutes.setRange(1, 60)
         self.sp_minutes.setSuffix("분")
@@ -536,6 +541,7 @@ class SettingsTab(QWidget):
         basic_form.setFieldGrowthPolicy(QFormLayout.FieldsStayAtSizeHint)
         self.in_username.setMaximumWidth(360)
         self.cb_quality.setMaximumWidth(360)
+        self.cb_theme.setMaximumWidth(360)
         self.sp_minutes.setMaximumWidth(140)
         self.btn_import_files = QPushButton("PGN 파일 가져오기")
         self.btn_import_files.setProperty("variant", "ghost")
@@ -549,6 +555,7 @@ class SettingsTab(QWidget):
         basic_form.addRow(theme.label("중복 대국", role="muted"), self.btn_dedupe)
         basic_form.addRow(theme.label("분석 품질", role="muted"), self.cb_quality)
         basic_form.addRow(theme.label("오늘 훈련 시간", role="muted"), self.sp_minutes)
+        basic_form.addRow(theme.label("테마", role="muted"), self.cb_theme)
         cb.addLayout(basic_form)
         basic_layout.addWidget(card_basic)
         basic_layout.addWidget(card_backup)
@@ -739,6 +746,8 @@ class SettingsTab(QWidget):
         self.sp_old_sample.setValue(max(0, int(cfg_mod.get(c, "analysis.old_sample_games", 500) or 0)))
         _am = cfg_mod.get(c, "analysis.max_minutes_per_run", 60)
         self.sp_analysis_minutes.setValue(60 if _am is None else max(0, int(_am)))
+        idx = self.cb_theme.findData(theme.normalize_theme(cfg_mod.get(c, "ui.theme", "default")))
+        self.cb_theme.setCurrentIndex(idx if idx >= 0 else 0)
         idx = self.cb_source.findData(cfg_mod.get(c, "training.default_source", "both"))
         self.cb_source.setCurrentIndex(idx if idx >= 0 else 0)
         idx = self.cb_mode.findData(cfg_mod.get(c, "training.default_mode", "recall"))
@@ -770,6 +779,7 @@ class SettingsTab(QWidget):
         cfg_mod.set_(self.cfg, "training.default_source", self.cb_source.currentData())
         cfg_mod.set_(self.cfg, "training.default_mode", self.cb_mode.currentData())
         cfg_mod.set_(self.cfg, "training.session_minutes", self.sp_minutes.value())
+        cfg_mod.set_(self.cfg, "ui.theme", self.cb_theme.currentData())
 
     def _watch_dirty(self) -> None:
         """입력 위젯이 바뀌면 저장 버튼에 변경 표시를 남긴다."""
@@ -870,6 +880,17 @@ class SettingsTab(QWidget):
         return True
 
     # -- actions ------------------------------------------------------------
+
+    def _theme_changed(self, _index):
+        if getattr(self, "_loading", False):
+            return
+        name = theme.normalize_theme(self.cb_theme.currentData())
+        app = QApplication.instance()
+        if app is not None:
+            theme.apply(app, name)
+        # 테마는 고르는 즉시 적용·저장한다 (브라우저 선택과 같은 규칙).
+        self._persist_fields({"ui.theme": name},
+                             f"테마를 '{theme.THEMES[name][0]}'로 바꿨어요.")
 
     def _sync_quality(self, depth):
         index = self.cb_quality.findData(depth)
