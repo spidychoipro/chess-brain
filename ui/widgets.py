@@ -795,6 +795,9 @@ class ReviewPanel(QWidget):
             self.lbl_context.setText("정답을 본 뒤의 연습입니다. 복습 성공으로 다시 기록하지 않습니다.")
         self.lbl_feedback.clear()
         theme.set_state(self.lbl_feedback, "muted")
+        self.lbl_threat_help.setText(
+            "하나 골라주세요. 고르면 맞았는지 바로 알려드려요. "
+            "틀려도 괜찮아요.")
         self.lbl_reason.clear()
         self.lbl_hint.clear()
         self.lbl_candidates.clear()
@@ -936,13 +939,28 @@ class ReviewPanel(QWidget):
     def _on_threat_chosen(self, _index=0):
         if self._feedback or self._pending or not self.queue:
             return
-        if self.threat.currentData():
-            self.board.set_interactive(True)
-            self.lbl_step.setText("2단계 / 3 · 안전한 수 두기")
-            self.lbl_prompt.setText("이제 안전한 수를 두세요")
-            self.lbl_threat_help.setText(
-                "최고의 수가 아니어도, 기물을 공짜로 안 주면 통과예요.")
-            self.lbl_reason.clear()
+        chosen = self.threat.currentData()
+        if not chosen:
+            return
+        item = self.queue[0]
+        actual = learning.detect_threat(item["fen"], item.get("reply_san") or "")
+        actual_label = learning.THREAT_LABELS.get(actual, "기타")
+        # 고른 즉시 맞았는지 알려준다. 정답을 본 뒤 바꿀 수 없게 잠근다.
+        self.threat.setEnabled(False)
+        self.board.set_interactive(True)
+        self.lbl_step.setText("2단계 / 3 · 안전한 수 두기")
+        self.lbl_prompt.setText("이제 안전한 수를 두세요")
+        if chosen == actual:
+            verdict, state = f"✓ 맞아요! {actual_label}", "success"
+        elif chosen == "unsure":
+            verdict, state = f"괜찮아요. 실제 위협은 '{actual_label}'예요.", "accent"
+        else:
+            verdict, state = f"✗ 아쉬워요. 실제 위협은 '{actual_label}'예요.", "danger"
+        self.lbl_feedback.setText(verdict)
+        theme.set_state(self.lbl_feedback, state)
+        self.lbl_threat_help.setText(
+            "최고의 수가 아니어도, 기물을 공짜로 안 주면 통과예요.")
+        self.lbl_reason.clear()
 
     def _on_confidence_chosen(self, _index=0):
         if self._feedback or self._pending or not self.queue:

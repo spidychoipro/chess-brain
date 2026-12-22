@@ -32,6 +32,16 @@ class ReviewSimpleUiTest(unittest.TestCase):
         self.assertNotIn("최선수가 아니어도 안전하면 통과해요", src)
         self.assertNotIn("포기하고 실패로 기록", src)
 
+    def test_threat_answer_feedback_immediate(self):
+        src = read("ui/widgets.py")
+        # 위협을 고른 즉시 정답 여부와 실제 위협을 보여준다
+        self.assertIn("learning.detect_threat(item[\"fen\"]", src)
+        self.assertIn("✓ 맞아요!", src)
+        self.assertIn("✗ 아쉬워요. 실제 위협은", src)
+        self.assertIn("고르면 맞았는지 바로 알려드려요", src)
+        # 정답을 본 뒤 답을 바꾸지 못하게 잠근다
+        self.assertIn("self.threat.setEnabled(False)", src)
+
     def test_plain_option_labels(self):
         src = read("core/learning.py")
         self.assertIn('("", "골라주세요")', src)
