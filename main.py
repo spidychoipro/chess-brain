@@ -258,10 +258,11 @@ def _main() -> int:
     if log:
         log("app-created")
     app.setApplicationName("chess-brain")
-    app.setWindowIcon(theme.icon("logo", theme.ACCENT))
     from core import config as _cfg
     _loaded = _cfg.load_config()
     theme.apply(app, _cfg.get(_loaded, "ui.theme", "default"))
+    # 아이콘은 테마 적용 뒤에 만들어야 제목 아이콘이 테마 색을 따른다.
+    app.setWindowIcon(theme.icon("logo", theme.ACCENT))
     window = MainWindow(cfg=_loaded)
     if log:
         log("window-built")

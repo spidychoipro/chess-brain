@@ -846,7 +846,7 @@ class SettingsTab(QWidget):
         return True
 
     def _persist_fields(self, mapping: dict, success_status: str = "",
-                        was_dirty: bool | None = None) -> bool:
+                        was_dirty: bool | None = None, emit_saved: bool = True) -> bool:
         """항목 하나만 즉시 저장한다(파일 선택·자동 감지용).
 
         다른 미저장 입력까지 몰래 저장하지 않도록 파일에서 다시
@@ -876,7 +876,8 @@ class SettingsTab(QWidget):
                     if self._dirty else "")
             self._set_status(success_status + note, "success")
             self._log(success_status)
-        self.config_saved.emit()
+        if emit_saved:
+            self.config_saved.emit()
         return True
 
     # -- actions ------------------------------------------------------------
@@ -888,9 +889,15 @@ class SettingsTab(QWidget):
         app = QApplication.instance()
         if app is not None:
             theme.apply(app, name)
-        # 테마는 고르는 즉시 적용·저장한다 (브라우저 선택과 같은 규칙).
+        # 테마는 고르는 즉시 적용·저장한다. config_saved를 쏘면 전 화면
+        # 새로고침(_refresh_all)이 돌아 전환이 굼떠지므로 쏘지 않는다.
         self._persist_fields({"ui.theme": name},
-                             f"테마를 '{theme.THEMES[name][0]}'로 바꿨어요.")
+                             f"테마를 '{theme.THEMES[name][0]}'로 바꿨어요.",
+                             emit_saved=False)
+        window = self.window()
+        refresh = getattr(window, "refresh_theme_chrome", None)
+        if callable(refresh):
+            refresh()
 
     def _sync_quality(self, depth):
         index = self.cb_quality.findData(depth)

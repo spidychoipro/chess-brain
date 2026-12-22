@@ -39,3 +39,40 @@ class ThemePickerTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class ProgressContrastTests(unittest.TestCase):
+    @staticmethod
+    def _lum(hex_color):
+        h = hex_color.lstrip("#")
+        rgb = [int(h[i:i + 2], 16) / 255 for i in (0, 2, 4)]
+        rgb = [c / 12.92 if c <= 0.04045 else ((c + 0.055) / 1.055) ** 2.4
+               for c in rgb]
+        return 0.2126 * rgb[0] + 0.7152 * rgb[1] + 0.0722 * rgb[2]
+
+    def _contrast(self, a, b):
+        la, lb = sorted((self._lum(a), self._lum(b)), reverse=True)
+        return (la + 0.05) / (lb + 0.05)
+
+    def test_progress_text_readable_all_themes(self):
+        from ui import theme
+        for name, (_title, pal) in theme.THEMES.items():
+            for bg_key in ("PROGRESS_BG", "ACCENT_STRONG"):
+                self.assertGreaterEqual(
+                    self._contrast(pal["PROGRESS_TEXT"], pal[bg_key]), 4.5,
+                    f"{name} progress text on {bg_key}")
+
+    def test_stylesheet_cached_and_window_colorref(self):
+        from ui import theme
+        from ui.window_style import _colorref, _is_dark
+        self.assertIs(theme.stylesheet("dracula"), theme.stylesheet("dracula"))
+        self.assertEqual(_colorref("#2e3a28"), 0x00283A2E)
+        self.assertTrue(_is_dark("#282a36"))
+        self.assertFalse(_is_dark("#f3efe4"))
+
+    def test_theme_change_skips_full_refresh(self):
+        src = (ROOT / "ui/tabs/settings.py").read_text(encoding="utf-8")
+        self.assertIn("emit_saved=False", src)
+        self.assertIn("refresh_theme_chrome", src)
+        main_src = (ROOT / "ui/main.py").read_text(encoding="utf-8")
+        self.assertIn("def refresh_theme_chrome", main_src)
