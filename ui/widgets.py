@@ -251,6 +251,7 @@ class ExploreDialog(QDialog):
 
     def __init__(self, fen: str, *, game_id: str = "", decision_id=None, source: str = "human", ply: int = 0, mistake_id=None, context_sans: str = "", original_san: str = "", engine_factory=None, parent=None):
         super().__init__(parent)
+        self.setAttribute(Qt.WA_DeleteOnClose)
         self.setWindowTitle("다른 수 둬보기")
         _fit_dialog(self, 980, 680)
         self.source = source if source in ("bot", "human") else "human"
@@ -333,12 +334,12 @@ class ExploreDialog(QDialog):
         self.btn_save_record.clicked.connect(self._save_record)
         self.btn_save_problem.clicked.connect(self._save_problem)
 
-        for widget in (self.threat, self.cause, self.confidence,
-                       self.btn_hint, self.btn_next, self.btn_retry,
-                       self.btn_explore, self.btn_context, self.btn_reveal,
-                       self.btn_confidence, self.btn_give_up):
+        for widget in (self.prediction, self.input_question,
+                       self.input_target, self.btn_compare,
+                       self.btn_save_record, self.btn_save_problem):
             widget.setMinimumWidth(0)
-        for widget in (self.threat, self.cause, self.confidence):
+        for widget in (self.prediction, self.input_question,
+                       self.input_target):
             widget.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
         side = QWidget()
         side_l = QVBoxLayout(side)
@@ -511,7 +512,7 @@ class ExploreDialog(QDialog):
             cfg = cfg_mod.load_config()
             path = engine_mod.resolve_engine_path(cfg_mod.get(cfg, "stockfish.path", ""))
             depth = max(4, min(16, int(cfg_mod.get(cfg, "stockfish.depth", 12) or 12)))
-            with engine_mod.Stockfish(path, depth) as eng:
+            with engine_mod.Stockfish(path, depth, hash_mb=64) as eng:
                 return compare_moves(eng, start_fen, original_uci=original,
                                      alternative_ucis=alt, is_cancelled=is_cancelled)
 
@@ -1598,6 +1599,7 @@ class ReviewPanel(QWidget):
 class ReviewDialog(QDialog):
     def __init__(self, items, item_type, wrong_due_seconds=600, title="복습", parent=None, practice=False):
         super().__init__(parent)
+        self.setAttribute(Qt.WA_DeleteOnClose)
         self.setWindowTitle(title)
         _fit_dialog(self, 980, 640)
         self.result_stats = {}

@@ -100,6 +100,7 @@ class ChessBoard(QWidget):
         # 노테이션 훈련용: 규칙 없이 칸만 고르는 모드, 기물 숨기기, 칸 강조.
         self._pick_mode = False
         self._hide_pieces = False
+        self._show_coords = True
         self._picks: List[int] = []
         self._glow: Optional[int] = None
         self._last_move: Optional[Tuple[int,int]] = None
@@ -252,6 +253,11 @@ class ChessBoard(QWidget):
         self._hide_pieces = on
         self.update()
 
+    def set_show_coords(self, on: bool) -> None:
+        """칸 좌표(a-h/1-8) 표시. 칸 이름 훈련에선 답이라 숨긴다."""
+        self._show_coords = bool(on)
+        self.update()
+
     def glow_square(self, sq: Optional[int]) -> None:
         """칸 하나를 파랗게 강조한다."""
         self._glow = sq
@@ -264,6 +270,12 @@ class ChessBoard(QWidget):
         """
         self._selected = sq
         self._legal_targets = self._legal_targets_for(sq)
+        self.update()
+
+    def clear_moves(self) -> None:
+        """이동 점 표시를 지운다(정답 전 노출 방지)."""
+        self._selected = None
+        self._legal_targets = []
         self.update()
 
     def _legal_targets_for(self, sq: int) -> List[int]:
@@ -402,7 +414,8 @@ class ChessBoard(QWidget):
         if self._cursor is not None and self.hasFocus():
             pen=QPen(QColor(20,20,20)); pen.setStyle(Qt.DashLine); pen.setWidthF(max(2.0,s*0.05)); p.setPen(pen); p.setBrush(Qt.NoBrush)
             p.drawRect(self._sq_rect(self._cursor).adjusted(3,3,-3,-3))
-        self._draw_coords(p, s, ox, oy)
+        if self._show_coords:
+            self._draw_coords(p, s, ox, oy)
 
         if self._hint:
             self._draw_arrow(p, self._hint[0], self._hint[1], QColor(46, 160, 90))

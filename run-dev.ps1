@@ -36,6 +36,7 @@ try {
     $distHome = Join-Path (Get-Location).Path "dist\chess-brain"
     if (Test-Path $distHome) {
         $env:CHESS_BRAIN_HOME = $distHome
+        try { $Host.UI.RawUI.WindowTitle = "chess-brain" } catch {}
         Write-Host "== 개발 실행 (데이터: dist\chess-brain 공유) =="
     } else {
         Write-Host "== 개발 실행 (데이터: 저장소 루트) =="
