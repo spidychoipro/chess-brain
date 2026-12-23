@@ -863,6 +863,7 @@ class ReviewPanel(QWidget):
             return
         item = self.queue[0]
         self._feedback = False
+        self._feedback_hides_answer = False
         self._last_uci = None
         self._hint_level = 0
         self._candidates = []
@@ -1175,7 +1176,7 @@ class ReviewPanel(QWidget):
                 else f"실패로 기록했어요. {max(1, self.wrong_due_seconds // 60)}분 뒤 다시 복습합니다.")
         self._show_feedback("포기했어요",
                             note + " 정답은 공개하지 않았습니다. 다음에 다시 만나요.",
-                            state="accent")
+                            state="accent", hide_answer=True)
 
     def _accepted(self, item):
         if self._is_learning_item(item):
@@ -1284,10 +1285,10 @@ class ReviewPanel(QWidget):
             self.attempted.add(item["id"])
             self._attempt_counts[item["id"]] = self._attempt_counts.get(item["id"], 0) + 1
             if outcome["exhausted"]:
-                # 두 번 틀리면 카드를 끝낸다. 정답을 보고, 곧 다시
-                # 만나고, 지금은 연습으로 손에 익히는 쪽이 소거법으로
-                # 맞히는 것보다 학습이 된다.
-                self._finalize_reveal(item, exhausted=True)
+                # 두 번 틀리면 카드는 끝내되 정답은 알려주지 않는다.
+                # 바로 공개하면 두 번 눌러보고 답을 받는 흐름이 돼서,
+                # 포기했을 때처럼 숨긴 채 곧 다시 만나게 한다.
+                self._finalize_exhausted(item, why)
                 return
             if outcome["free_unknown"]:
                 # 후보(상위 수)에 없는 수는 위험으로 단정하지 않는다.
@@ -1350,15 +1351,33 @@ class ReviewPanel(QWidget):
         item = self.queue[0]
         self._finalize_reveal(item)
 
-    def _finalize_reveal(self, item, exhausted=False):
+    def _finalize_exhausted(self, item, why=""):
+        # 기회를 다 써도 정답(배울 수·보드 표시·후보·탐색·재생)은
+        # 공개하지 않는다. 실패로 기록하고 곧 다시 내서, 그때 스스로
+        # 찾게 한다. 왜 틀렸는지는 말해줘야 다음 시도가 달라진다.
+        key = item["id"]
+        self.attempted.add(key)
+        if not self._is_practice(item):
+            self._apply_attempt(item, correct=False,
+                                attempts=max(1, self._attempt_counts.get(key, 1)),
+                                candidate_san=self._candidates[-1] if self._candidates else "")
+        note = ("연습 모드라 일정은 변경하지 않습니다." if self._is_practice(item)
+                else f"실패로 기록했어요. {max(1, self.wrong_due_seconds // 60)}분 뒤 다시 복습합니다.")
+        self._show_feedback(
+            "기회를 다 썼어요",
+            "\n".join(x for x in (why, note,
+                                  "정답은 공개하지 않았습니다. 다음에 다시 만나요.") if x),
+            state="accent", hide_answer=True)
+        self.btn_retry.hide()
+
+    def _finalize_reveal(self, item):
+        # 정답 공개는 사용자가 정답 보기를 직접 눌렀을 때만 한다.
         key = item["id"]
         if key not in self._exposed:
             self.revealed += 1
             if not self._is_practice(item):
-                # 기회를 다 쓴 경우는 정답을 본 게 아니라 틀린 것으로
-                # 기록한다. 일정은 둘 다 곧 다시 만나는 쪽이다.
                 self._apply_attempt(item, correct=False, attempts=max(1, self._attempt_counts.get(key, 1)),
-                                    revealed=not exhausted,
+                                    revealed=True,
                                     candidate_san=self._candidates[-1] if self._candidates else "")
         self._exposed.add(key)
         self.attempted.add(key)
@@ -1367,17 +1386,14 @@ class ReviewPanel(QWidget):
         if uci:
             self._show_played_move(item, uci)
         note = "" if self._is_practice(item) else f"{max(1, self.wrong_due_seconds // 60)}분 뒤에 다시 나와요."
-        title = (f"기회를 다 썼어요. 배울 수는 {learn_san}예요" if exhausted
-                 else f"배울 수: {learn_san}")
-        practice_note = ("다음 문제로 넘어가기 전에 다시 풀어보기로 손에 익혀도 돼요."
-                         if exhausted else "")
-        self._show_feedback(title,
-                            "\n".join(x for x in (self._reason_text(item), note, practice_note) if x),
+        self._show_feedback(f"배울 수: {learn_san}",
+                            "\n".join(x for x in (self._reason_text(item), note) if x),
                             state="accent")
         self.btn_retry.setVisible(bool(uci))
 
-    def _show_feedback(self, title, reason, state="success"):
+    def _show_feedback(self, title, reason, state="success", hide_answer=False):
         self._feedback = True
+        self._feedback_hides_answer = hide_answer
         self.board.set_interactive(False)
         self.btn_reveal.hide()
         self.btn_hint.hide()
@@ -1393,9 +1409,10 @@ class ReviewPanel(QWidget):
         self.lbl_step.setText("")
         self.lbl_prompt.clear()
         self.lbl_prompt.hide()
-        # #239: 후보는 피드백 뒤에만, 접힌 상태로 연다.
+        # #239: 후보는 피드백 뒤에만, 접힌 상태로 연다. 정답을 숨기는
+        # 피드백(포기·기회 소진)에서는 후보 목록 자체가 답이라 열지 않는다.
         item = self.queue[0] if self.queue else {}
-        candidates = self._engine_candidates(item) if item else []
+        candidates = [] if hide_answer else (self._engine_candidates(item) if item else [])
         if candidates:
             self.lbl_candidates.setText("\n".join(learning.candidate_lines(
                 item["fen"], candidates, self._learn_san(item),
@@ -1417,10 +1434,13 @@ class ReviewPanel(QWidget):
         # 키보드만으로도 이어서 풀 수 있게 포커스를 다음 문제로 옮긴다.
         self.btn_next.setFocus()
         # 피드백이 나온 뒤에야 탐색(엔진 비교)을 연다 (#286 UX-02).
-        self.btn_explore.setEnabled(True)
-        self.btn_explore.show()
+        # 정답을 숨기는 피드백에서는 탐색·재생도 답을 보여주므로 닫는다.
+        self.btn_explore.setEnabled(not hide_answer)
+        self.btn_explore.setVisible(not hide_answer)
         self.btn_explore.setToolTip("이 국면에서 다른 수를 두어보고 엔진과 비교합니다.")
-        self.replay.setVisible(self._type(self.queue[0]) == "mistake" and bool(self._target(self.queue[0])))
+        self.replay.setVisible(not hide_answer
+                               and self._type(self.queue[0]) == "mistake"
+                               and bool(self._target(self.queue[0])))
         self.btn_previous.setEnabled(False)
         self.btn_step.setEnabled(False)
         self.lbl_replay.setText("")
@@ -1461,6 +1481,10 @@ class ReviewPanel(QWidget):
         if not self.queue:
             return
         item = self.queue[0]
+        if getattr(self, "_feedback_hides_answer", False):
+            # 포기·기회 소진 피드백에서는 탐색이 곧 정답 공개다.
+            self._set_reason("정답을 공개하지 않은 문제예요. 다음에 다시 만나요.")
+            return
         if not self._feedback and item["id"] not in self._exposed:
             # 버튼이 잠겨 있어도 다른 경로로 불릴 수 있으니 여기서도 막는다.
             self._set_reason(
