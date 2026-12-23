@@ -405,7 +405,9 @@ class Stage1Pieces(_Stage):
         self.prog.state["passed"] = (covered and self.prog.correct >= self.goal
                                      and self.prog.accuracy() >= self.accuracy)
 
-    # -- 목표 + 범례 -------------------------------------------------------
+    # -- 목표 -------------------------------------------------------------
+    # 기물 글자 범례는 넣지 않는다. 문제 중엔 답이 새고, 숨겨 자리를 잡으면
+    # 빈 띠가 남고, 정답 뒤에 띄우면 보드가 밀린다. 설명은 피드백 문장이 한다.
     def _goal_card(self) -> QWidget:
         card = theme.card(flat=True)
         lay = QVBoxLayout(card)
@@ -418,31 +420,6 @@ class Stage1Pieces(_Stage):
         goal.setWordWrap(True)
         lay.addWidget(goal)
 
-        self._legend = QWidget()
-        # 숨겨도 자리를 차지하게 해서 정답 뒤 범례가 뜰 때 보드가 밀리지 않는다.
-        _sp = self._legend.sizePolicy()
-        _sp.setRetainSizeWhenHidden(True)
-        self._legend.setSizePolicy(_sp)
-        self._legend.setMinimumHeight(44)
-        strip = QHBoxLayout(self._legend)
-        strip.setContentsMargins(0, 0, 0, 0)
-        strip.setSpacing(18)
-        rows = [
-            (chess.KING, "K", "킹"),
-            (chess.QUEEN, "Q", "퀸"),
-            (chess.ROOK, "R", "룩"),
-            (chess.BISHOP, "B", "비숍"),
-            (chess.KNIGHT, "N", "나이트"),
-            (chess.PAWN, "(없음)", "폰"),
-        ]
-        for pt, letter, name in rows:
-            cell = QVBoxLayout()
-            cell.setSpacing(0)
-            cell.addWidget(glyph_label(pt, 22), 0, Qt.AlignHCenter)
-            cell.addWidget(theme.label(f"{letter} {name}", role="caption"), 0, Qt.AlignHCenter)
-            strip.addLayout(cell)
-        strip.addStretch(1)
-        lay.addWidget(self._legend)
         return card
 
     # -- 레벨 --------------------------------------------------------------
@@ -526,8 +503,6 @@ class Stage1Pieces(_Stage):
         theme.set_state(self.lbl_fb, "muted")
         self.lbl_level.setText(self._level_text())
 
-        # 범례는 답지라 문제 푸는 동안 숨긴다. 정답 뒤에만 보여준다.
-        self._legend.hide()
         self._last_id = self._next_id()
         self._kind, str_piece = self._last_id.split(":", 1)
         self._piece = int(str_piece)
@@ -591,7 +566,6 @@ class Stage1Pieces(_Stage):
 
     def _finish(self, ok: bool, msg: str) -> None:
         self._answered = True
-        self._legend.show()
         self.board.show_moves(self._piece_sq)
         self._record(ok, self._last_id)
         if not ok:
