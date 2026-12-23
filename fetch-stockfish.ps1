@@ -1,4 +1,4 @@
-# 공식 Stockfish 포터블 빌드를 engines\stockfish 에 받는다. (무료, GPLv3)
+﻿# 공식 Stockfish 포터블 빌드를 engines\stockfish 에 받는다. (무료, GPLv3)
 # 빌드/실행에 인터넷은 필요 없다. 이 스크립트는 엔진이 없을 때만 한 번 돌리면 된다.
 $ErrorActionPreference = "Stop"
 $OutputEncoding = [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
