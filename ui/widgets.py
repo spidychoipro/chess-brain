@@ -183,40 +183,44 @@ def _fit_dialog(dialog, preferred_w: int, preferred_h: int) -> None:
 
 
 COMPARE_BASIS_TEXT = (
-    "비교 기준: 탐색을 시작한 국면에서 둔 수끼리 비교해요. "
-    "평가는 시작 국면 차례인 쪽 기준 폰 단위라 +면 그쪽에 유리해요."
+    "숫자가 클수록 처음 차례였던 쪽에 유리해요. "
+    "1이면 폰 1개쯤 앞선다는 뜻이에요."
 )
 
 
+def _eval_words(value) -> str:
+    if value >= 0.5:
+        return "유리해요"
+    if value <= -0.5:
+        return "불리해요"
+    return "비슷해요"
+
+
 def compare_summary_line(result) -> str:
-    """숫자 나열 앞에 붙는 한 줄 해석 (#286 UX-17)."""
+    """숫자 앞에 붙는 쉬운 한 줄 결론."""
     result = result or {}
     best = result.get("best")
     if not best:
         return ""
     others = []
     if result.get("original"):
-        others.append(("원래 수", result["original"]))
-    others += [("대안 수", item) for item in result.get("alternatives") or []]
-    # 최선수와 같은 수는 비교 대상에서 뺀다.
+        others.append(("실전에서 둔 수", result["original"]))
+    others += [("내가 둬본 수", item) for item in result.get("alternatives") or []]
     others = [(label, item) for label, item in others
               if item.get("uci") != best.get("uci")]
     if not others:
-        return f"한 줄 해석: 엔진 최선수는 {best['san']}예요 (평가 {best['eval']:+.2f}폰)."
+        return f"엔진이 고른 가장 좋은 수는 {best['san']}예요."
     label, item = max(others, key=lambda pair: pair[1].get("eval", 0))
     diff = float(best["eval"]) - float(item["eval"])
     if diff <= 0.25:
-        return (f"한 줄 해석: {label} {item['san']}도 최선수 {best['san']}와 "
-                f"거의 비슷해요 (평가 차이 {diff:.2f}폰).")
-    return (f"한 줄 해석: 최선수 {best['san']}가 {label} {item['san']}보다 "
-            f"{diff:.2f}폰 좋아요.")
+        return (f"{label} {item['san']}도 가장 좋은 수 {best['san']}와 "
+                f"거의 비슷해요. 그대로 둬도 돼요.")
+    return (f"가장 좋은 수 {best['san']}가 {label} {item['san']}보다 "
+            f"폰 {diff:.1f}개쯤 좋아요.")
 
 
 def format_compare_lines(result) -> list:
-    """원래 수/최선수/대안의 평가·응수·기물·위협·킹 안전을 함께 표시 (#185).
-
-    맨 앞에 비교 기준과 한 줄 해석을 붙여 숫자만 나열되지 않게 한다 (#286 UX-17).
-    """
+    """실전 수/가장 좋은 수/내가 둬본 수를 쉬운 말로 비교한다."""
     result = result or {}
     lines = [COMPARE_BASIS_TEXT]
     summary = compare_summary_line(result)
@@ -224,23 +228,23 @@ def format_compare_lines(result) -> list:
         lines.append(summary)
 
     def line(label, item):
-        safety = item.get("king_safety") or {}
-        zone = safety.get("zone_attacked", 0)
-        delta = item.get("king_zone_attacked_delta", 0)
-        check = ", 체크" if item.get("gives_check") else ""
-        return (
-            f"{label} {item['san']}: 평가 {item['eval']:+.2f}폰, 상대 응수 {item.get('reply_san') or '-'}, "
-            f"기물 손익 {item.get('material_delta', 0):+d}점, 위협 {item.get('threats', 0)}"
-            f"(상대 위협 {item.get('opponent_threats', 0)}), "
-            f"킹 주변 공격 칸 {zone}({delta:+d}), 폰 방패 {safety.get('pawn_shield', 0)}{check}"
-        )
+        parts = [f"{label} {item['san']} — {item['eval']:+.2f} ({_eval_words(item['eval'])})"]
+        if item.get("reply_san"):
+            parts.append(f"상대는 보통 {item['reply_san']}로 응수해요")
+        delta = item.get("material_delta", 0)
+        if delta:
+            parts.append(f"기물을 {abs(delta)}점 {'얻어요' if delta > 0 else '잃어요'}")
+        if item.get("gives_check"):
+            parts.append("체크예요")
+        return ", ".join(parts)
 
-    for label, key in (("원래 수", "original"), ("최선수", "best")):
+    for label, key in (("실전에서 둔 수", "original"),
+                       ("가장 좋은 수", "best")):
         item = result.get(key)
         if item:
             lines.append(line(label, item))
     for item in result.get("alternatives") or []:
-        lines.append(line("대안 수", item))
+        lines.append(line("내가 둬본 수", item))
     if len(lines) == 1:
         return []
     return lines
@@ -281,7 +285,7 @@ class ExploreDialog(QDialog):
         self.board.illegalMove.connect(self._on_illegal)
         self.board.moveWarning.connect(self._on_warning)
 
-        self.lbl_info = theme.label("탐색 전에 예측을 먼저 고르세요. 고르기 전에는 수를 둘 수 없습니다.", role="muted")
+        self.lbl_info = theme.label("엔진 답을 보기 전에 내 생각을 먼저 정하면 더 잘 남아요.", role="muted")
         self.lbl_info.setWordWrap(True)
         self.lbl_status = theme.label("", role="small")
         self.lbl_status.setWordWrap(True)
@@ -289,15 +293,15 @@ class ExploreDialog(QDialog):
         self.lbl_illegal.setWordWrap(True)
 
         self.prediction = QComboBox()
-        self.prediction.addItem("예측을 고르세요", None)
-        self.prediction.addItem("좋음", "good")
-        self.prediction.addItem("나쁨", "bad")
-        self.prediction.addItem("모르겠음", "unsure")
+        self.prediction.addItem("예측 고르기", None)
+        self.prediction.addItem("좋을 것 같아요", "good")
+        self.prediction.addItem("나쁠 것 같아요", "bad")
+        self.prediction.addItem("모르겠어요", "unsure")
 
         self.input_question = QLineEdit()
-        self.input_question.setPlaceholderText("탐색 질문 (예: 이 수를 두면 퀸이 잡히나?)")
+        self.input_question.setPlaceholderText("예: 이 수를 두면 퀸이 잡히나? (안 써도 돼요)")
 
-        self.btn_flip = QPushButton("보드 방향 전환")
+        self.btn_flip = QPushButton("보드 뒤집기")
         self.btn_flip.setProperty("variant", "ghost")
         self.btn_flip.setToolTip("보드를 반대쪽에서 봅니다. 수를 둘 때는 방향이 저절로 바뀌지 않아요.")
         self.btn_flip.clicked.connect(self._flip_board)
@@ -313,20 +317,21 @@ class ExploreDialog(QDialog):
         self.btn_fen.toggled.connect(self._toggle_fen)
         self.btn_undo = QPushButton("되돌리기")
         self.btn_redo = QPushButton("다시 두기")
-        self.btn_reset = QPushButton("원래 국면")
-        self.btn_compare = QPushButton("예측 고정하고 엔진 비교 보기")
+        self.btn_reset = QPushButton("처음으로")
+        self.btn_compare = QPushButton("엔진 비교 보기")
+        self.btn_compare.setProperty("variant", "primary")
         self.btn_compare.clicked.connect(self._run_compare)
         self.btn_cancel_compare = QPushButton("비교 취소")
         self.btn_cancel_compare.clicked.connect(self._cancel_compare)
         self.btn_cancel_compare.hide()
-        self.lbl_compare = theme.label("비교 결과는 예측을 고른 뒤에만 보여줍니다.", role="small")
+        self.lbl_compare = theme.label("수를 둔 뒤 눌러보세요. 실전 수와 내가 둔 수를 비교해 줘요.", role="small")
         self.lbl_compare.setWordWrap(True)
         self.btn_save_record = QPushButton("탐색 기록 저장")
-        self.btn_save_record.setProperty("variant", "primary")
-        self.lbl_problem = theme.label("현재 국면을 훈련 문제로 저장 (정답 수)", role="small")
+        self.btn_save_record.setProperty("variant", "ghost")
+        self.lbl_problem = theme.label("지금 국면을 나중에 풀 문제로 저장", role="small")
         self.input_target = QLineEdit()
-        self.input_target.setPlaceholderText("예: Nf3 (지금 둘 정답 수)")
-        self.btn_save_problem = QPushButton("훈련 문제로 저장")
+        self.input_target.setPlaceholderText("정답 수 예: Nf3")
+        self.btn_save_problem = QPushButton("문제로 저장")
 
         self.btn_undo.clicked.connect(self._undo)
         self.btn_redo.clicked.connect(self._redo)
@@ -345,32 +350,45 @@ class ExploreDialog(QDialog):
         side_l = QVBoxLayout(side)
         side_l.setContentsMargins(8, 0, 8, 0)
         side_l.setSpacing(10)
-        side_l.addWidget(theme.label("탐색", role="h2"))
+        side_l.addWidget(theme.label("다른 수 둬보기", role="h2"))
+        side_l.addWidget(theme.label("궁금한 수를 보드에서 직접 둬보세요.", role="muted"))
+        side_l.addWidget(theme.label("1 · 먼저 예측해 보세요", role="h3"))
         side_l.addWidget(self.lbl_info)
-        row = QHBoxLayout()
-        row.addWidget(QLabel("내 예측"))
-        row.addWidget(self.prediction, 1)
-        side_l.addLayout(row)
-        side_l.addWidget(QLabel("탐색 질문"))
-        side_l.addWidget(self.input_question)
+        side_l.addWidget(self.prediction)
+        side_l.addWidget(theme.label("2 · 보드에서 수를 둬보세요", role="h3"))
         side_l.addWidget(self.lbl_status)
-        side_l.addWidget(self.btn_flip, 0, Qt.AlignLeft)
-        side_l.addWidget(self.btn_fen, 0, Qt.AlignLeft)
-        side_l.addWidget(self.lbl_fen)
         side_l.addWidget(self.lbl_illegal)
         btns = QHBoxLayout()
         btns.addWidget(self.btn_undo)
         btns.addWidget(self.btn_redo)
         btns.addWidget(self.btn_reset)
         side_l.addLayout(btns)
+        side_l.addWidget(theme.label("3 · 엔진은 뭐라 하는지 보세요", role="h3"))
         side_l.addWidget(self.btn_compare)
         side_l.addWidget(self.btn_cancel_compare)
         side_l.addWidget(self.lbl_compare)
-        side_l.addWidget(self.btn_save_record)
-        side_l.addSpacing(8)
-        side_l.addWidget(self.lbl_problem)
-        side_l.addWidget(self.input_target)
-        side_l.addWidget(self.btn_save_problem)
+        # 처음 보는 사람이 헤매지 않게, 나머지는 접어 둔다.
+        self.btn_more = QPushButton("더보기 ▾")
+        self.btn_more.setProperty("variant", "ghost")
+        self.btn_more.setCheckable(True)
+        side_l.addWidget(self.btn_more, 0, Qt.AlignLeft)
+        self.more_widget = QWidget()
+        more_l = QVBoxLayout(self.more_widget)
+        more_l.setContentsMargins(0, 0, 0, 0)
+        more_l.setSpacing(10)
+        more_l.addWidget(QLabel("메모 (선택)"))
+        more_l.addWidget(self.input_question)
+        more_l.addWidget(self.btn_flip, 0, Qt.AlignLeft)
+        more_l.addWidget(self.btn_fen, 0, Qt.AlignLeft)
+        more_l.addWidget(self.lbl_fen)
+        more_l.addWidget(self.btn_save_record)
+        more_l.addSpacing(8)
+        more_l.addWidget(self.lbl_problem)
+        more_l.addWidget(self.input_target)
+        more_l.addWidget(self.btn_save_problem)
+        self.more_widget.hide()
+        self.btn_more.toggled.connect(self._toggle_more)
+        side_l.addWidget(self.more_widget)
         side_l.addStretch(1)
         # 작은 창에서는 사이드 패널이 스크롤돼 겹치지 않는다 (#194).
         scroll = QScrollArea()
@@ -398,6 +416,10 @@ class ExploreDialog(QDialog):
         self.btn_undo.setEnabled(self.state.can_undo())
         self.btn_redo.setEnabled(self.state.can_redo())
 
+    def _toggle_more(self, on):
+        self.more_widget.setVisible(bool(on))
+        self.btn_more.setText("더보기 접기 ▴" if on else "더보기 ▾")
+
     def _toggle_fen(self, on):
         self.lbl_fen.setVisible(bool(on))
         self.btn_fen.setText("국면 코드(FEN) 접기 ▴" if on else "국면 코드(FEN) 보기 ▾")
@@ -417,7 +439,7 @@ class ExploreDialog(QDialog):
         """상태가 바뀌면 이전 비교는 stale이므로 버린다 (#185)."""
         self._compare_generation += 1
         self.compare_result = None
-        self.lbl_compare.setText("국면이 바뀌어 이전 비교 결과를 버렸습니다. 다시 비교해 보세요.")
+        self.lbl_compare.setText("수가 바뀌어서 이전 결과를 버렸어요. 다시 눌러보세요.")
 
     def _on_illegal(self, reason: str):
         self.lbl_illegal.setText(reason)
@@ -434,7 +456,7 @@ class ExploreDialog(QDialog):
     def _require_prediction(self) -> bool:
         if self._chosen_prediction():
             return True
-        self.lbl_info.setText("먼저 예측(좋음/나쁨/모르겠음)을 의식적으로 골라주세요. 그 뒤에 탐색과 비교가 열립니다.")
+        self.lbl_info.setText("먼저 위에서 예측을 골라주세요. 그다음 수를 둘 수 있어요.")
         self.prediction.setFocus()
         return False
 
@@ -525,14 +547,14 @@ class ExploreDialog(QDialog):
         worker.ended.connect(lambda _state, g=generation: self._on_compare_ended(g))
         self.btn_compare.setEnabled(False)
         self.btn_cancel_compare.show()
-        self.lbl_compare.setText("[엔진] 비교 중… 취소할 수 있습니다.")
+        self.lbl_compare.setText("엔진이 보는 중이에요…")
         worker.start()
 
     def _cancel_compare(self):
         self._compare_generation += 1
         if self._compare_worker is not None and self._compare_worker.isRunning():
             self._compare_worker.requestInterruption()
-        self.lbl_compare.setText("[엔진] 비교를 취소했습니다.")
+        self.lbl_compare.setText("비교를 취소했어요.")
         # 워커가 끝날 때까지 비교 버튼은 비활성으로 둔다(ended에서 복원).
         if self._compare_worker is None or not self._compare_worker.isRunning():
             self.btn_compare.setEnabled(True)
@@ -543,12 +565,12 @@ class ExploreDialog(QDialog):
             return  # stale: 그 사이 국면이 바뀌었거나 취소됨
         self.compare_result = result
         lines = format_compare_lines(result)
-        self.lbl_compare.setText("[엔진] " + ("\n".join(lines) if lines else "비교할 수가 없습니다."))
+        self.lbl_compare.setText("\n".join(lines) if lines else "먼저 보드에서 수를 하나 둬보세요.")
 
     def _on_compare_failed(self, message, generation):
         if generation != self._compare_generation:
             return
-        self.lbl_compare.setText(f"[엔진] 비교를 실행하지 못했습니다: {message}")
+        self.lbl_compare.setText(f"엔진 비교를 못 했어요: {message}")
 
     def _on_compare_ended(self, generation):
         self.btn_compare.setEnabled(True)
