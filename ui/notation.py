@@ -418,7 +418,9 @@ class Stage1Pieces(_Stage):
         goal.setWordWrap(True)
         lay.addWidget(goal)
 
-        strip = QHBoxLayout()
+        self._legend = QWidget()
+        strip = QHBoxLayout(self._legend)
+        strip.setContentsMargins(0, 0, 0, 0)
         strip.setSpacing(18)
         rows = [
             (chess.KING, "K", "킹"),
@@ -435,7 +437,7 @@ class Stage1Pieces(_Stage):
             cell.addWidget(theme.label(f"{letter} {name}", role="caption"), 0, Qt.AlignHCenter)
             strip.addLayout(cell)
         strip.addStretch(1)
-        lay.addLayout(strip)
+        lay.addWidget(self._legend)
         return card
 
     # -- 레벨 --------------------------------------------------------------
@@ -502,6 +504,7 @@ class Stage1Pieces(_Stage):
     def _setup_board(self) -> None:
         """빈 보드에 목표 기물 하나만 두고, 갈 수 있는 칸을 점으로 보여준다."""
         sq = chess.parse_square("d2" if self._piece == chess.PAWN else "d4")
+        self._piece_sq = sq
         b = chess.Board(None)  # 빈 보드
         b.set_piece_at(sq, chess.Piece(self._piece, chess.WHITE))
         b.turn = chess.WHITE
@@ -518,6 +521,8 @@ class Stage1Pieces(_Stage):
         theme.set_state(self.lbl_fb, "muted")
         self.lbl_level.setText(self._level_text())
 
+        # 범례는 답지라 문제 푸는 동안 숨긴다. 정답 뒤에만 보여준다.
+        self._legend.hide()
         self._last_id = self._next_id()
         self._kind, str_piece = self._last_id.split(":", 1)
         self._piece = int(str_piece)
@@ -541,9 +546,9 @@ class Stage1Pieces(_Stage):
         else:
             self.lbl_q.setText("보드에서 이 기물의 글자는?")
             self.board.set_hide_pieces(False)
-            self.lbl_board.setText(
-                "보드: 이 기물이 갈 수 있는 칸을 점으로 표시했어. 글자를 떠올려봐."
-            )
+            # 이동 점도 답을 알려주므로 정답 뒤에만 보여준다.
+            self.board.clear_moves()
+            self.lbl_board.setText("기물을 보고 글자를 떠올려봐.")
             opts = list(_ANSWER_LETTERS)
             if self._level() >= 2:
                 opts.append("(없음)")
@@ -581,6 +586,8 @@ class Stage1Pieces(_Stage):
 
     def _finish(self, ok: bool, msg: str) -> None:
         self._answered = True
+        self._legend.show()
+        self.board.show_moves(self._piece_sq)
         self._record(ok, self._last_id)
         if not ok:
             # 틀린 건 잠깐 뒤에 다시 나오게 큐에 되돌린다.
@@ -709,6 +716,7 @@ class Stage2Squares(_Stage):
         # 기물이 있으면 산만하다는 지적이 있어서 빈 보드로 칸만 본다.
         self.board.set_position("8/8/8/8/8/8/8/8 w - - 0 1")
         self.board.set_pick_mode(True)
+        self.board.set_show_coords(False)  # 좌표가 곧 답이다
 
         names = stage2_targets(self._level())
         self._target = chess.parse_square(random.choice(names))
@@ -771,6 +779,7 @@ class Stage2Squares(_Stage):
 
     def _finish(self, ok: bool, msg: str) -> None:
         self._answered = True
+        self.board.set_show_coords(True)
         self._record(ok and self._hint_i == 0, self._last_id)
         if ok and self._hint_i:
             msg += " · 힌트 사용: 통과 점수에는 포함하지 않아요"
@@ -1112,6 +1121,7 @@ class Stage4Blind(_Stage):
             self._finish_line()
             return
         self.board.set_position(st["fen"], flipped=False)
+        self.board.set_show_coords(False)
         self.lbl_q.setText(
             f"{self.idx + 1}번째 수:   {st['san']}   → 어느 칸에서 어느 칸으로?"
         )
@@ -1122,6 +1132,7 @@ class Stage4Blind(_Stage):
         self.board.set_hide_pieces(not self.cb_show.isChecked())
 
     def _finish_line(self) -> None:
+        self.board.set_show_coords(True)
         self.board.set_hide_pieces(False)
         b = chess.Board()
         for st in self.steps:
@@ -1139,6 +1150,7 @@ class Stage4Blind(_Stage):
             return
         if frm == st["from"] and to == st["to"]:
             self.board.clear_picks()
+            self.board.set_show_coords(True)
             self.board.show_hint(chess.Move(frm, to).uci())
             self.lbl_fb.setText(f"정답!   {st['san']} = {chev(st['from'])} → {chev(st['to'])}")
             theme.set_state(self.lbl_fb, "success")
@@ -1170,6 +1182,7 @@ class Stage4Blind(_Stage):
         from ui.widgets import _uci_of
 
         uci = _uci_of(st["fen"], st["san"])
+        self.board.set_show_coords(True)
         if uci:
             self.board.show_hint(uci)
         self.board.set_pick_mode(False)
@@ -1204,6 +1217,7 @@ _STAGES = [
 class NotationDialog(QDialog):
     def __init__(self, parent=None):
         super().__init__(parent)
+        self.setAttribute(Qt.WA_DeleteOnClose)
         self.setWindowTitle("기보 읽기 배우기")
         self.setMinimumSize(880, 600)
 

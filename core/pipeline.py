@@ -1719,7 +1719,9 @@ def _audit_screening_queue(cfg, on_progress=None, is_cancelled=None, *, max_seco
     workers = engine_mod.clamp_workers(workers_cfg)
     started = time.monotonic(); audited = 0; missed = 0
     _note(on_progress, "놓친 실수 감사 중 (뒤에서 천천히 확정 분석)...")
-    with engine_mod.Stockfish(sf_path, depth, threads=1, hash_mb=hash_mb) as sf:
+    # 본 엔진은 풀 가동 중 놀므로 Hash를 작게 잡아 중복 상주를 줄인다.
+    main_hash = 16 if workers > 1 else hash_mb
+    with engine_mod.Stockfish(sf_path, depth, threads=1, hash_mb=main_hash) as sf:
         pool = _EnginePool(sf, sf_path, depth, hash_mb, workers, screening=False)
         try:
             while time.monotonic() - started < max_seconds:
@@ -1917,8 +1919,9 @@ def _analyze_mistakes_impl(
     if any(gr["text"] is None and not gr.get("lazy_pgn") and not gr["file_id"].startswith("local:") for gr in groups):
         service = drive.build_service()
     try:
+        main_hash = 16 if workers > 1 else hash_mb
         with engine_mod.Stockfish(
-            sf_path, depth, threads=threads or None, hash_mb=hash_mb
+            sf_path, depth, threads=threads or None, hash_mb=main_hash
         ) as sf:
             pool = _EnginePool(sf, sf_path, depth, hash_mb, workers,
                                screening=screening, screen_depth=screen_depth,

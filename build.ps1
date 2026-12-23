@@ -208,6 +208,10 @@ if ($saved.Count -gt 0) {
     Write-Host "== 설정/DB 백업: $keep =="
 }
 
+# exe 아이콘을 현재 테마 색으로 재생성 (옛 파란 .ico 방지)
+& $py tools\make_icon.py
+if ($LASTEXITCODE -ne 0) { throw "아이콘 재생성 실패" }
+
 Write-Host "== PyInstaller 확인 완료 =="
 
 # 복원은 조용히 실패하면 안 된다 (#221). 잠금이 풀릴 때까지 몇 번 재시도하고,
