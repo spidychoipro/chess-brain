@@ -285,6 +285,7 @@ QFrame#Card[state="primary"] {{
 QLabel[role="h1"] {{ font-size: 26px; font-weight: 700; }}
 QLabel[role="stat"] {{ font-size: 26px; font-weight: 700; }}
 QLabel[role="h2"] {{ font-size: 17px; font-weight: 700; }}
+QLabel[role="h3"] {{ font-size: 14px; font-weight: 700; }}
 QLabel[role="muted"] {{ color: {MUTED}; }}
 QLabel[role="small"] {{ color: {MUTED}; font-size: 12px; }}
 QLabel[role="big"] {{ font-size: 34px; font-weight: 700; }}
