@@ -597,6 +597,9 @@ class Stage1Pieces(_Stage):
         self.btn_next.setEnabled(True)
         if ok:
             self.btn_next.setFocus()
+        # 답을 고르면 피드백만 잠깐 보여주고 자동으로 다음 문제로 넘어간다.
+        # 틀렸을 땐 설명 읽을 시간을 더 준다. '다음' 버튼으로 바로 넘길 수도 있다.
+        self._advance_timer.start(1200 if ok else 3000)
 
     def start(self) -> None:
         self._advance_timer.stop()
@@ -789,6 +792,9 @@ class Stage2Squares(_Stage):
         self.btn_next.setEnabled(True)
         if ok:
             self.btn_next.setFocus()
+        # 답을 고르면 피드백만 잠깐 보여주고 자동으로 다음 문제로 넘어간다.
+        # 틀렸을 땐 설명 읽을 시간을 더 준다. '다음' 버튼으로 바로 넘길 수도 있다.
+        self._advance_timer.start(1200 if ok else 3000)
 
     def start(self) -> None:
         self._advance_timer.stop()
@@ -951,6 +957,7 @@ class Stage3Read(_Stage):
             theme.set_state(self.lbl_fb, "success")
             self._record(True, item_id(item))
             self.btn_next.show()
+            self._timer.start(1400)  # 정답이면 자동으로 다음 문제
             return
         self._wrong_streak += 1
         if self._last_uci:
@@ -1159,6 +1166,7 @@ class Stage4Blind(_Stage):
             self.btn_reveal.setEnabled(False)
             self.btn_hint.setEnabled(False)
             self.btn_next.show()
+            self._timer.start(1400)  # 정답이면 자동으로 다음 수
             return
         self._wrong_streak += 1
         self.board.clear_picks()
@@ -1214,6 +1222,83 @@ _STAGES = [
 ]
 
 
+class _IntroPage(QWidget):
+    """기보를 하나도 모르는 사람용 첫 소개. 문제 전에 이것만 읽으면 된다."""
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.on_start = None  # NotationDialog가 연결한다
+
+        title = theme.label("기보가 뭔가요?", role="h1")
+        lead = theme.label(
+            "기보는 대국을 글자로 적어 둔 기록이에요. "
+            "예를 들어 Nf3 한 단어가 '나이트를 f3 칸으로 옮겼다'는 뜻이에요. "
+            "이걸 읽을 수 있으면 다른 사람 대국도, 내 실수도 글자만 보고 따라갈 수 있어요.",
+            role="small",
+        )
+        lead.setWordWrap(True)
+
+        def card(heading, lines):
+            box = theme.card(flat=True)
+            lay = QVBoxLayout(box)
+            lay.setContentsMargins(12, 10, 12, 10)
+            lay.setSpacing(4)
+            lay.addWidget(theme.label(heading, role="caption"))
+            for line in lines:
+                lbl = theme.label(line, role="small")
+                lbl.setWordWrap(True)
+                lay.addWidget(lbl)
+            return box
+
+        left = QVBoxLayout()
+        left.setSpacing(8)
+        left.addWidget(card("읽는 순서: 기물 글자 + 도착 칸", [
+            "Nf3 = 나이트(N)가 f3 칸으로",
+            "e4 = 폰이 e4 칸으로 (폰만 글자가 없어요)",
+            "Qxh5 = 퀸(Q)이 h5 칸의 기물을 잡음 (x = 잡기)",
+            "뒤에 + 가 붙으면 체크, # 이면 체크메이트예요.",
+        ]))
+        left.addWidget(card("칸 이름: 글자 먼저, 숫자 다음", [
+            "세로줄은 왼쪽부터 a b c d e f g h, 가로줄은 아래부터 1 2 3 … 8 이에요.",
+            "그래서 e4는 e 세로줄의 4번째 칸이에요. 백 쪽에서 본 기준이에요.",
+        ]))
+        left.addStretch(1)
+
+        piece_lines = []
+        for pt, letter, name in [
+            (chess.KING, "K", "킹"), (chess.QUEEN, "Q", "퀸"),
+            (chess.ROOK, "R", "룩"), (chess.BISHOP, "B", "비숍"),
+            (chess.KNIGHT, "N", "나이트"), (chess.PAWN, "(없음)", "폰"),
+        ]:
+            piece_lines.append(f"{_GLYPH[pt]}  {letter} = {name}")
+        piece_lines.append("나이트는 Knight인데 K는 킹이 써서 N을 써요.")
+        right = QVBoxLayout()
+        right.setSpacing(8)
+        right.addWidget(card("기물 글자 (영어 이름 첫 글자)", piece_lines))
+        right.addWidget(card("여기서 배우는 순서", [
+            "1단계 기물 글자 → 2단계 칸 이름 → 3단계 수 읽기 → 4단계 머릿속 보드",
+            "하나도 몰라도 1단계부터 하면 돼요. 틀린 건 다시 나와요.",
+        ]))
+        right.addStretch(1)
+
+        body = QHBoxLayout()
+        body.setSpacing(12)
+        body.addLayout(left, 1)
+        body.addLayout(right, 1)
+
+        self.btn_start = QPushButton("1단계부터 시작하기 ▶")
+        self.btn_start.setProperty("variant", "primary")
+        self.btn_start.clicked.connect(lambda: self.on_start and self.on_start())
+
+        root = QVBoxLayout(self)
+        root.setContentsMargins(4, 4, 4, 4)
+        root.setSpacing(10)
+        root.addWidget(title)
+        root.addWidget(lead)
+        root.addLayout(body, 1)
+        root.addWidget(self.btn_start, 0, Qt.AlignLeft)
+
+
 class NotationDialog(QDialog):
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -1225,8 +1310,17 @@ class NotationDialog(QDialog):
         self.pages: List[_Stage] = []
         self.buttons: List[QPushButton] = []
 
+        # 소개 페이지는 단계들 앞에 둔다(stack 0번, 단계는 1번부터).
+        self.intro = _IntroPage()
+        self.intro.on_start = lambda: self.goto(self._first_unpassed(), force=True)
+        self.stack.addWidget(self.intro)
+
         nav = QHBoxLayout()
         nav.setSpacing(8)
+        self.btn_intro = QPushButton("처음 소개")
+        self.btn_intro.setCheckable(True)
+        self.btn_intro.clicked.connect(self.show_intro)
+        nav.addWidget(self.btn_intro)
         for i, (name, cls) in enumerate(_STAGES):
             btn = QPushButton(name)
             btn.setCheckable(True)
@@ -1239,7 +1333,7 @@ class NotationDialog(QDialog):
         nav.addStretch(1)
         self.btn_restart = QPushButton("다시")
         self.btn_restart.setProperty("variant", "ghost")
-        self.btn_restart.clicked.connect(lambda: self.pages[self.stack.currentIndex()].start())
+        self.btn_restart.clicked.connect(self._restart_current)
         nav.addWidget(self.btn_restart)
 
         # 제목은 창 제목줄에 있으니 본문에 또 쓰지 않는다. 스크롤 없이
@@ -1252,7 +1346,11 @@ class NotationDialog(QDialog):
 
         self.resize(1040, 760)
         self._refresh_buttons()
-        self.goto(self._first_unpassed(), force=True)
+        # 한 번도 푼 적 없으면 소개부터, 아니면 하던 단계로 바로 간다.
+        if all(not (page.prog and page.prog.total) for page in self.pages):
+            self.show_intro()
+        else:
+            self.goto(self._first_unpassed(), force=True)
 
     def sizeHint(self):
         # 스크롤 없이 한 화면에 들어가는 크기.
@@ -1306,8 +1404,23 @@ class NotationDialog(QDialog):
             )
             if ans != QMessageBox.Yes:
                 return
-        self.stack.setCurrentIndex(idx)
+        self.stack.setCurrentIndex(idx + 1)  # 0번은 소개 페이지
+        self.btn_intro.setChecked(False)
+        self.btn_restart.setEnabled(True)
         for i, btn in enumerate(self.buttons):
             btn.setChecked(i == idx)
         self.pages[idx].start()
         self._refresh_buttons()
+
+    def show_intro(self) -> None:
+        self.stack.setCurrentIndex(0)
+        self.btn_intro.setChecked(True)
+        self.btn_restart.setEnabled(False)
+        for btn in self.buttons:
+            btn.setChecked(False)
+        self._refresh_buttons()
+
+    def _restart_current(self) -> None:
+        idx = self.stack.currentIndex() - 1
+        if 0 <= idx < len(self.pages):
+            self.pages[idx].start()
