@@ -24,6 +24,21 @@ def _uci_of(fen: str, san: str) -> Optional[str]:
         return None
 
 
+def _move_path(fen: str, san: str) -> str:
+    """SAN만으로는 어느 칸에서 어느 칸으로 갔는지 모른다.
+
+    기보를 아직 못 읽는 사람도 카드에서 바로 볼 수 있게
+    'g1→f3'처럼 출발·도착 칸을 붙인다.
+    """
+    uci = _uci_of(fen, san)
+    return f"{uci[:2]}→{uci[2:4]}" if uci else ""
+
+
+def _san_with_path(fen: str, san: str) -> str:
+    path = _move_path(fen, san)
+    return f"{san} ({path})" if san and path else (san or "")
+
+
 def _last_context_san(context_sans: str) -> str:
     """이전 기보 문자열에서 상대가 방금 둔 수만 꺼낸다.
 
@@ -687,6 +702,9 @@ class ReviewPanel(QWidget):
         self._wrong_sans = []
         self._wrong_count = 0
         self._free_unknown_used = False
+        # 두 번 틀리면 바로 답을 주지도, 영영 숨기지도 않는다.
+        # 힌트를 주고 마지막 한 번을 더 준 뒤에야 공개한다.
+        self._hint_round = False
         self._empty = False
         # 1단계 판정(맞아요/아쉬워요)은 확인용이라 잠깐만 남긴다.
         self._threat_verdict = ""
@@ -898,6 +916,7 @@ class ReviewPanel(QWidget):
         self._wrong_sans = []
         self._wrong_count = 0
         self._free_unknown_used = False
+        self._hint_round = False
         self._threat_verdict = ""
         self._verdict_timer.stop()
         self._item_started_at = time.monotonic()
@@ -915,7 +934,7 @@ class ReviewPanel(QWidget):
         if last_san:
             turn_text += f" 상대는 방금 {last_san}를 뒀어요."
         if item["id"] not in self._exposed:
-            turn_text += " 기회는 두 번이에요."
+            turn_text += " 기회는 두 번, 그다음엔 힌트 보고 한 번 더예요."
         self.lbl_turn.setText(turn_text)
         self.lbl_turn.show()
         self.lbl_prompt.show()
@@ -1105,7 +1124,7 @@ class ReviewPanel(QWidget):
         # 다음 버튼이 있는 단계가 아니다. 보드에서 직접 두면 바로
         # 넘어간다는 것을 여기서 분명히 말한다 (안내가 없어 멈춘 사례).
         self.lbl_turn.setText(
-            "보드에서 기물을 눌러 두세요. 못 찾으면 아래 버튼을 누르세요. 기회는 두 번이에요.")
+            "보드에서 기물을 눌러 두세요. 못 찾으면 아래 버튼을 누르세요. 기회는 두 번, 그다음엔 힌트 보고 한 번 더예요.")
         self.btn_skip_move.show()
         if chosen == actual:
             verdict, state = f"✓ 맞아요! {actual_label}", "success"
@@ -1306,11 +1325,16 @@ class ReviewPanel(QWidget):
             self._candidates.append(san)
             self.attempted.add(item["id"])
             self._attempt_counts[item["id"]] = self._attempt_counts.get(item["id"], 0) + 1
+            if outcome["exhausted"] and not self._hint_round:
+                # 두 번 틀렸다고 바로 답을 주면 눌러보고 답 받는 흐름이
+                # 되고, 영영 숨기면 뭘 배워야 할지 모른 채 끝난다.
+                # 힌트(움직일 기물)를 주고 마지막 한 번을 더 준다.
+                self._enter_hint_round(item, why)
+                return
             if outcome["exhausted"]:
-                # 두 번 틀리면 카드는 끝내되 정답은 알려주지 않는다.
-                # 바로 공개하면 두 번 눌러보고 답을 받는 흐름이 돼서,
-                # 포기했을 때처럼 숨긴 채 곧 다시 만나게 한다.
-                self._finalize_exhausted(item, why)
+                # 힌트 뒤에도 못 찾으면 그때는 답을 공개한다.
+                # 모른 채 카드만 반복하면 발전이 없다.
+                self._finalize_reveal(item, why=why, after_hint=True)
                 return
             if outcome["free_unknown"]:
                 # 후보(상위 수)에 없는 수는 위험으로 단정하지 않는다.
@@ -1357,7 +1381,7 @@ class ReviewPanel(QWidget):
             self._show_played_move(item, pending["uci"])
         grade = learning.GRADE_LABELS.get(self._move_grade, '기타')
         message = ("연습을 마쳤어요. 일정은 그대로예요" if exposed
-                   else f"좋아요! {san} ({grade})")
+                   else f"좋아요! {_san_with_path(item['fen'], san)} · {grade}")
         self._show_feedback(message, self._reason_text(item))
 
     def _show_played_move(self, item, uci):
@@ -1373,27 +1397,32 @@ class ReviewPanel(QWidget):
         item = self.queue[0]
         self._finalize_reveal(item)
 
-    def _finalize_exhausted(self, item, why=""):
-        # 기회를 다 써도 정답(배울 수·보드 표시·후보·탐색·재생)은
-        # 공개하지 않는다. 실패로 기록하고 곧 다시 내서, 그때 스스로
-        # 찾게 한다. 왜 틀렸는지는 말해줘야 다음 시도가 달라진다.
-        key = item["id"]
-        self.attempted.add(key)
-        if not self._is_practice(item):
-            self._apply_attempt(item, correct=False,
-                                attempts=max(1, self._attempt_counts.get(key, 1)),
-                                candidate_san=self._candidates[-1] if self._candidates else "")
-        note = ("연습 모드라 일정은 변경하지 않습니다." if self._is_practice(item)
-                else f"실패로 기록했어요. {max(1, self.wrong_due_seconds // 60)}분 뒤 다시 복습합니다.")
-        self._show_feedback(
-            "기회를 다 썼어요",
-            "\n".join(x for x in (why, note,
-                                  "정답은 공개하지 않았습니다. 다음에 다시 만나요.") if x),
-            state="accent", hide_answer=True)
-        self.btn_retry.hide()
+    def _enter_hint_round(self, item, why=""):
+        self._hint_round = True
+        learn_san = self._learn_san(item)
+        uci = _uci_of(item["fen"], learn_san)
+        hint = ""
+        if uci:
+            move = chess.Move.from_uci(uci)
+            piece = chess.Board(item["fen"]).piece_at(move.from_square)
+            piece_name = PIECE_NAMES[piece.piece_type] if piece else "기물"
+            # 도착 칸은 아직 숨긴다. 출발 기물만 알려줘 스스로 찾게 한다.
+            self.board.glow_square(move.from_square)
+            hint = (f"힌트: {chess.square_name(move.from_square)}의 "
+                    f"{piece_name}을 움직이는 수부터 보세요.")
+            self._hint_level = max(self._hint_level, 2)
+            self.btn_hint.setEnabled(True)
+            self.btn_hint.setText("힌트 더 보기")
+        self._set_hint(hint)
+        self._set_feedback("두 번 틀렸어요. 힌트 보고 마지막 한 번 더 해보세요.")
+        theme.set_state(self.lbl_feedback, "accent")
+        self._set_reason(
+            "\n".join(x for x in (why,
+                                  "그래도 못 찾으면 그때 정답을 공개할게요.") if x))
 
-    def _finalize_reveal(self, item):
-        # 정답 공개는 사용자가 정답 보기를 직접 눌렀을 때만 한다.
+    def _finalize_reveal(self, item, why="", after_hint=False):
+        # 정답 공개는 사용자가 정답 보기를 직접 눌렀을 때, 또는
+        # 힌트 뒤 마지막 기회까지 틀렸을 때만 한다.
         key = item["id"]
         if key not in self._exposed:
             self.revealed += 1
@@ -1408,8 +1437,9 @@ class ReviewPanel(QWidget):
         if uci:
             self._show_played_move(item, uci)
         note = "" if self._is_practice(item) else f"{max(1, self.wrong_due_seconds // 60)}분 뒤에 다시 나와요."
-        self._show_feedback(f"배울 수: {learn_san}",
-                            "\n".join(x for x in (self._reason_text(item), note) if x),
+        lead = ("힌트 뒤에도 못 찾아서 정답을 공개해요." if after_hint else "")
+        self._show_feedback(f"배울 수: {_san_with_path(item['fen'], learn_san)}",
+                            "\n".join(x for x in (why, lead, self._reason_text(item), note) if x),
                             state="accent")
         self.btn_retry.setVisible(bool(uci))
 
@@ -1481,14 +1511,18 @@ class ReviewPanel(QWidget):
         my_san = item.get("my_san")
         reply = item.get("reply_san")
         if my_san:
-            line = f"실전에서는 {my_san}를 뒀어요."
+            line = f"실전에서는 {_san_with_path(item['fen'], my_san)}를 뒀어요."
             if reply and reply != "-":
-                line += f" 상대 응수는 {reply}였어요."
+                after_my = chess.Board(item["fen"])
+                my_uci = _uci_of(item["fen"], my_san)
+                if my_uci:
+                    after_my.push_uci(my_uci)
+                line += f" 상대 응수는 {_san_with_path(after_my.fen(), reply)}였어요."
             lines.append(line)
         learn_san = self._learn_san(item)
         best_san = item.get("best_san")
         if learn_san and best_san and learn_san != best_san and not self._chosen_san:
-            lines.append(f"배울 수는 {learn_san}예요. 엔진 최선 {best_san}가 아니어도 안전해요.")
+            lines.append(f"배울 수는 {_san_with_path(item['fen'], learn_san)}예요. 엔진 최선 {_san_with_path(item['fen'], best_san)}가 아니어도 안전해요.")
         threat = learning.detect_threat(item["fen"], reply or "")
         tip = {
             "capture": "다음에는 두기 전에 잡힐 기물이 있는지 먼저 보세요.",
@@ -1563,7 +1597,7 @@ class ReviewPanel(QWidget):
         sans = []
         for uci in self._replay_moves[:self._replay_index]:
             move = chess.Move.from_uci(uci)
-            sans.append(b.san(move))
+            sans.append(f"{b.san(move)} ({chess.square_name(move.from_square)}→{chess.square_name(move.to_square)})")
             b.push(move)
         last = self._replay_moves[self._replay_index - 1] if self._replay_index else None
         self.board.set_position(b.fen(), flipped=chess.Board(item["fen"]).turn == chess.BLACK,
