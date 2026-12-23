@@ -1,10 +1,11 @@
-# 릴리스 zip 만들기: dist\chess-brain 에서 data/config 를 빼고 압축하고,
+﻿# 릴리스 zip 만들기: dist\chess-brain 에서 data/config 를 빼고 압축하고,
 # zip 안에 개인 데이터가 없는지 목록으로 다시 확인한다.
 # 사용법: .\build.ps1 후  .\make-release.ps1 -Version v0.4.0
 param(
     [Parameter(Mandatory = $true)][string]$Version
 )
 $ErrorActionPreference = "Stop"
+$OutputEncoding = [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
 Set-Location $PSScriptRoot
 
 $src = Join-Path $PSScriptRoot "dist\chess-brain"

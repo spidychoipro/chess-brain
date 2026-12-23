@@ -1,4 +1,4 @@
-# chess-brain 실행 파일 빌드 (PyInstaller, onedir + windowed)
+﻿# chess-brain 실행 파일 빌드 (PyInstaller, onedir + windowed)
 # onedir = 실행 시 매번 74MB 를 임시폴더에 풀지 않아서 시작이 빠르다.
 # 결과: dist\chess-brain\chess-brain.exe  → 더블클릭으로 실행
 #
@@ -166,7 +166,11 @@ function Ensure-Stockfish {
     }
     Write-Host "== Stockfish 검증 기록/라이선스 없음 — fetch-stockfish.ps1 자동 실행 =="
     Write-Host "   처음 한 번만 다운로드합니다. 잠시 기다려 주세요..."
-    & powershell -ExecutionPolicy Bypass -File .\fetch-stockfish.ps1
+    # 지금 돌고 있는 PowerShell(pwsh/Windows PowerShell)로 자식 스크립트를
+    # 실행한다. powershell.exe(5.1)로 강제하면 인코딩이 달라 한글 출력이 깨진다.
+    $hostExe = (Get-Process -Id $PID).Path
+    if (-not $hostExe) { $hostExe = "powershell" }
+    & $hostExe -ExecutionPolicy Bypass -File .\fetch-stockfish.ps1
     if ($LASTEXITCODE -ne 0) {
         throw "Stockfish 자동 가져오기 실패 — 인터넷 연결을 확인하거나, 수동으로 실행하세요: .\fetch-stockfish.ps1"
     }
