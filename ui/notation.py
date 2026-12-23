@@ -1223,80 +1223,65 @@ _STAGES = [
 
 
 class _IntroPage(QWidget):
-    """기보를 하나도 모르는 사람용 첫 소개. 문제 전에 이것만 읽으면 된다."""
+    """기보를 하나도 모르는 사람용 첫 소개. 예시 하나로만 보여준다."""
 
     def __init__(self, parent=None):
         super().__init__(parent)
-        self.on_start = None  # NotationDialog가 연결한다
+        self.on_start = None
 
-        title = theme.label("기보가 뭔가요?", role="h1")
-        lead = theme.label(
-            "기보는 대국을 글자로 적어 둔 기록이에요. "
-            "예를 들어 Nf3 한 단어가 '나이트를 f3 칸으로 옮겼다'는 뜻이에요. "
-            "이걸 읽을 수 있으면 다른 사람 대국도, 내 실수도 글자만 보고 따라갈 수 있어요.",
-            role="small",
+        title = theme.label("기보는 수를 글자로 쓴 거예요", role="h1")
+        title.setAlignment(Qt.AlignCenter)
+
+        # 예시 하나를 크게: Nf3 를 두 조각으로 쪼개 보여준다.
+        ex = QHBoxLayout()
+        ex.setSpacing(24)
+        ex.addStretch(1)
+        for big, small in [("N", "나이트"), ("f3", "도착 칸")]:
+            col = QVBoxLayout()
+            col.setSpacing(2)
+            b = theme.label(big, role="big")
+            b.setAlignment(Qt.AlignCenter)
+            sm = theme.label(small, role="caption")
+            sm.setAlignment(Qt.AlignCenter)
+            col.addWidget(b)
+            col.addWidget(sm)
+            ex.addLayout(col)
+        ex.addStretch(1)
+
+        meaning = theme.label("Nf3  =  나이트가 f3 칸으로 갔다", role="h2")
+        meaning.setAlignment(Qt.AlignCenter)
+        pawn = theme.label("폰만 글자가 없어요.  e4  =  폰이 e4 칸으로", role="muted")
+        pawn.setAlignment(Qt.AlignCenter)
+
+        # 기물 글자는 한 줄로만.
+        strip = "    ".join(
+            f"{_GLYPH[pt]} {letter}"
+            for pt, letter in [
+                (chess.KING, "K"), (chess.QUEEN, "Q"), (chess.ROOK, "R"),
+                (chess.BISHOP, "B"), (chess.KNIGHT, "N"),
+            ]
         )
-        lead.setWordWrap(True)
+        pieces = theme.label(strip, role="h2")
+        pieces.setAlignment(Qt.AlignCenter)
+        note = theme.label("나머지는 문제 풀면서 하나씩 익히면 돼요.", role="muted")
+        note.setAlignment(Qt.AlignCenter)
 
-        def card(heading, lines):
-            box = theme.card(flat=True)
-            lay = QVBoxLayout(box)
-            lay.setContentsMargins(12, 10, 12, 10)
-            lay.setSpacing(4)
-            lay.addWidget(theme.label(heading, role="caption"))
-            for line in lines:
-                lbl = theme.label(line, role="small")
-                lbl.setWordWrap(True)
-                lay.addWidget(lbl)
-            return box
-
-        left = QVBoxLayout()
-        left.setSpacing(8)
-        left.addWidget(card("읽는 순서: 기물 글자 + 도착 칸", [
-            "Nf3 = 나이트(N)가 f3 칸으로",
-            "e4 = 폰이 e4 칸으로 (폰만 글자가 없어요)",
-            "Qxh5 = 퀸(Q)이 h5 칸의 기물을 잡음 (x = 잡기)",
-            "뒤에 + 가 붙으면 체크, # 이면 체크메이트예요.",
-        ]))
-        left.addWidget(card("칸 이름: 글자 먼저, 숫자 다음", [
-            "세로줄은 왼쪽부터 a b c d e f g h, 가로줄은 아래부터 1 2 3 … 8 이에요.",
-            "그래서 e4는 e 세로줄의 4번째 칸이에요. 백 쪽에서 본 기준이에요.",
-        ]))
-        left.addStretch(1)
-
-        piece_lines = []
-        for pt, letter, name in [
-            (chess.KING, "K", "킹"), (chess.QUEEN, "Q", "퀸"),
-            (chess.ROOK, "R", "룩"), (chess.BISHOP, "B", "비숍"),
-            (chess.KNIGHT, "N", "나이트"), (chess.PAWN, "(없음)", "폰"),
-        ]:
-            piece_lines.append(f"{_GLYPH[pt]}  {letter} = {name}")
-        piece_lines.append("나이트는 Knight인데 K는 킹이 써서 N을 써요.")
-        right = QVBoxLayout()
-        right.setSpacing(8)
-        right.addWidget(card("기물 글자 (영어 이름 첫 글자)", piece_lines))
-        right.addWidget(card("여기서 배우는 순서", [
-            "1단계 기물 글자 → 2단계 칸 이름 → 3단계 수 읽기 → 4단계 머릿속 보드",
-            "하나도 몰라도 1단계부터 하면 돼요. 틀린 건 다시 나와요.",
-        ]))
-        right.addStretch(1)
-
-        body = QHBoxLayout()
-        body.setSpacing(12)
-        body.addLayout(left, 1)
-        body.addLayout(right, 1)
-
-        self.btn_start = QPushButton("1단계부터 시작하기 ▶")
+        self.btn_start = QPushButton("시작하기")
         self.btn_start.setProperty("variant", "primary")
         self.btn_start.clicked.connect(lambda: self.on_start and self.on_start())
 
         root = QVBoxLayout(self)
-        root.setContentsMargins(4, 4, 4, 4)
-        root.setSpacing(10)
+        root.setContentsMargins(40, 24, 40, 24)
+        root.setSpacing(18)
+        root.addStretch(1)
         root.addWidget(title)
-        root.addWidget(lead)
-        root.addLayout(body, 1)
-        root.addWidget(self.btn_start, 0, Qt.AlignLeft)
+        root.addLayout(ex)
+        root.addWidget(meaning)
+        root.addWidget(pawn)
+        root.addWidget(pieces)
+        root.addWidget(note)
+        root.addStretch(1)
+        root.addWidget(self.btn_start)
 
 
 class NotationDialog(QDialog):
