@@ -419,6 +419,11 @@ class Stage1Pieces(_Stage):
         lay.addWidget(goal)
 
         self._legend = QWidget()
+        # 숨겨도 자리를 차지하게 해서 정답 뒤 범례가 뜰 때 보드가 밀리지 않는다.
+        _sp = self._legend.sizePolicy()
+        _sp.setRetainSizeWhenHidden(True)
+        self._legend.setSizePolicy(_sp)
+        self._legend.setMinimumHeight(44)
         strip = QHBoxLayout(self._legend)
         strip.setContentsMargins(0, 0, 0, 0)
         strip.setSpacing(18)
