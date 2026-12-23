@@ -28,6 +28,21 @@ class SelftestIsolationTests(unittest.TestCase):
         self.assertNotIn("from core import", wrapper)
         self.assertNotIn("from ui", wrapper)
 
+    def test_selftest_closes_window_instead_of_app_quit(self):
+        # app.quit() bypasses closeEvent, so background QThreads can still
+        # be running when interpreter/Qt teardown destroys them and the
+        # process aborts (marker ok but exit=-1073740791) after passing.
+        src = (ROOT / "main.py").read_text(encoding="utf-8")
+        run = src.split("def _run_selftest")[1].split("\ndef ")[0]
+        self.assertNotIn("app.quit", run)
+        # Marker is written before close: closeEvent may os._exit(0)
+        # while stopping workers, before exec() would return.
+        self.assertLess(run.index("marker.write_text"),
+                        run.index("window.close()"))
+        # Disposable verification process exits directly after exec()
+        # instead of returning into teardown with untracked threads.
+        self.assertIn("os._exit(0)", run)
+
     def test_build_selftest_has_timeout_and_restore_guard(self):
         src = (ROOT / "build.ps1").read_text(encoding="utf-8")
         self.assertIn("WaitForExit(60000)", src)

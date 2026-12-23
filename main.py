@@ -128,6 +128,7 @@ def _run_selftest() -> int:
 
     from ui.widgets import ReviewDialog
 
+    dialog = None
     items = db.problems_due(source=None, soft=True)
     if items:
         dialog = ReviewDialog(
@@ -135,18 +136,43 @@ def _run_selftest() -> int:
         )
         dialog.show()
 
-    QTimer.singleShot(1500, app.quit)
+    def _finish() -> None:
+        # 마커를 먼저 쓴다. closeEvent 가 워커 정리를 기다리다
+        # os._exit(0) 으로 끝내는 경로가 있어, exec() 뒤에 쓰면
+        # 통과했는데도 마커가 없을 수 있다.
+        drive_ok = _drive_ready()
+        marker = Path(tempfile.gettempdir()) / "chess_brain_selftest_ok"
+        marker.write_text(f"ok drive={drive_ok}", encoding="utf-8")
+        try:
+            print(f"selftest OK  drive={drive_ok}", flush=True)
+        except Exception:
+            pass
+        if log:
+            log("selftest-marker")
+        # quit 으로 바로 끝내면 closeEvent 를 건너뛰어, 탭/헤더
+        # 새로고침·테마 프리웜 같은 백그라운드 QThread 가 도는 채로
+        # 인터프리터/Qt teardown 이 그것들을 파괴하다 abort 한다
+        # (마커는 ok 인데 exit=-1073740791 / 0xC0000409).
+        # 실제 종료 경로(window.close())로 워커부터 정리한다.
+        if dialog is not None:
+            dialog.close()
+        window.close()
+
+    QTimer.singleShot(1500, _finish)
+    # 닫기가 끝나지 않으면 빌드의 60초 타임아웃까지 매달리지 말고 실패로 끝낸다.
+    QTimer.singleShot(15000, lambda: os._exit(1))
     app.exec()
     if log:
         log("selftest-exec-done")
-    drive_ok = _drive_ready()
-    marker = Path(tempfile.gettempdir()) / "chess_brain_selftest_ok"
-    marker.write_text(f"ok drive={drive_ok}", encoding="utf-8")
-    try:
-        print(f"selftest OK  drive={drive_ok}")
-    except Exception:
-        pass
-    return 0
+    # 검증용 일회성 프로세스다. closeEvent 가 추적하는 워커는 정리됐지만,
+    # 추적 밖 스레드가 남아 있으면 return 뒤 teardown 에서 다시 abort 할 수
+    # 있어 여기서 바로 끝낸다. 임시 홈 정리는 best-effort 로만 한다.
+    import shutil
+
+    home = os.environ.get("CHESS_BRAIN_HOME")
+    if home:
+        shutil.rmtree(home, ignore_errors=True)
+    os._exit(0)
 
 
 def _make_ctrl_c_handler(window, force_exit=None):
