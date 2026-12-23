@@ -21,6 +21,8 @@ FREE_HOSTS = {
     "www.chess.com",       # 봇 게임 아카이브/프로필 (로그인 없음)
     "www.googleapis.com",  # 구글드라이브 읽기전용, 무료
     "www.w3.org",          # SVG 네임스페이스 (네트워크 요청 아님)
+    "raw.githubusercontent.com",  # 무료 공개 파일 조회
+    "example.com",         # 테스트 픽스처 (네트워크 요청 아님)
     "127.0.0.1",           # 내 컴퓨터의 Edge/Chrome DevTools 연결 (#227)
 }
 

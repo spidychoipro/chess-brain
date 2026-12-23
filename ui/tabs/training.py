@@ -1,4 +1,4 @@
-"""Sub page: 기보 시각화 트레이닝.
+"""Sub page: 기보 연습.
 
 Two modes over the same data:
   * Recall - keep the lines flowing, soft weighting.
@@ -29,7 +29,7 @@ class TrainingTab(QWidget):
         cfg = cfg_mod.load_config()
 
         self.cb_mode = QComboBox()
-        self.cb_mode.addItem("다음 수 맞추기 (Recall)", "recall")
+        self.cb_mode.addItem("내 기보 재현 (암기)", "recall")
         self.cb_mode.addItem("실수 집중 훈련 (Drill)", "drill")
         self.cb_mode.addItem("탐색에서 만든 문제", "exploration")
         self.cb_mode.addItem("기보 읽기 배우기 (기초부터)", "notation")
@@ -71,7 +71,7 @@ class TrainingTab(QWidget):
         layout = QVBoxLayout(self)
         layout.setContentsMargins(24, 20, 24, 20)
         layout.setSpacing(14)
-        layout.addWidget(theme.label("기보 시각화 트레이닝", role="h1"))
+        layout.addWidget(theme.label("기보 연습", role="h1"))
         layout.addWidget(toolbar)
         layout.addWidget(self.lbl_stats)
         layout.addWidget(desc)
@@ -127,7 +127,7 @@ class TrainingTab(QWidget):
 
     # 모드별 통계 문구 (#287 UX-05): 숫자가 어느 모드 기준인지 함께 말한다.
     _COUNT_LABELS = {
-        "recall": "다음 수 맞추기 문제",
+        "recall": "내 기보 재현 문제",
         "drill": "실수 집중 훈련 카드",
         "exploration": "탐색에서 만든 문제",
     }
@@ -161,7 +161,7 @@ class TrainingTab(QWidget):
         descriptions = {
             "exploration": ("탐색에서 저장한 수 다시 찾기", "직접 지정한 해법을 복습합니다. 엔진 최선수로 검증된 수는 아닙니다."),
             "notation": ("기물 글자부터 기보 읽기까지", "1단계 기물과 글자 → 2단계 칸 이름 → 3단계 수 읽기 → 4단계 머릿속 보드. 진행은 저장됩니다."),
-            "recall": ("실제 대국의 기보 재현", "내가 실제로 둔 수를 보드에서 재현합니다. 좋은 수 찾기와는 구분됩니다. 한 번에 최대 10문제를 풉니다."),
+            "recall": ("내 기보 재현 (암기)", "내가 실제로 둔 수를 외워서 재현하는 암기 연습입니다. 좋은 수 찾기 훈련이 아닙니다. 한 번에 최대 10문제를 풉니다."),
             "drill": ("내 실수에서 더 좋은 수 찾기", "복습 시간이 된 실수와 새 실수를 최대 10개씩 풉니다. 정답 뒤에는 상대 응수와 추천 변형을 확인할 수 있습니다."),
         }
         heading, body = descriptions[mode]
@@ -191,7 +191,7 @@ class TrainingTab(QWidget):
             )
             return
         cfg = cfg_mod.load_config()
-        title = "탐색에서 만든 문제" if mode == "exploration" else ("다음 수 맞추기" if soft else "실수 집중 훈련")
+        title = "탐색에서 만든 문제" if mode == "exploration" else ("내 기보 재현 (암기)" if soft else "실수 집중 훈련")
         dialog = ReviewDialog(
             items,
             "problem" if soft or mode == "exploration" else "mistake",
