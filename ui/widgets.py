@@ -1664,27 +1664,70 @@ class ReviewDialog(QDialog):
             refresh()
 
     def _on_finished(self, stats):
+        if getattr(self, "_finished_shown", False):
+            return
+        self._finished_shown = True
         self.result_stats = stats
         self.panel.hide()
+
+        # 완료 화면은 복습 패널과 달리 여백 있는 가운데 정렬 카드로 보여준다.
+        # (예전에는 여백 0인 레이아웃에 큰 제목·설명을 그대로 붙여 글자가
+        # 왼쪽에서 잘리고 가운데가 텅 비어 보였다.)
+        page = QWidget()
+        layout = QVBoxLayout(page)
+        layout.setContentsMargins(40, 32, 40, 32)
+        layout.setSpacing(14)
+        layout.addStretch(1)
+
         if not stats.get("total"):
             summary = theme.label("지금 복습할 문제가 없어요", role="h1")
         else:
-            summary = theme.label(f"{stats['done']}문제 완료\n첫 시도 성공 {stats['correct_first_try']}개\n정답 확인 {stats['revealed']}개", role="h1")
+            summary = theme.label(f"{stats['done']}문제 완료했어요", role="h1")
         summary.setWordWrap(True)
-        self.layout().addWidget(summary)
+        summary.setAlignment(Qt.AlignCenter)
+        layout.addWidget(summary)
+
+        if stats.get("total"):
+            stats_line = theme.label(
+                f"첫 시도 성공 {stats['correct_first_try']}개 · 정답 확인 {stats['revealed']}개",
+                role="muted")
+            stats_line.setAlignment(Qt.AlignCenter)
+            layout.addWidget(stats_line)
+
         feedback = stats.get("feedback") or {}
-        checklist = "\n".join(f"□ {x}" for x in feedback.get("checklist", []))
         if not stats.get("total"):
             note_text = ("복습 시간이 된 실수가 없거나 아직 분석한 대국이 없어요. "
                          "대국을 가져와 분석하면 놓친 수가 복습 문제로 쌓입니다.")
         else:
-            note_text = (feedback.get("summary", "") + "\n다음 대국 체크리스트\n" + checklist + "\n" +
-                ("연습 모드에서는 기존 복습 일정을 유지합니다." if self.panel.practice else
-                 "정답을 확인한 문제는 재학습 시간이 되면 다시 만납니다."))
+            parts = []
+            if feedback.get("summary"):
+                parts.append(feedback["summary"])
+            checklist = "\n".join(f"□ {x}" for x in feedback.get("checklist", []))
+            if checklist:
+                parts.append("다음 대국 체크리스트\n" + checklist)
+            parts.append("연습 모드에서는 기존 복습 일정을 유지합니다." if self.panel.practice else
+                         "정답을 확인한 문제는 재학습 시간이 되면 다시 만납니다.")
+            note_text = "\n\n".join(parts)
         note = theme.label(note_text, role="muted")
         note.setWordWrap(True)
-        self.layout().addWidget(note)
+        note.setMaximumWidth(560)
+        note_row = QHBoxLayout()
+        note_row.addStretch(1)
+        note_row.addWidget(note)
+        note_row.addStretch(1)
+        layout.addLayout(note_row)
+
         close = QPushButton("학습 마치기")
         close.setProperty("variant", "primary")
+        close.setMinimumSize(200, 40)
+        close.setDefault(True)
         close.clicked.connect(self.accept)
-        self.layout().addWidget(close)
+        close_row = QHBoxLayout()
+        close_row.addStretch(1)
+        close_row.addWidget(close)
+        close_row.addStretch(1)
+        layout.addLayout(close_row)
+
+        layout.addStretch(1)
+        self.layout().addWidget(page)
+        close.setFocus()
