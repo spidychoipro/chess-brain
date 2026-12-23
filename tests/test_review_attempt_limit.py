@@ -62,10 +62,15 @@ class ReviewAttemptLimitUiTest(unittest.TestCase):
         self.assertIn("기회가 한 번 남았어요", src)
         self.assertIn("이미 둔 수예요", src)
         self.assertIn("이건 기회로 세지 않을게요", src)
-        # 두 번 틀리면 실패로 기록하고 정답을 보여준다
-        self.assertIn("self._finalize_reveal(item, exhausted=True)", src)
-        self.assertIn("revealed=not exhausted", src)
-        self.assertIn("기회를 다 썼어요. 배울 수는", src)
+        # 두 번 틀려도 정답을 바로 알려주지 않는다. 실패로 기록하고
+        # 숨긴 채 곧 다시 만나게 하며, 후보·탐색·재생으로도 새지 않는다.
+        self.assertIn("self._finalize_exhausted(item, why)", src)
+        self.assertNotIn("_finalize_reveal(item, exhausted=True)", src)
+        self.assertNotIn("기회를 다 썼어요. 배울 수는", src)
+        self.assertIn("정답은 공개하지 않았습니다. 다음에 다시 만나요", src)
+        self.assertIn("hide_answer=True", src)
+        # 정답 공개는 정답 보기를 직접 눌렀을 때만
+        self.assertIn("revealed=True", src)
         # 정답을 본 뒤 연습은 기회를 세지 않는다
         self.assertIn("연습 중이에요. 배울 수를 다시 두어보세요", src)
 
