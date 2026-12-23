@@ -151,10 +151,56 @@ function Close-RunningApp([string]$exePath) {
     Write-Host "== 앱 종료 완료 =="
 }
 
+# fetch 가 실행 중인 Stockfish 를 옆으로 밀면 *.old-* 파일이 남는다.
+# 앱을 닫아도 이 파일이 읽기 전용이거나 잠금이 늦게 풀리면 PyInstaller 의
+# dist 폴더 삭제가 WinError 5 로 실패한다 (앱이 꺼져 있어도 재현됨).
+# 빌드 전에 지우고, 잠겨서 못 지우면 backups 로 옮겨 삭제 경로에서 뺀다.
+# 실행 중인 exe 도 같은 드라이브 안 이름 바꾸기/이동은 허용된다.
+function Clear-StaleOldEngineFiles([string]$repoRoot) {
+    $dirs = @(
+        (Join-Path $repoRoot "dist\chess-brain\engines\stockfish"),
+        (Join-Path $repoRoot "engines\stockfish")
+    )
+    foreach ($dir in $dirs) {
+        if (-not (Test-Path $dir)) { continue }
+        foreach ($file in @(Get-ChildItem $dir -Recurse -Force -Filter "*.old-*" -File -ErrorAction SilentlyContinue)) {
+            $removed = $false
+            foreach ($attempt in 1..5) {
+                try {
+                    if ($file.Attributes -band [IO.FileAttributes]::ReadOnly) {
+                        $file.Attributes = $file.Attributes -band (-bnot [IO.FileAttributes]::ReadOnly)
+                    }
+                    Remove-Item $file.FullName -Force -ErrorAction Stop
+                    $removed = $true
+                    break
+                } catch {
+                    if ($attempt -lt 5) { Start-Sleep -Milliseconds 200 }
+                }
+            }
+            if ($removed) { continue }
+            # 못 지우면 옮긴다. dist 안에 남아 있으면 PyInstaller 삭제가
+            # 또 막히고, engines 안에 남아 있으면 동봉 복사로 다시 들어간다.
+            $asideDir = Join-Path $repoRoot ("backups\stale-old-" + (Get-Date -Format "yyyyMMdd-HHmmss"))
+            New-Item -ItemType Directory -Force -Path $asideDir | Out-Null
+            $aside = Join-Path $asideDir $file.Name
+            if (Test-Path $aside) {
+                $aside = Join-Path $asideDir ($file.Name + "-" + [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds())
+            }
+            try {
+                Move-Item $file.FullName $aside -Force -ErrorAction Stop
+                Write-Host "== 잠긴 옛 Stockfish 파일을 옮겼습니다: $($file.FullName) -> $aside =="
+            } catch {
+                throw "옛 Stockfish 파일을 지우거나 옮기지 못했습니다: $($file.FullName) — 작업 관리자에서 stockfish 프로세스를 종료한 뒤 다시 빌드하세요."
+            }
+        }
+    }
+}
+
 # 패키지 설치/Stockfish 다운로드보다 먼저 닫는다. 앱이 켜진 채로
 # fetch 가 돌면 실행 중인 Stockfish 를 옆으로 밀어 .old 파일이 남고,
 # 그 파일 잠금 때문에 PyInstaller 폴더 삭제가 실패한다.
 Close-RunningApp (Join-Path (Split-Path -Parent $MyInvocation.MyCommand.Path) "dist\chess-brain\chess-brain.exe")
+Clear-StaleOldEngineFiles (Split-Path -Parent $MyInvocation.MyCommand.Path)
 
 $py = "C:\Users\swpar\AppData\Local\Programs\Python\Python315\python.exe"
 if (-not (Test-Path $py)) { $py = "python" }
@@ -295,6 +341,11 @@ $restore = {
     return $true
 }
 
+# PyInstaller 가 dist 를 지우기 직전에 한 번 더 정리한다 (fetch/복사
+# 과정에서 .old 가 새로 생겼을 수 있다). 여기서 막히면 몇 분짜리
+# PyInstaller 실행 뒤 traceback 대신 바로 이유를 알려주고 멈춘다.
+Clear-StaleOldEngineFiles (Get-Location).Path
+
 $verified = $false
 $selftestProc = $null
 try {
@@ -323,6 +374,14 @@ try {
         if (-not $marker -or -not (Test-Path (Join-Path $engineSrc "Copying.txt"))) { throw "Stockfish 검증 기록/라이선스 없음 — 자동 가져오기 후에도 확인되지 않았습니다." }
         $engineDst = Join-Path $out "engines\stockfish"
         Copy-TreeFast $engineSrc $engineDst
+        # 옛 파일이 동봉본에 다시 들어가면 다음 빌드 삭제가 또 막힌다.
+        Get-ChildItem $engineDst -Recurse -Force -Filter "*.old-*" -File -ErrorAction SilentlyContinue |
+            ForEach-Object {
+                if ($_.Attributes -band [IO.FileAttributes]::ReadOnly) {
+                    $_.Attributes = $_.Attributes -band (-bnot [IO.FileAttributes]::ReadOnly)
+                }
+                Remove-Item $_.FullName -Force -ErrorAction SilentlyContinue
+            }
         Write-Host "== 포터블 Stockfish 동봉 =="
     } else {
         throw "engines\stockfish 없음 — 자동 가져오기 후에도 확인되지 않았습니다."
