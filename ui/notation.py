@@ -393,10 +393,17 @@ class Stage1Pieces(_Stage):
         self._answered = False
         self._last_id = ""
         self._queue: List[str] = []
+        self._show_idx: Optional[int] = None
+        self._show_done = False
         self._advance_timer = QTimer(self)
         self._advance_timer.setSingleShot(True)
         self._advance_timer.timeout.connect(self._new_question)
-        self._new_question()
+        # 한 번도 푼 적 없으면 퀴즈부터 내지 않는다. 기물 모양·이름·글자·
+        # 움직임을 하나씩 보여준 뒤에 문제로 넘어간다.
+        if self.prog and not self.prog.total:
+            self._start_show()
+        else:
+            self._new_question()
 
     def _check_mastery(self):
         required = [f"{kind}:{pt}" for kind in ("letter2glyph", "glyph2letter")
@@ -410,17 +417,76 @@ class Stage1Pieces(_Stage):
     # 빈 띠가 남고, 정답 뒤에 띄우면 보드가 밀린다. 설명은 피드백 문장이 한다.
     def _goal_card(self) -> QWidget:
         card = theme.card(flat=True)
-        lay = QVBoxLayout(card)
+        lay = QHBoxLayout(card)
         lay.setContentsMargins(10, 8, 10, 8)
-        lay.setSpacing(4)
+        lay.setSpacing(8)
         goal = theme.label(
             "이 단계 목표: 기보 글자만 보고 어떤 기물인지 바로 떠오르게 하기.",
             role="small",
         )
         goal.setWordWrap(True)
-        lay.addWidget(goal)
+        lay.addWidget(goal, 1)
+        btn_show = QPushButton("기물 다시 보기")
+        btn_show.setProperty("variant", "ghost")
+        btn_show.clicked.connect(self._start_show)
+        lay.addWidget(btn_show)
 
         return card
+
+    # -- 보여주기 (퀴즈 전) -------------------------------------------------
+    _SHOW_ORDER = [chess.KING, chess.QUEEN, chess.ROOK,
+                   chess.BISHOP, chess.KNIGHT, chess.PAWN]
+
+    def _start_show(self) -> None:
+        self._advance_timer.stop()
+        self._show_idx = 0
+        self._show_piece()
+
+    def _show_piece(self) -> None:
+        idx = self._show_idx or 0
+        pt = self._SHOW_ORDER[idx]
+        self._piece = pt
+        self._answered = True  # 보여주는 동안엔 채점 없음
+        self._clear(self.prompt)
+        self._clear(self.answers)
+        self.btn_next.setEnabled(False)
+        self.lbl_level.setText(f"먼저 기물부터 봐요 · {idx + 1} / {len(self._SHOW_ORDER)}")
+        letter = "글자 없음" if pt == chess.PAWN else f"= {_LETTER[pt]}"
+        self.lbl_q.setText(f"{_PIECE_KR[pt]}  {letter}")
+        self.prompt.addWidget(glyph_label(pt, 72))
+        self._setup_board()
+        self.board.set_hide_pieces(False)
+        self.lbl_board.setText("점 = 이 기물이 갈 수 있는 칸이에요.")
+        self.lbl_pick.setText("")
+        self.lbl_fb.setText(f"{_LETTER_REASON[pt]} {_MOVE_KR[pt]}")
+        theme.set_state(self.lbl_fb, "muted")
+        last = idx == len(self._SHOW_ORDER) - 1
+        btn = QPushButton("문제 시작하기" if last else "다음 기물 ▶")
+        btn.setProperty("variant", "primary")
+        btn.setMinimumWidth(160)
+        btn.clicked.connect(self._show_next)
+        self.answers.addWidget(btn, 0, 0)
+        if not last:
+            skip = QPushButton("건너뛰기")
+            skip.setProperty("variant", "ghost")
+            skip.clicked.connect(self._show_finish)
+            self.answers.addWidget(skip, 1, 0)
+        btn.setFocus()
+
+    def _show_next(self) -> None:
+        if self._show_idx is None:
+            return
+        if self._show_idx >= len(self._SHOW_ORDER) - 1:
+            self._show_finish()
+        else:
+            self._show_idx += 1
+            self._show_piece()
+
+    def _show_finish(self) -> None:
+        self._show_idx = None
+        self._show_done = True
+        self.lbl_pick.setText("고르세요:")
+        self._new_question()
 
     # -- 레벨 --------------------------------------------------------------
     def _level(self) -> int:
@@ -518,9 +584,11 @@ class Stage1Pieces(_Stage):
                 "노란 칸 = 기물이 있는 자리, 점 = 이 기물이 갈 수 있는 칸."
             )
             for i, pt in enumerate(self._pieces()):
-                btn = QPushButton(_GLYPH[pt])
-                btn.setStyleSheet('font-family: "Segoe UI Symbol"; font-size: 24px;')
-                btn.setMinimumWidth(56)
+                # 모양만으로는 어느 기물인지 모를 수 있어 이름을 같이 쓴다.
+                # 묻는 건 글자라서 이름이 있어도 답이 새지 않는다.
+                btn = QPushButton(f"{_GLYPH[pt]}\n{_PIECE_KR[pt]}")
+                btn.setStyleSheet('font-family: "Segoe UI Symbol"; font-size: 20px;')
+                btn.setMinimumWidth(64)
                 btn.clicked.connect(lambda _=False, p=pt: self._answer_piece(p))
                 self.answers.addWidget(btn, i // 3, i % 3)
         else:
@@ -583,7 +651,12 @@ class Stage1Pieces(_Stage):
     def start(self) -> None:
         self._advance_timer.stop()
         self._queue = []
-        self._new_question()
+        if self.prog and not self.prog.total and not self._show_done:
+            self._start_show()
+        else:
+            self._show_idx = None
+            self.lbl_pick.setText("고르세요:")
+            self._new_question()
 
 
 # ---------------------------------------------------------------------------
@@ -1232,12 +1305,13 @@ class _IntroPage(QWidget):
         pawn = theme.label("폰만 글자가 없어요.  e4  =  폰이 e4 칸으로", role="muted")
         pawn.setAlignment(Qt.AlignCenter)
 
-        # 기물 글자는 한 줄로만.
+        # 기물 모양·이름·글자를 한 줄로만. 모양만 있으면 어느 기물인지 모른다.
         strip = "    ".join(
-            f"{_GLYPH[pt]} {letter}"
+            f"{_GLYPH[pt]} {_PIECE_KR[pt]} {letter}"
             for pt, letter in [
                 (chess.KING, "K"), (chess.QUEEN, "Q"), (chess.ROOK, "R"),
                 (chess.BISHOP, "B"), (chess.KNIGHT, "N"),
+                (chess.PAWN, "(없음)"),
             ]
         )
         pieces = theme.label(strip, role="h2")

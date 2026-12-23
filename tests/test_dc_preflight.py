@@ -25,10 +25,13 @@ class ExploreCrashTest(unittest.TestCase):
 
 
 class NotationLeakTest(unittest.TestCase):
-    def test_stage1_legend_hidden_until_answer(self):
+    def test_stage1_shows_pieces_before_quiz(self):
         src = class_source("ui/notation.py", "Stage1Pieces")
-        self.assertIn("self._legend.hide()", src)
-        self.assertIn("self._legend.show()", src)
+        # 처음엔 퀴즈가 아니라 기물 모양·이름·글자 보여주기부터.
+        self.assertIn("def _start_show", src)
+        self.assertIn("기물 다시 보기", src)
+        # 문제 중에는 기물/이동 점이 답을 새지 않게 숨긴다.
+        self.assertIn("self.board.set_hide_pieces(True)", src)
         self.assertIn("self.board.clear_moves()", src)
 
     def test_stage2_coords_hidden_until_answer(self):
