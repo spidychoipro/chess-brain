@@ -40,49 +40,99 @@ function Copy-TreeFast([string]$src, [string]$dst) {
 }
 
 # 앱이 켜진 채로 빌드하면 PyInstaller 가 dist\chess-brain 을 지우려다
-# data\app.db 잠금(WinError 32)에 걸려 빌드가 실패한다. 빌드 전에 이 저장소의
-# dist 에서 실행된 앱만 골라 닫는다. 이름이 같은 다른 폴더/설치본의
-# chess-brain 은 건드리지 않는다(실행 파일 전체 경로가 일치할 때만 대상).
+# 파일 잠금(WinError 5/32)에 걸려 빌드가 실패한다. 빌드 전에 이 저장소의
+# 앱을 닫는다. 대상은 셋이다:
+#   1) dist\chess-brain 안에서 실행된 모든 프로세스 (빌드본 exe 와 그
+#      Stockfish 자식 포함 — 자식이 남으면 engines 파일이 잠긴 채 남는다)
+#   2) run-dev.ps1 로 띄운 개발 실행 (python main.py). dist 를 데이터
+#      폴더로 공유하므로 DB 와 dist 안 Stockfish 를 똑같이 잠근다.
+#      창 제목이 chess-brain 인 python 만 대상으로 해 다른 main.py 는
+#      건드리지 않는다.
+#   3) 위 프로세스들의 자식 전부 (Stockfish 등)
+# 이름이 같은 다른 폴더/설치본의 chess-brain 은 건드리지 않는다.
+function Get-AppProcesses([string]$distHome, [string]$repoRoot) {
+    $all = @(Get-CimInstance Win32_Process -ErrorAction SilentlyContinue)
+    if ($all.Count -eq 0) { return @() }
+    $mainPy = Join-Path $repoRoot "main.py"
+    $roots = @()
+    foreach ($proc in $all) {
+        if ($proc.ProcessId -eq $PID) { continue }
+        $exe = $proc.ExecutablePath
+        $isTarget = $false
+        if ($exe -and $exe.StartsWith($distHome + "\", [StringComparison]::OrdinalIgnoreCase)) {
+            $isTarget = $true
+        } elseif ($exe -and $proc.Name -like "stockfish*" -and
+                  $exe.StartsWith($repoRoot + "\", [StringComparison]::OrdinalIgnoreCase)) {
+            $isTarget = $true
+        } elseif ($proc.Name -in @("python.exe", "pythonw.exe") -and $proc.CommandLine -and
+                  ($proc.CommandLine -match '(?i)(^|[\s"])main\.py([\s"]|$)')) {
+            if ($proc.CommandLine.IndexOf($mainPy, [StringComparison]::OrdinalIgnoreCase) -ge 0) {
+                $isTarget = $true
+            } else {
+                # run-dev 는 상대 경로(main.py)로 띄운다. 창 제목으로 확인한다.
+                $gp = Get-Process -Id $proc.ProcessId -ErrorAction SilentlyContinue
+                if ($gp -and $gp.MainWindowTitle -like "chess-brain*") { $isTarget = $true }
+            }
+        }
+        if ($isTarget) { $roots += $proc }
+    }
+    # 자식 프로세스까지 모은다 (부모가 죽어도 Stockfish 가 남는 경우 방지).
+    $targets = @{}
+    $queue = @($roots)
+    while ($queue.Count -gt 0) {
+        $cur = $queue[0]
+        $queue = @($queue | Select-Object -Skip 1)
+        if ($targets.ContainsKey([int]$cur.ProcessId)) { continue }
+        $targets[[int]$cur.ProcessId] = $cur
+        $queue += @($all | Where-Object { $_.ParentProcessId -eq $cur.ProcessId -and $_.ProcessId -ne $PID })
+    }
+    return @($targets.Values)
+}
+
 function Close-RunningApp([string]$exePath) {
     $fullExe = [IO.Path]::GetFullPath($exePath)
-    $targets = @()
-    foreach ($proc in @(Get-Process -Name "chess-brain" -ErrorAction SilentlyContinue)) {
-        try {
-            if ($proc.Path -and ($proc.Path -ieq $fullExe)) { $targets += $proc }
-        } catch {
-            # 경로를 읽을 수 없는 프로세스(권한 등)는 우리 앱이라고 단정하지 않는다.
-        }
-    }
+    $distHome = Split-Path -Parent $fullExe
+    $repoRoot = Split-Path -Parent (Split-Path -Parent $distHome)
+    $targets = @(Get-AppProcesses $distHome $repoRoot)
     if ($targets.Count -eq 0) { return }
 
     Write-Host "== 열려 있는 chess-brain 앱을 닫습니다 (빌드 폴더 잠금 해제) =="
     # 먼저 정상 종료를 시도한다. 창이 있는 프로세스에 닫기 신호를 보내면
     # 앱이 동기화 상태를 저장하고 스스로 종료할 시간을 벌 수 있다.
     foreach ($proc in $targets) {
+        $gp = Get-Process -Id $proc.ProcessId -ErrorAction SilentlyContinue
         try {
-            if ($proc.MainWindowHandle -ne [IntPtr]::Zero) {
-                $proc.CloseMainWindow() | Out-Null
+            if ($gp -and $gp.MainWindowHandle -ne [IntPtr]::Zero) {
+                $gp.CloseMainWindow() | Out-Null
             }
         } catch { }
     }
     $deadline = (Get-Date).AddSeconds(5)
     while ((Get-Date) -lt $deadline) {
-        if (@($targets | Where-Object { -not $_.HasExited }).Count -eq 0) { break }
+        $alive = @($targets | Where-Object { Get-Process -Id $_.ProcessId -ErrorAction SilentlyContinue })
+        if ($alive.Count -eq 0) { break }
         Start-Sleep -Milliseconds 200
     }
-    # 그래도 남아 있으면 강제 종료한다.
-    foreach ($proc in $targets) {
-        if (-not $proc.HasExited) {
-            Write-Host "   앱이 아직 종료되지 않아 강제 종료합니다 (PID $($proc.Id))"
-            Stop-Process -Id $proc.Id -Force -ErrorAction SilentlyContinue
+    # 그래도 남아 있으면 강제 종료한다 (자식부터).
+    foreach ($proc in @($targets | Sort-Object ProcessId -Descending)) {
+        if (Get-Process -Id $proc.ProcessId -ErrorAction SilentlyContinue) {
+            Write-Host "   앱이 아직 종료되지 않아 강제 종료합니다 ($($proc.Name) PID $($proc.ProcessId))"
+            Stop-Process -Id $proc.ProcessId -Force -ErrorAction SilentlyContinue
         }
     }
-    foreach ($proc in $targets) {
-        try { $proc.WaitForExit(5000) | Out-Null } catch { }
+    $deadline = (Get-Date).AddSeconds(5)
+    while ((Get-Date) -lt $deadline) {
+        if (@(Get-AppProcesses $distHome $repoRoot).Count -eq 0) { break }
+        Start-Sleep -Milliseconds 200
+    }
+    $left = @(Get-AppProcesses $distHome $repoRoot)
+    if ($left.Count -gt 0) {
+        $desc = ($left | ForEach-Object { "$($_.Name) PID $($_.ProcessId)" }) -join ", "
+        throw "앱을 닫지 못했습니다: $desc — 작업 관리자에서 종료한 뒤 다시 빌드하세요."
     }
     # 프로세스가 죽어도 파일 잠금이 풀리기까지 잠깐 걸릴 수 있다.
     # DB 파일을 배타적으로 열어보며 잠금 해제를 확인한다.
-    $dbPath = Join-Path (Split-Path -Parent $fullExe) "data\app.db"
+    $dbPath = Join-Path $distHome "data\app.db"
     if (Test-Path $dbPath) {
         foreach ($attempt in 1..25) {
             try {
@@ -100,6 +150,11 @@ function Close-RunningApp([string]$exePath) {
     }
     Write-Host "== 앱 종료 완료 =="
 }
+
+# 패키지 설치/Stockfish 다운로드보다 먼저 닫는다. 앱이 켜진 채로
+# fetch 가 돌면 실행 중인 Stockfish 를 옆으로 밀어 .old 파일이 남고,
+# 그 파일 잠금 때문에 PyInstaller 폴더 삭제가 실패한다.
+Close-RunningApp (Join-Path (Split-Path -Parent $MyInvocation.MyCommand.Path) "dist\chess-brain\chess-brain.exe")
 
 $py = "C:\Users\swpar\AppData\Local\Programs\Python\Python315\python.exe"
 if (-not (Test-Path $py)) { $py = "python" }
