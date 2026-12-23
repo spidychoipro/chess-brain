@@ -129,10 +129,10 @@ class Explore286Tests(unittest.TestCase):
         lines = format_compare_lines(result)
         self.assertIn("비교 기준", lines[0])
         self.assertIn("시작 국면", lines[0])
-        self.assertIn("한 줄 해석", lines[1])
+        self.assertIn("가장 좋은 수", lines[1])
         self.assertIn("1.20폰 좋아요", lines[1])
         self.assertTrue(any("평가 +0.32폰" in line for line in lines))
-        self.assertTrue(any("기물 손익 -1점" in line for line in lines))
+        self.assertTrue(any("기물을 1점 잃어요" in line for line in lines))
         # 대안이 최선수와 가까우면 그렇게 말한다.
         close = {"best": result["best"],
                  "alternatives": [dict(result["original"], san="d4", uci="d2d4", eval=0.20)]}

@@ -93,7 +93,7 @@ class ExploreCompare185Tests(unittest.TestCase):
             self.assertIn("material_delta", item)
             self.assertIn("threats", item)
         text = chr(10).join(format_compare_lines(result))
-        for fragment in ("원래 수", "최선수", "대안 수", "기물 손익", "위협", "킹 주변 공격 칸", "폰 방패"):
+        for fragment in ("실전에서 둔 수", "가장 좋은 수", "내가 둬본 수", "상대는 보통"):
             self.assertIn(fragment, text)
 
     def test_compare_cancellation(self):
@@ -277,7 +277,7 @@ class WidgetAuditTests(unittest.TestCase):
         self.assertEqual([a["uci"] for a in dlg.compare_result["alternatives"]],
                          ["e2e4", "d2d4"])
         text = dlg.lbl_compare.text()
-        for fragment in ("원래 수 a3", "최선수 e4", "대안 수 d4", "기물 손익", "킹 주변"):
+        for fragment in ("실전에서 둔 수 a3", "가장 좋은 수 e4", "내가 둬본 수 d4"):
             self.assertIn(fragment, text)
 
     def test_compare_cancel_discards_result(self):

@@ -183,40 +183,44 @@ def _fit_dialog(dialog, preferred_w: int, preferred_h: int) -> None:
 
 
 COMPARE_BASIS_TEXT = (
-    "비교 기준: 탐색을 시작한 국면에서 둔 수끼리 비교해요. "
-    "평가는 시작 국면 차례인 쪽 기준 폰 단위라 +면 그쪽에 유리해요."
+    "숫자가 클수록 처음 차례였던 쪽에 유리해요. "
+    "1이면 폰 1개쯤 앞선다는 뜻이에요."
 )
 
 
+def _eval_words(value) -> str:
+    if value >= 0.5:
+        return "유리해요"
+    if value <= -0.5:
+        return "불리해요"
+    return "비슷해요"
+
+
 def compare_summary_line(result) -> str:
-    """숫자 나열 앞에 붙는 한 줄 해석 (#286 UX-17)."""
+    """숫자 앞에 붙는 쉬운 한 줄 결론."""
     result = result or {}
     best = result.get("best")
     if not best:
         return ""
     others = []
     if result.get("original"):
-        others.append(("원래 수", result["original"]))
-    others += [("대안 수", item) for item in result.get("alternatives") or []]
-    # 최선수와 같은 수는 비교 대상에서 뺀다.
+        others.append(("실전에서 둔 수", result["original"]))
+    others += [("내가 둬본 수", item) for item in result.get("alternatives") or []]
     others = [(label, item) for label, item in others
               if item.get("uci") != best.get("uci")]
     if not others:
-        return f"한 줄 해석: 엔진 최선수는 {best['san']}예요 (평가 {best['eval']:+.2f}폰)."
+        return f"엔진이 고른 가장 좋은 수는 {best['san']}예요."
     label, item = max(others, key=lambda pair: pair[1].get("eval", 0))
     diff = float(best["eval"]) - float(item["eval"])
     if diff <= 0.25:
-        return (f"한 줄 해석: {label} {item['san']}도 최선수 {best['san']}와 "
-                f"거의 비슷해요 (평가 차이 {diff:.2f}폰).")
-    return (f"한 줄 해석: 최선수 {best['san']}가 {label} {item['san']}보다 "
-            f"{diff:.2f}폰 좋아요.")
+        return (f"{label} {item['san']}도 가장 좋은 수 {best['san']}와 "
+                f"거의 비슷해요. 그대로 둬도 돼요.")
+    return (f"가장 좋은 수 {best['san']}가 {label} {item['san']}보다 "
+            f"폰 {diff:.1f}개쯤 좋아요.")
 
 
 def format_compare_lines(result) -> list:
-    """원래 수/최선수/대안의 평가·응수·기물·위협·킹 안전을 함께 표시 (#185).
-
-    맨 앞에 비교 기준과 한 줄 해석을 붙여 숫자만 나열되지 않게 한다 (#286 UX-17).
-    """
+    """실전 수/가장 좋은 수/내가 둬본 수를 쉬운 말로 비교한다."""
     result = result or {}
     lines = [COMPARE_BASIS_TEXT]
     summary = compare_summary_line(result)
@@ -224,23 +228,23 @@ def format_compare_lines(result) -> list:
         lines.append(summary)
 
     def line(label, item):
-        safety = item.get("king_safety") or {}
-        zone = safety.get("zone_attacked", 0)
-        delta = item.get("king_zone_attacked_delta", 0)
-        check = ", 체크" if item.get("gives_check") else ""
-        return (
-            f"{label} {item['san']}: 평가 {item['eval']:+.2f}폰, 상대 응수 {item.get('reply_san') or '-'}, "
-            f"기물 손익 {item.get('material_delta', 0):+d}점, 위협 {item.get('threats', 0)}"
-            f"(상대 위협 {item.get('opponent_threats', 0)}), "
-            f"킹 주변 공격 칸 {zone}({delta:+d}), 폰 방패 {safety.get('pawn_shield', 0)}{check}"
-        )
+        parts = [f"{label} {item['san']} — {item['eval']:+.2f} ({_eval_words(item['eval'])})"]
+        if item.get("reply_san"):
+            parts.append(f"상대는 보통 {item['reply_san']}로 응수해요")
+        delta = item.get("material_delta", 0)
+        if delta:
+            parts.append(f"기물을 {abs(delta)}점 {'얻어요' if delta > 0 else '잃어요'}")
+        if item.get("gives_check"):
+            parts.append("체크예요")
+        return ", ".join(parts)
 
-    for label, key in (("원래 수", "original"), ("최선수", "best")):
+    for label, key in (("실전에서 둔 수", "original"),
+                       ("가장 좋은 수", "best")):
         item = result.get(key)
         if item:
             lines.append(line(label, item))
     for item in result.get("alternatives") or []:
-        lines.append(line("대안 수", item))
+        lines.append(line("내가 둬본 수", item))
     if len(lines) == 1:
         return []
     return lines
@@ -435,7 +439,7 @@ class ExploreDialog(QDialog):
         """상태가 바뀌면 이전 비교는 stale이므로 버린다 (#185)."""
         self._compare_generation += 1
         self.compare_result = None
-        self.lbl_compare.setText("국면이 바뀌어 이전 비교 결과를 버렸습니다. 다시 비교해 보세요.")
+        self.lbl_compare.setText("수가 바뀌어서 이전 결과를 버렸어요. 다시 눌러보세요.")
 
     def _on_illegal(self, reason: str):
         self.lbl_illegal.setText(reason)
@@ -543,14 +547,14 @@ class ExploreDialog(QDialog):
         worker.ended.connect(lambda _state, g=generation: self._on_compare_ended(g))
         self.btn_compare.setEnabled(False)
         self.btn_cancel_compare.show()
-        self.lbl_compare.setText("[엔진] 비교 중… 취소할 수 있습니다.")
+        self.lbl_compare.setText("엔진이 보는 중이에요…")
         worker.start()
 
     def _cancel_compare(self):
         self._compare_generation += 1
         if self._compare_worker is not None and self._compare_worker.isRunning():
             self._compare_worker.requestInterruption()
-        self.lbl_compare.setText("[엔진] 비교를 취소했습니다.")
+        self.lbl_compare.setText("비교를 취소했어요.")
         # 워커가 끝날 때까지 비교 버튼은 비활성으로 둔다(ended에서 복원).
         if self._compare_worker is None or not self._compare_worker.isRunning():
             self.btn_compare.setEnabled(True)
@@ -561,12 +565,12 @@ class ExploreDialog(QDialog):
             return  # stale: 그 사이 국면이 바뀌었거나 취소됨
         self.compare_result = result
         lines = format_compare_lines(result)
-        self.lbl_compare.setText("[엔진] " + ("\n".join(lines) if lines else "비교할 수가 없습니다."))
+        self.lbl_compare.setText("\n".join(lines) if lines else "먼저 보드에서 수를 하나 둬보세요.")
 
     def _on_compare_failed(self, message, generation):
         if generation != self._compare_generation:
             return
-        self.lbl_compare.setText(f"[엔진] 비교를 실행하지 못했습니다: {message}")
+        self.lbl_compare.setText(f"엔진 비교를 못 했어요: {message}")
 
     def _on_compare_ended(self, generation):
         self.btn_compare.setEnabled(True)
