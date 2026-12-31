@@ -7,7 +7,7 @@ from PySide6.QtWidgets import (
     QGridLayout, QHBoxLayout, QPushButton, QSizePolicy, QVBoxLayout, QWidget)
 
 from core import config as cfg_mod
-from core import coach, db, home_state
+from core import coach, coach_loop, curriculum, db, home_state
 from core.product import FREE_CORE_NOTICE
 from ui import theme
 
@@ -80,6 +80,9 @@ class HomeTab(QWidget):
         self.btn_review.setProperty("variant", "primary")
         self.btn_review.setToolTip("복습할 시간이 된 실수와 새 실수를 풉니다.")
         # 기보 연습 화면은 있는데 들어가는 길이 없어 사라진 것처럼 보였다.
+        self.btn_more = QPushButton("더 보기")
+        self.btn_more.setProperty("variant", "ghost")
+        self.btn_more.setToolTip("통계와 대국 가져오기·분석 버튼을 펼칩니다.")
         self.btn_training = QPushButton("기보 연습")
         self.btn_training.setProperty("variant", "ghost")
         self.btn_training.setToolTip("내 대국 기보의 수를 맞히는 연습을 엽니다.")
@@ -94,6 +97,7 @@ class HomeTab(QWidget):
         # 오늘 화면은 창 모드에서 스크롤 없이 한눈에 들어와야 한다.
         # 버튼 기본 패딩(위아래 10px)으로는 카드들이 세로로 길어진다.
         self.btn_review.setFixedHeight(42)
+        self.btn_more.setFixedHeight(42)
         # 카드 전체 폭 버튼은 시선을 과하게 빼앗는다 (평가 5).
         self.btn_review.setMaximumWidth(340)
         for button in (self.btn_training, self.btn_import, self.btn_human,
@@ -193,7 +197,12 @@ class HomeTab(QWidget):
         for widget in (self.lbl_now, self.lbl_reason, self.lbl_time, self.lbl_personal):
             session.addWidget(widget)
         from PySide6.QtCore import Qt as _Qt
-        session.addWidget(self.btn_review, 0, _Qt.AlignmentFlag.AlignLeft)
+        button_row = QHBoxLayout()
+        button_row.setSpacing(8)
+        button_row.addWidget(self.btn_review, 0)
+        button_row.addWidget(self.btn_more, 0)
+        button_row.addStretch(1)
+        session.addLayout(button_row)
         layout.addWidget(self.session_card)
         self.status_card = theme.card(flat=True)
         status = QHBoxLayout(self.status_card)
@@ -203,6 +212,11 @@ class HomeTab(QWidget):
         status.addLayout(actions, 1)
         layout.addWidget(self.status_card)
         layout.addLayout(grid)
+        # 첫 화면은 진단·오늘 훈련·재검증만. 통계와 준비 버튼은
+        # "더 보기" 뒤에 둔다 (개발자 본인이 안 쓰는 문제, 2026-12-31).
+        self._more_open = False
+        self.status_card.hide()
+        self._stat_grid = grid
         layout.addWidget(self.setup_card)
         # 조회 전에는 통계와 처음 시작하기를 보여주지 않는다.
         # 대국이 있는 사용자에게도 그대로 떠서 기괴해 보였다.
@@ -224,6 +238,7 @@ class HomeTab(QWidget):
         self.lbl_reason.setText("대국 기록을 읽는 중입니다. 창은 그대로 쓸 수 있어요.")
         self.btn_review.setEnabled(False)
         self.btn_review.clicked.connect(self._primary_clicked)
+        self.btn_more.clicked.connect(self._toggle_more)
         self.btn_training.clicked.connect(lambda: self.openTraining.emit("recall"))
         self.btn_import.clicked.connect(self.openImport.emit)
         self.btn_human.clicked.connect(lambda: self.analyze.emit("human"))
@@ -238,15 +253,46 @@ class HomeTab(QWidget):
         """무거운 집계를 UI 스레드 밖에서 계산한다 (#219)."""
         cfg = cfg_mod.load_config()
         limit = cfg_mod.session_problem_limit(cfg)
+        minutes = cfg_mod.session_minutes(cfg)
+        games = db.game_counts()
+        # 코치 루프: 진단 한 문장 → 오늘 훈련 하나 → 실전 재검증.
+        diagnosis = coach_loop.diagnose(
+            curriculum.theme_stats(), games_total=games["total"],
+            games_pending=games["pending"])
+        session = coach.compose_today_session(limit=limit, minutes=minutes)
+        if diagnosis["theme"]:
+            # 오늘 훈련은 진단된 약점 하나로 좁힌다. 섞어 주면
+            # "뭘 훈련하는지"가 흐려져 코칭 효과가 느껴지지 않았다.
+            cap = min(max(1, limit),
+                      max(1, minutes * 60 // coach.SECONDS_PER_PROBLEM))
+            focused = curriculum.recommend(limit=cap, focus=diagnosis["theme"])
+            if focused:
+                items = []
+                for row in focused:
+                    item = dict(row)
+                    item.update(session_kind="weakness",
+                                session_reason=f"진단 약점 '{diagnosis['label']}' 훈련",
+                                estimated_seconds=coach.SECONDS_PER_PROBLEM,
+                                item_type="mistake")
+                    items.append(item)
+                session = {"items": items, "count": len(items),
+                           "estimated_minutes": round(
+                               len(items) * coach.SECONDS_PER_PROBLEM / 60, 1),
+                           "reasons": [f"진단 약점 '{diagnosis['label']}'만 훈련"]}
+        try:
+            metrics = coach.pattern_period_metrics()
+        except Exception:
+            metrics = None
         return {
             "cfg": cfg,
             "mc": db.mistake_counts(),
             "pc": db.problem_counts(),
             "today": db.today_review_counts(),
-            "games": db.game_counts(),
-            # 12분 고정이 아니라 설정한 훈련 시간을 그대로 쓴다 (#289 UX-09).
-            "session": coach.compose_today_session(
-                limit=limit, minutes=cfg_mod.session_minutes(cfg)),
+            "games": games,
+            "session": session,
+            "diagnosis": diagnosis,
+            "reverification": coach_loop.reverification(
+                metrics, diagnosis["theme"]),
             "personal": coach.personalization_summary(),
         }
 
@@ -283,7 +329,7 @@ class HomeTab(QWidget):
         games = data["games"]
         for card in (self.card_due_m, self.card_due_p,
                      self.card_new, self.card_today):
-            card.show()
+            card.setVisible(self._more_open)
         self._set_number(self.card_due_m, str(mc["due"]))
         self._set_number(self.card_due_p, str(pc["due"]))
         self._set_number(self.card_new, str(mc["unreviewed"]))
@@ -312,10 +358,19 @@ class HomeTab(QWidget):
             "analyze": "아직 분석하지 않은 대국을 모두 분석합니다.",
         }[self._primary_action])
         self._setup_pending = games["pending"] if games["total"] else 0
+        diagnosis = data.get("diagnosis") or {}
+        reverification = data.get("reverification") or {}
         if count:
-            self.lbl_now.setText(f"오늘은 {count}문제를 함께 살펴봐요.")
-            self.lbl_reason.setText(", ".join(session["reasons"]) or "약점·간격 반복·탐색 주제·강점을 섞은 오늘 복습이에요.")
-            self.lbl_time.setText(f"예상 약 {session['estimated_minutes']}분 (문제당 약 {coach.SECONDS_PER_PROBLEM}초 기준)")
+            title = coach_loop.training_title(
+                diagnosis.get("theme"), count, session["estimated_minutes"])
+            self.lbl_now.setText(diagnosis.get("sentence", "") + "\n" + title)
+            checklist = coach.CHECKLISTS.get(diagnosis.get("theme") or "",
+                                             coach.CHECKLISTS["tactic"])
+            self.lbl_reason.setText(f"훈련할 때 이것만 확인하세요: {checklist}")
+            self.lbl_time.setText(reverification.get("line", "")
+                                  + f" 예상 약 {session['estimated_minutes']:g}분이에요.")
+            if self._primary_action == "session":
+                self.btn_review.setText("오늘 훈련 시작")
             theme.set_state(self.lbl_now, "accent")
         elif not games["total"]:
             self.lbl_now.setText("아직 가져온 대국이 없어요. '대국 가져오기'부터 눌러보세요.")
@@ -329,9 +384,11 @@ class HomeTab(QWidget):
             self.lbl_time.setText("분석 뒤 예상 시간을 알려드려요.")
             theme.set_state(self.lbl_now, "accent")
         else:
-            self.lbl_now.setText("오늘 할 복습은 없어요. 새 대국을 가져오면 다음 복습을 준비할 수 있어요.")
-            self.lbl_reason.setText("다음 복습 시간이 되면 오늘 복습을 다시 안내해드려요.")
-            self.lbl_time.setText("지금은 예정된 복습이 없어요.")
+            self.lbl_now.setText(
+                (diagnosis.get("sentence", "") + "\n" if diagnosis else "")
+                + "오늘 할 훈련은 없어요. 새 대국을 가져오면 다음 훈련을 준비할 수 있어요.")
+            self.lbl_reason.setText("다음 복습 시간이 되면 오늘 훈련을 다시 안내해드려요.")
+            self.lbl_time.setText(reverification.get("line", "지금은 예정된 복습이 없어요."))
             theme.set_state(self.lbl_now, "muted")
 
         checklist = home_state.setup_checklist(
@@ -382,6 +439,14 @@ class HomeTab(QWidget):
         # 역할 문자열로 찾으면 스타일 변경 때 조용히 깨진다
         # (h2에서 h1로 바꾼 뒤 통계가 '-'로 남았다, 2026-12-22).
         card.number_label.setText(value)
+
+    def _toggle_more(self) -> None:
+        self._more_open = not self._more_open
+        self.status_card.setVisible(self._more_open)
+        for card in (self.card_due_m, self.card_due_p,
+                     self.card_new, self.card_today):
+            card.setVisible(self._more_open)
+        self.btn_more.setText("접기" if self._more_open else "더 보기")
 
     def _primary_clicked(self) -> None:
         if self._primary_action == "import":
